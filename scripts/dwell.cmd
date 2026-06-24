@@ -1,5 +1,6 @@
 @echo off
 :: Dwell CLI - Windows launch helper.
+:: Keep CRLF line endings throughout this file: cmd.exe fails to resolve batch labels in LF-only files.
 :: Auto-installs Temurin JDK 21 to %USERPROFILE%\jdks\ if missing, then runs the requested mode.
 ::
 :: Usage:
