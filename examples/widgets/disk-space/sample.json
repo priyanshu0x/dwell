@@ -1,0 +1,8 @@
+{
+  "subtitle": "3 drives · 1.2 TB free",
+  "drives": [
+    { "letter": "C:", "label": "Windows", "free": "91 GB free", "total": "of 459 GB", "used": 0.801, "tone": 1 },
+    { "letter": "D:", "label": "Data", "free": "1.1 TB free", "total": "of 1.8 TB", "used": 0.389, "tone": 1 },
+    { "letter": "E:", "label": "Games", "free": "21 GB free", "total": "of 465 GB", "used": 0.955, "tone": 3 }
+  ]
+}

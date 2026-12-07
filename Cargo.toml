@@ -8,7 +8,14 @@ description = "Idle-triggered desktop dashboard (Rust port of Dwell)"
 [dependencies]
 # Software renderer only: creating an OpenGL context delayed every show by
 # ~1.5 s and cost ~100 MB while the dashboard was visible.
-slint = { version = "1.19", default-features = false, features = [
+#
+# slint, slint-build, slint-interpreter and i-slint-compiler are pinned to
+# one exact version: custom widgets use the interpreter's `internal` API
+# (create_embedded, property types) and the experimental ComponentContainer,
+# neither of which is covered by semver. All of that is in
+# src/custom/slint_rt.rs; upgrade the four together, then run `cargo test`
+# and `dwell widget check` on examples/widgets/*.
+slint = { version = "=1.19.1", default-features = false, features = [
     "std",
     "backend-winit",
     "renderer-software",
@@ -16,6 +23,22 @@ slint = { version = "1.19", default-features = false, features = [
     "compat-1-2",
     "system-tray",
 ] }
+# Compiles custom widgets' .slint files at run time (about +5 MB of code; no
+# memory is used until a custom widget is on screen).
+slint-interpreter = { version = "=1.19.1", default-features = false, features = [
+    "std",
+    "backend-winit",
+    "renderer-software",
+    "compat-1-2",
+    "internal",
+] }
+# Already in the tree through the interpreter; only for its property types.
+i-slint-compiler = { version = "=1.19.1", default-features = false }
+# Drives the interpreter's compile future, which never actually waits.
+spin_on = "0.1"
+# Already in the tree (Slint decodes PNG icons with it); encodes
+# `dwell widget preview --shot` screenshots.
+png = "0.18"
 serde = { version = "1", features = ["derive"] }
 # preserve_order keeps a hand-edited settings.json in the user's key order
 # when Dwell patches a field into it.
@@ -34,6 +57,10 @@ windows-sys = { version = "0.61", features = [
     "Win32_Media_Audio",
     "Win32_Security",
     "Win32_Security_Credentials",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_JobObjects",
     "Win32_System_Registry",
     "Win32_System_RemoteDesktop",
     "Win32_System_SystemInformation",
@@ -46,7 +73,7 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [build-dependencies]
-slint-build = "1.19"
+slint-build = "=1.19.1"
 
 [profile.release]
 opt-level = "s"

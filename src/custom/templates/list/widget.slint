@@ -1,0 +1,45 @@
+// A list widget. The tile's panel and header are drawn by Dwell; this
+// component fills the body. Data keys map onto the `in` properties below.
+import { T, ListRow, Meta, EmptyState } from "@dwell";
+
+export struct Item {
+    lead: string,
+    text: string,
+    meta: string,
+    // 0 neutral · 1 good · 2 warning · 3 bad · 4 info
+    tone: int,
+    url: string,
+}
+
+export component Widget inherits Rectangle {
+    // Shown in the tile header, under the widget's name.
+    in property <string> subtitle;
+    in property <[Item]> items;
+
+    property <length> row-height: 32px;
+    // Whole rows only; the last line says how many did not fit.
+    property <int> fits: max(0, floor(root.height / root.row-height));
+    property <bool> overflow: root.items.length > root.fits;
+    property <int> shown: root.overflow ? max(0, root.fits - 1) : root.items.length;
+
+    if root.items.length == 0: EmptyState {
+        title: "All clear";
+        body: "Nothing to show right now.";
+    }
+    for item[i] in root.items: ListRow {
+        y: i * root.row-height;
+        width: root.width;
+        visible: i < root.shown;
+        lead: item.lead;
+        text: item.text;
+        meta: item.meta;
+        tone: item.tone;
+        url: item.url;
+    }
+    if root.overflow && root.fits > 0: Meta {
+        x: 56px;
+        y: root.shown * root.row-height;
+        height: root.row-height;
+        text: "+" + (root.items.length - root.shown) + " more";
+    }
+}

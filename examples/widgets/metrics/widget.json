@@ -1,0 +1,16 @@
+{
+  "apiVersion": 1,
+  "id": "metrics",
+  "name": "Sample metrics",
+  "description": "Port of the Kotlin app's declarative sample: a command prints metrics, the widget shows them as cards.",
+  "variants": [
+    { "id": "cards", "minCols": 9, "minRows": 5 }
+  ],
+  "source": {
+    "command": "powershell",
+    "args": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "fetch.ps1"],
+    "timeoutSeconds": 10,
+    "refreshSeconds": 30
+  },
+  "sample": "data.json"
+}

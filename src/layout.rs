@@ -137,11 +137,21 @@ pub fn validate(layout: &Layout) -> Vec<String> {
     }
     for (index, tile) in layout.tiles.iter().enumerate() {
         let at = format!("layout \"{name}\", tile {} ({})", index + 1, tile.widget);
-        let Some(spec) = widgets::spec(&tile.widget) else {
+        // Custom widgets come and go with their folders, so whether one is
+        // installed (and its variants and sizes) is checked against the
+        // widgets folder without invalidating settings (custom::layout_problems).
+        let custom = tile.widget.strip_prefix(crate::custom::PREFIX);
+        let spec = widgets::spec(&tile.widget);
+        if let Some(id) = custom {
+            if !crate::custom::manifest::valid_id(id) {
+                problems.push(format!("{at}: \"{id}\" is not a valid custom widget id (lowercase letters, digits and dashes)"));
+                continue;
+            }
+        } else if spec.is_none() {
             let known: Vec<&str> = widgets::SPECS.iter().map(|spec| spec.id).collect();
-            problems.push(format!("{at}: unknown widget; known widgets are {}", known.join(", ")));
+            problems.push(format!("{at}: unknown widget; known widgets are {}, or \"custom:<id>\" for a custom widget", known.join(", ")));
             continue;
-        };
+        }
         if tile.cols == 0 || tile.rows == 0 {
             problems.push(format!("{at}: \"cols\" and \"rows\" must be at least 1"));
             continue;
@@ -150,7 +160,9 @@ pub fn validate(layout: &Layout) -> Vec<String> {
             problems.push(format!("{at}: reaches past the {MAX_STEPS}-step grid limit"));
             continue;
         }
-        problems.extend(check_variant(spec, tile).map(|problem| format!("{at}: {problem}")));
+        if let Some(spec) = spec {
+            problems.extend(check_variant(spec, tile).map(|problem| format!("{at}: {problem}")));
+        }
         for (other_index, other) in layout.tiles.iter().enumerate().skip(index + 1) {
             if overlaps(tile, other) {
                 problems.push(format!("layout \"{name}\": tiles {} and {} overlap", index + 1, other_index + 1));
@@ -262,6 +274,13 @@ mod tests {
         assert!(problems.iter().any(|p| p.contains("unknown widget; known widgets are time-weather")), "{problems:?}");
         assert!(problems.iter().any(|p| p.contains("tiles 1 and 3 overlap")), "{problems:?}");
         assert!(problems.iter().any(|p| p.contains("unknown variant \"tall\"")), "{problems:?}");
+    }
+
+    #[test]
+    fn custom_tiles_only_need_a_valid_id_here() {
+        let problems = validate(&layout(vec![tile("custom:github-prs", 0, 0, 3, 3, Some("anything")), tile("custom:Bad Id", 3, 0, 3, 3, None)]));
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("not a valid custom widget id"));
     }
 
     #[test]

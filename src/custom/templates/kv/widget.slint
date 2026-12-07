@@ -1,0 +1,30 @@
+// A key-value grid: as many columns as fit, whole rows only.
+import { T, Stat } from "@dwell";
+
+export struct Cell {
+    label: string,
+    value: string,
+    // 0 neutral · 1 good · 2 warning · 3 bad · 4 info
+    tone: int,
+}
+
+export component Widget inherits Rectangle {
+    in property <string> subtitle;
+    in property <[Cell]> cells;
+
+    property <int> columns: max(1, floor(root.width / 150px));
+    property <length> cell-width: root.width / root.columns;
+    property <length> cell-height: 72px;
+    property <int> rows-that-fit: max(0, floor(root.height / root.cell-height));
+
+    for cell[i] in root.cells: Stat {
+        x: Math.mod(i, root.columns) * root.cell-width;
+        y: floor(i / root.columns) * root.cell-height;
+        width: root.cell-width - 16px;
+        height: root.cell-height;
+        visible: floor(i / root.columns) < root.rows-that-fit;
+        label: cell.label;
+        value: cell.value;
+        tone: cell.tone;
+    }
+}

@@ -1,0 +1,90 @@
+// Free space per drive: one row per drive with a gauge of how full it is.
+import { T, Tone, Meter, Meta, EmptyState } from "@dwell";
+
+export struct Drive {
+    letter: string,
+    label: string,
+    free: string,
+    total: string,
+    // 0..1, how full the drive is
+    used: float,
+    // 1 fine · 2 under 15 % free · 3 under 5 % free
+    tone: int,
+}
+
+component DriveRow inherits Rectangle {
+    in property <Drive> drive;
+    height: 56px;
+    Text {
+        x: 0px;
+        y: 4px;
+        width: 40px;
+        text: root.drive.letter;
+        font-family: T.mono;
+        font-size: 15px;
+        font-weight: 700;
+        color: Tone.color(root.drive.tone);
+    }
+    Text {
+        x: 48px;
+        y: 4px;
+        width: parent.width - self.x - 112px;
+        text: root.drive.label;
+        font-family: T.sans;
+        font-size: 15px;
+        color: T.text;
+        overflow: elide;
+    }
+    Text {
+        x: parent.width - self.width;
+        width: 100px;
+        horizontal-alignment: right;
+        y: 4px;
+        text: root.drive.free;
+        font-family: T.mono;
+        font-size: 12.5px;
+        color: root.drive.tone == 1 ? T.text : Tone.color(root.drive.tone);
+    }
+    Meter {
+        x: 48px;
+        y: 30px;
+        width: parent.width - 48px;
+        value: root.drive.used;
+        tone: root.drive.tone;
+    }
+    Meta {
+        x: parent.width - self.width;
+        width: 100px;
+        horizontal-alignment: right;
+        y: 40px;
+        text: root.drive.total;
+        font-size: 10.5px;
+    }
+}
+
+export component Widget inherits Rectangle {
+    in property <string> subtitle;
+    in property <[Drive]> drives;
+
+    property <length> row-height: 60px;
+    property <int> fits: max(0, floor(root.height / root.row-height));
+    property <bool> overflow: root.drives.length > root.fits;
+    property <int> shown: root.overflow ? max(0, root.fits - 1) : root.drives.length;
+
+    if root.drives.length == 0: EmptyState {
+        title: "No drives";
+        body: "Windows reported no fixed drives.";
+    }
+    for drive[i] in root.drives: DriveRow {
+        y: i * root.row-height;
+        width: root.width;
+        visible: i < root.shown;
+        drive: drive;
+    }
+    if root.overflow && root.fits > 0: Meta {
+        x: 48px;
+        y: root.shown * root.row-height;
+        height: 24px;
+        text: "+" + (root.drives.length - root.shown) + " more";
+    }
+}

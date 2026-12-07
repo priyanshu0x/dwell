@@ -1,0 +1,17 @@
+{
+  "apiVersion": 1,
+  "id": "{{id}}",
+  "name": "{{name}}",
+  "description": "A list: one row per item, with an optional time, a note and a link.",
+  "variants": [
+    { "id": "list", "minCols": 7, "minRows": 5 }
+  ],
+  "source": {
+    "command": "powershell",
+    "args": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "data.ps1"],
+    "timeoutSeconds": 20,
+    "refreshSeconds": 300
+  },
+  "network": [],
+  "sample": "sample.json"
+}

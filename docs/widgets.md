@@ -320,10 +320,14 @@ offline with an older copy (keep showing it, amber footer with its age and
 Retry). Problems that block the tile replace its body; problems with an
 older copy go in the footer.
 
-## External widgets (later)
+## Custom widgets
 
-Not built yet. The plan is a manifest + data script + a Slint file loaded at
-run time. Because a widget only ever gets a rectangle and data, the host can
-draw an external tile by rendering the interpreted component into an image
-and showing it in a generic `image` tile; nothing in this contract ties a
-widget to the window or to compile-time Slint.
+Widgets that aren't compiled into Dwell (a manifest, a Slint file compiled
+at run time and a data script) are described in
+[custom-widgets.md](custom-widgets.md). They follow the same tile contract
+from the outside: the host draws their panel and header in
+`ui/widgets/custom.slint` and embeds their component in the body through
+Slint's `ComponentContainer`. Their public Slint API is
+`ui/custom_api.slint`, which builds on this file: when you add something
+here that custom widgets should have, export it there too, and never rename
+or remove what that file exports.

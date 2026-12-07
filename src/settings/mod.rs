@@ -12,6 +12,7 @@ use crate::widgets;
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 
 /// Bumped when a change can't be read by older builds; newer files are
 /// refused rather than half-understood.
@@ -44,6 +45,29 @@ pub struct Settings {
     pub schedule: Vec<RuleSpec>,
     /// Per-widget options that are not per-tile, keyed by widget id.
     pub widgets: Map<String, Value>,
+    /// Where custom widgets live and which versions the user allowed to run.
+    #[serde(skip_serializing_if = "CustomWidgets::is_empty")]
+    pub custom_widgets: CustomWidgets,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CustomWidgets {
+    /// The widgets folder; `widgets` in the data directory when absent.
+    /// Absolute (`%VARIABLES%` expanded) or relative to the data directory,
+    /// so it can be a git checkout or a synced folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// Widget id -> fingerprint of the files the user allowed to run. Any
+    /// change in the folder changes the fingerprint, so Dwell asks again.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub approved: BTreeMap<String, String>,
+}
+
+impl CustomWidgets {
+    pub fn is_empty(&self) -> bool {
+        self.folder.is_none() && self.approved.is_empty()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -91,6 +115,7 @@ impl Default for Settings {
             layouts: Vec::new(),
             schedule: Vec::new(),
             widgets: Map::new(),
+            custom_widgets: CustomWidgets::default(),
         }
     }
 }

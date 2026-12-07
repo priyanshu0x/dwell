@@ -1,0 +1,11 @@
+{
+  "subtitle": "3 open · 1 to review",
+  "review": [
+    { "lead": "#4821", "text": "Fix tooltip flicker when the tray menu reopens", "meta": "example-org/example-app · 18h", "tone": 2, "url": "https://github.com/example-org/example-app/pull/4821" }
+  ],
+  "mine": [
+    { "lead": "#112", "text": "Add an ICS parser fuzz target", "meta": "example-user/sample-lib · 2h", "tone": 1, "url": "https://github.com/example-user/sample-lib/pull/112" },
+    { "lead": "#97", "text": "WIP: rework the settings loader", "meta": "example-user/sample-lib · 7d", "tone": 0, "url": "https://github.com/example-user/sample-lib/pull/97" },
+    { "lead": "#3", "text": "Document the release checklist", "meta": "example-user/notes · 6d", "tone": 1, "url": "https://github.com/example-user/notes/pull/3" }
+  ]
+}

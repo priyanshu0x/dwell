@@ -44,6 +44,18 @@ pub fn install(app: &Rc<App>) -> Result<(), slint::PlatformError> {
             }
         }
     });
+    tray.on_open_widgets_folder({
+        let app = weak();
+        move || {
+            if let Some(app) = app.upgrade() {
+                let dir = crate::custom::widgets_dir(app.config.borrow().settings.custom_widgets.folder.as_deref(), &app.data_dir);
+                if app.persist {
+                    let _ = std::fs::create_dir_all(&dir);
+                }
+                win::open_folder(&dir);
+            }
+        }
+    });
     tray.on_toggle_start_at_login({
         let app = weak();
         move || {

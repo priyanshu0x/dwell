@@ -19,10 +19,12 @@ import { TodosTile, TodosView, TodoRow, TodoCell, TodoNotice, TodoSheet } from "
 import { PomodoroTile, PomodoroView } from "widgets/pomodoro.slint";
 import { CalendarTile, CalendarView, CalHero, CalRow, CalDay, CalNotice } from "widgets/calendar.slint";
 import { PlaceholderTile } from "widgets/placeholder.slint";
+import { CustomTile, CustomView, CustomTileState, CustomLine, CustomSecretAsk } from "widgets/custom.slint";
 
 // Re-exported so Rust can reach them.
 export { HostApi, TimeWeatherView, WeatherData, ForecastDay, TodosView, TodoRow, TodoCell, TodoNotice, PomodoroView }
 export { CalendarView, CalHero, CalRow, CalDay, CalNotice }
+export { CustomView, CustomTileState, CustomLine, CustomSecretAsk }
 
 // One tile of the active layout, already in design pixels.
 export struct TileData {
@@ -39,6 +41,10 @@ export struct TileData {
     slot: int,
     // Display name, used by placeholders.
     title: string,
+    // Custom widgets: index into CustomView.tiles, and what builds the
+    // widget's runtime-compiled component.
+    custom: int,
+    factory: component-factory,
 }
 
 export global Host {
@@ -237,6 +243,12 @@ export component Dashboard inherits Window {
                     variant: tile.variant;
                     slot: tile.slot;
                 }
+                if tile.widget == "custom": CustomTile {
+                    width: tile.width;
+                    height: tile.height;
+                    index: tile.custom;
+                    factory: tile.factory;
+                }
                 if tile.widget == "placeholder": PlaceholderTile {
                     width: tile.width;
                     height: tile.height;
@@ -321,6 +333,39 @@ export component Dashboard inherits Window {
     ]
 }
 
+// `dwell widget preview`: one custom widget's tile alone, at a tile size.
+// `--shot` renders the same component off screen.
+export component WidgetPreview inherits Window {
+    in property <length> tile-width: 508px;
+    in property <length> tile-height: 412px;
+    in property <component-factory> factory;
+    callback close-preview();
+    title: "Dwell widget preview";
+    icon: @image-url("icons/app.png");
+    background: T.bg;
+    default-font-family: T.sans;
+    width: root.tile-width + 48px;
+    height: root.tile-height + 48px;
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Escape) {
+                root.close-preview();
+                return accept;
+            }
+            reject
+        }
+    }
+    CustomTile {
+        x: 24px;
+        y: 24px;
+        width: root.tile-width;
+        height: root.tile-height;
+        index: 0;
+        factory: root.factory;
+    }
+}
+
 export struct TrayLayout {
     id: string,
     name: string,
@@ -348,6 +393,7 @@ export component Tray inherits SystemTrayIcon {
     callback set-layout(string);
     callback edit-layouts();
     callback open-settings();
+    callback open-widgets-folder();
     callback toggle-start-at-login();
     callback widget-action(string, string);
     callback about();
@@ -385,6 +431,10 @@ export component Tray inherits SystemTrayIcon {
             MenuItem {
                 title: "Edit layouts in settings.json…";
                 activated => { root.edit-layouts(); }
+            }
+            MenuItem {
+                title: "Open widgets folder";
+                activated => { root.open-widgets-folder(); }
             }
         }
         MenuSeparator { }

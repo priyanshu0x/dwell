@@ -1,0 +1,50 @@
+// A single-stat widget: label, big value, caption, gauge.
+import { T, Tone, Eyebrow, BigValue, Body, Meter } from "@dwell";
+
+export component Widget inherits Rectangle {
+    in property <string> subtitle;
+    in property <string> label;
+    in property <string> value;
+    in property <string> unit;
+    in property <string> caption;
+    // 0..1; a negative value hides the gauge.
+    in property <float> progress: -1;
+    // 0 neutral · 1 good · 2 warning · 3 bad · 4 info
+    in property <int> tone: 0;
+
+    // Placed explicitly so the big value can size itself from the tile
+    // without the layout sizing the tile from it (a binding loop).
+    VerticalLayout {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        alignment: center;
+        spacing: 10px;
+        Eyebrow { text: root.label; }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 6px;
+            BigValue {
+                text: root.value;
+                font-size: min(96px, root.height * 0.32);
+                color: root.tone == 0 ? T.text-strong : Tone.color(root.tone);
+            }
+            if root.unit != "": VerticalLayout {
+                alignment: end;
+                padding-bottom: 14px;
+                Text {
+                    text: root.unit;
+                    font-family: T.mono;
+                    font-size: 22px;
+                    color: T.muted;
+                }
+            }
+        }
+        if root.progress >= 0: Meter {
+            value: root.progress;
+            tone: root.tone == 0 ? 1 : root.tone;
+        }
+        Body { text: root.caption; }
+    }
+}

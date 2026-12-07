@@ -1,0 +1,24 @@
+{
+  "apiVersion": 1,
+  "id": "hn-front-page",
+  "name": "Hacker News",
+  "description": "The Hacker News front page from the public Algolia HN API (no key). Click a story to open it; HIDE drops it from the list.",
+  "variants": [
+    { "id": "list", "minCols": 8, "minRows": 6 }
+  ],
+  "source": {
+    "command": "powershell",
+    "args": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "data.ps1"],
+    "timeoutSeconds": 20,
+    "refreshSeconds": 900
+  },
+  "network": ["hn.algolia.com"],
+  "actions": {
+    "hide": {
+      "command": "powershell",
+      "args": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "hide.ps1"],
+      "timeoutSeconds": 10
+    }
+  },
+  "sample": "sample.json"
+}

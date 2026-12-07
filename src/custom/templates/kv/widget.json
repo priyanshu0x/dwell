@@ -1,0 +1,17 @@
+{
+  "apiVersion": 1,
+  "id": "{{id}}",
+  "name": "{{name}}",
+  "description": "A grid of labelled values.",
+  "variants": [
+    { "id": "grid", "minCols": 7, "minRows": 4 }
+  ],
+  "source": {
+    "command": "powershell",
+    "args": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "data.ps1"],
+    "timeoutSeconds": 20,
+    "refreshSeconds": 120
+  },
+  "network": [],
+  "sample": "sample.json"
+}

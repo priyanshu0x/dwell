@@ -1,0 +1,319 @@
+// The tile around a custom widget: the standard panel and header, the
+// widget's own component (compiled at run time) in the body, and the states
+// Dwell draws itself: checking, approval, secrets, problems. Filled by
+// src/custom/runtime.rs.
+
+import { T, HostApi, Mono, Panel, Topbar, PillButton } from "../widget_api.slint";
+
+// One line of the approval screen: "RUNS", "C:\...\powershell.exe -File data.ps1".
+export struct CustomLine {
+    label: string,
+    value: string,
+}
+
+export struct CustomSecretAsk {
+    name: string,
+    about: string,
+}
+
+export struct CustomTileState {
+    name: string,
+    subtitle: string,
+    // 0 live (the widget's component) · 1 loading · 2 problem · 3 approval · 4 secrets
+    state: int,
+    // 0 live · 1 attention (amber) · 2 off
+    dot: int,
+    title: string,
+    body: string,
+    // Approval: the data command line, shown first.
+    command: string,
+    lines: [CustomLine],
+    secrets: [CustomSecretAsk],
+    // Button labels ("" for none) and what they do:
+    // 1 retry · 2 open the widget's folder · 3 allow · 4 open settings.json
+    action: string,
+    action-id: int,
+    second: string,
+    second-id: int,
+    // Amber footer over live content: an older copy is on screen.
+    status: string,
+    // 0 none · 1 retry
+    status-action: int,
+    // Faint footer: something worth knowing that isn't a failure.
+    caveat: string,
+}
+
+export global CustomView {
+    in property <[CustomTileState]> tiles;
+    // (tile, action id from CustomTileState)
+    callback act(int, int);
+    // (tile, secret name, value). The value is never echoed anywhere.
+    callback save-secret(int, string, string);
+}
+
+component SecretRow inherits VerticalLayout {
+    in property <int> tile;
+    in property <CustomSecretAsk> ask;
+    property <string> message;
+    spacing: 6px;
+    Mono {
+        text: root.ask.name;
+        color: T.text;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 1.2px;
+    }
+    if root.ask.about != "": Text {
+        text: root.ask.about;
+        font-family: T.sans;
+        font-size: 12.5px;
+        color: T.muted;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        spacing: 10px;
+        Rectangle {
+            height: 36px;
+            border-radius: 10px;
+            background: #ffffff08;
+            border-width: 1px;
+            border-color: input.has-focus ? #a9dfad80 : T.stroke-line;
+            input := TextInput {
+                x: 12px;
+                width: parent.width - 24px;
+                height: parent.height;
+                vertical-alignment: center;
+                single-line: true;
+                input-type: password;
+                font-family: T.sans;
+                font-size: 14px;
+                color: T.text-strong;
+                accepted => { root.save(); }
+                key-pressed(event) => {
+                    if (event.text == Key.Escape) {
+                        HostApi.return-focus();
+                        return accept;
+                    }
+                    reject
+                }
+            }
+        }
+        PillButton {
+            text: "SAVE";
+            primary: true;
+            y: 2px;
+            clicked => { root.save(); }
+        }
+    }
+    if root.message != "": Text {
+        text: root.message;
+        font-family: T.sans;
+        font-size: 12px;
+        color: T.amber;
+    }
+    function save() {
+        if (input.text == "") {
+            root.message = "Paste the value first, then SAVE.";
+            return;
+        }
+        CustomView.save-secret(root.tile, root.ask.name, input.text);
+        input.text = "";
+        root.message = "";
+        HostApi.return-focus();
+    }
+}
+
+component Buttons inherits HorizontalLayout {
+    in property <int> tile;
+    in property <CustomTileState> s;
+    padding-top: 2px;
+    spacing: 10px;
+    alignment: start;
+    if root.s.action != "": PillButton {
+        text: root.s.action.to-uppercase();
+        primary: true;
+        clicked => { root.run(root.s.action-id); }
+    }
+    if root.s.second != "": PillButton {
+        text: root.s.second.to-uppercase();
+        clicked => { root.run(root.s.second-id); }
+    }
+    function run(action: int) {
+        if (action == 4) {
+            HostApi.open-settings();
+        } else {
+            CustomView.act(root.tile, action);
+        }
+    }
+}
+
+// Approvals lead with what runs and the buttons, so even a small tile
+// shows them; the explanation follows (scrolls if it doesn't fit).
+component NoticeBody inherits VerticalLayout {
+    in property <int> tile;
+    in property <CustomTileState> s;
+    property <bool> approval: root.s.state == 3;
+    property <bool> has-buttons: root.s.action != "" || root.s.second != "";
+    alignment: start;
+    spacing: 10px;
+    Text {
+        text: root.s.title;
+        font-family: T.sans;
+        font-size: 19px;
+        font-weight: 600;
+        color: T.text-strong;
+        wrap: word-wrap;
+    }
+    if root.s.command != "": VerticalLayout {
+        spacing: 2px;
+        Mono {
+            text: "RUNS";
+            color: T.faint;
+            font-size: 10px;
+            letter-spacing: 2px;
+        }
+        Text {
+            text: root.s.command;
+            font-family: T.mono;
+            font-size: 11.5px;
+            color: T.text;
+            wrap: word-wrap;
+        }
+    }
+    if root.approval && root.has-buttons: Buttons {
+        tile: root.tile;
+        s: root.s;
+    }
+    for line in root.s.lines: VerticalLayout {
+        spacing: 2px;
+        Mono {
+            text: line.label;
+            color: T.faint;
+            font-size: 10px;
+            letter-spacing: 2px;
+        }
+        Text {
+            text: line.value;
+            font-family: T.mono;
+            font-size: 11.5px;
+            color: T.text;
+            wrap: word-wrap;
+        }
+    }
+    if root.s.body != "": Text {
+        text: root.s.body;
+        font-family: T.sans;
+        font-size: 13px;
+        color: T.muted;
+        wrap: word-wrap;
+    }
+    for ask in root.s.secrets: SecretRow {
+        tile: root.tile;
+        ask: ask;
+    }
+    if !root.approval && root.has-buttons: Buttons {
+        tile: root.tile;
+        s: root.s;
+    }
+}
+component LoadingBody inherits Rectangle {
+    in property <string> note;
+    for line[index] in [0.72, 0.5, 0.64, 0.4, 0.58, 0.46]: Rectangle {
+        x: 0px;
+        y: index * 30px + 6px;
+        width: parent.width * line;
+        height: 12px;
+        visible: (index + 1) * 30px <= parent.height - 30px;
+        border-radius: 6px;
+        background: #ffffff09;
+    }
+    Text {
+        x: 0px;
+        y: parent.height - self.height;
+        text: root.note;
+        font-family: T.sans;
+        font-size: 13px;
+        color: T.faint;
+    }
+}
+
+component FooterLine inherits Rectangle {
+    in property <int> tile;
+    in property <CustomTileState> s;
+    height: 18px;
+    property <bool> warning: root.s.status != "";
+    property <int> action: root.warning ? root.s.status-action : 0;
+    Text {
+        x: 0px;
+        width: parent.width - (root.action != 0 ? button.width + 14px : 0px);
+        text: root.warning ? root.s.status : root.s.caveat;
+        font-family: T.sans;
+        font-size: 11px;
+        color: root.warning ? T.amber : T.faint;
+        overflow: elide;
+        vertical-alignment: center;
+    }
+    button := Rectangle {
+        x: parent.width - self.width;
+        width: label.preferred-width;
+        visible: root.action != 0;
+        label := Mono {
+            text: "RETRY";
+            color: ta.has-hover ? T.text-strong : T.mint;
+            font-size: 10.5px;
+            font-weight: 700;
+            letter-spacing: 1.4px;
+        }
+        ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { CustomView.act(root.tile, 1); }
+        }
+    }
+}
+
+export component CustomTile inherits Rectangle {
+    // Index into CustomView.tiles.
+    in property <int> index;
+    in property <component-factory> factory;
+    property <CustomTileState> s: CustomView.tiles[root.index];
+    Panel {
+        VerticalLayout {
+            padding-top: 24px;
+            padding-left: 22px;
+            padding-right: 22px;
+            padding-bottom: 22px;
+            spacing: 14px;
+            Topbar {
+                eyebrow: root.s.name.to-uppercase();
+                place: root.s.subtitle.to-uppercase();
+                tint: root.s.dot == 0 ? T.mint : (root.s.dot == 1 ? T.amber : T.faint);
+                glow: root.s.dot == 0 ? T.mint-glow : (root.s.dot == 1 ? #f7b35d55 : transparent);
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                // A misbehaving widget stays inside its tile.
+                clip: true;
+                if root.s.state == 0: ComponentContainer {
+                    width: parent.width;
+                    height: parent.height;
+                    component-factory: root.factory;
+                }
+                if root.s.state == 1: LoadingBody {
+                    note: root.s.body;
+                }
+                if root.s.state >= 2: Flickable {
+                    content-height: notice.preferred-height;
+                    notice := NoticeBody {
+                        width: parent.width;
+                        tile: root.index;
+                        s: root.s;
+                    }
+                }
+            }
+            if root.s.status != "" || (root.s.caveat != "" && root.s.state == 0): FooterLine {
+                tile: root.index;
+                s: root.s;
+            }
+        }
+    }
+}

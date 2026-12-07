@@ -1,0 +1,72 @@
+// Pull requests: those waiting for your review first, then your own.
+// Rows open the pull request in the browser.
+import { T, ListRow, Eyebrow, Divider, EmptyState } from "@dwell";
+
+export struct Pr {
+    lead: string,
+    text: string,
+    meta: string,
+    // 0 draft · 1 yours · 2 waiting for your review
+    tone: int,
+    url: string,
+}
+
+component Section inherits Rectangle {
+    in property <string> label;
+    height: 28px;
+    Eyebrow {
+        x: 0px;
+        y: parent.height - self.height - 6px;
+        text: root.label;
+    }
+}
+
+export component PullRequests inherits Rectangle {
+    in property <string> subtitle;
+    in property <[Pr]> review;
+    in property <[Pr]> mine;
+
+    property <length> row-height: 32px;
+    property <length> head: 28px;
+    // Review requests get their section only when there are any.
+    property <length> review-top: 0px;
+    property <length> review-height: root.review.length == 0 ? 0px : root.head + root.review.length * root.row-height + 8px;
+    property <length> mine-top: min(root.review-height, root.height * 0.5);
+    property <int> review-fits: max(0, floor((root.mine-top - root.head) / root.row-height));
+    property <int> mine-fits: max(0, floor((root.height - root.mine-top - root.head) / root.row-height));
+
+    if root.review.length == 0 && root.mine.length == 0: EmptyState {
+        title: "No open pull requests";
+        body: "Nothing of yours is open and nobody is waiting for your review.";
+    }
+    if root.review.length > 0: Section {
+        y: root.review-top;
+        width: root.width;
+        label: "WAITING FOR YOUR REVIEW · " + root.review.length;
+    }
+    for pr[i] in root.review: ListRow {
+        y: root.review-top + root.head + i * root.row-height;
+        width: root.width;
+        visible: i < root.review-fits;
+        lead: pr.lead;
+        text: pr.text;
+        meta: pr.meta;
+        tone: pr.tone;
+        url: pr.url;
+    }
+    if root.mine.length > 0: Section {
+        y: root.mine-top;
+        width: root.width;
+        label: "YOURS · " + root.mine.length;
+    }
+    for pr[i] in root.mine: ListRow {
+        y: root.mine-top + root.head + i * root.row-height;
+        width: root.width;
+        visible: i < root.mine-fits;
+        lead: pr.lead;
+        text: pr.text;
+        meta: pr.meta;
+        tone: pr.tone;
+        url: pr.url;
+    }
+}

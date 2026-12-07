@@ -1,0 +1,23 @@
+{
+  "apiVersion": 1,
+  "id": "github-prs",
+  "name": "Pull requests",
+  "description": "Your open GitHub pull requests and the ones waiting for your review. Needs a GitHub token (read-only is enough).",
+  "variants": [
+    { "id": "list", "minCols": 8, "minRows": 6 }
+  ],
+  "source": {
+    "command": "powershell",
+    "args": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "data.ps1"],
+    "timeoutSeconds": 25,
+    "refreshSeconds": 600
+  },
+  "secrets": [
+    {
+      "name": "GITHUB_TOKEN",
+      "description": "A GitHub personal access token. A fine-grained token with read-only \"Pull requests\" and \"Metadata\" access to your repositories is enough (github.com > Settings > Developer settings)."
+    }
+  ],
+  "network": ["api.github.com"],
+  "sample": "sample.json"
+}

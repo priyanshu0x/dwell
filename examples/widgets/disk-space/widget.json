@@ -1,0 +1,17 @@
+{
+  "apiVersion": 1,
+  "id": "disk-space",
+  "name": "Disk space",
+  "description": "Free space on each fixed drive, with a gauge; amber under 15 % free, rose under 5 %.",
+  "variants": [
+    { "id": "list", "minCols": 7, "minRows": 5 }
+  ],
+  "source": {
+    "command": "powershell",
+    "args": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "data.ps1"],
+    "timeoutSeconds": 20,
+    "refreshSeconds": 120
+  },
+  "network": [],
+  "sample": "sample.json"
+}

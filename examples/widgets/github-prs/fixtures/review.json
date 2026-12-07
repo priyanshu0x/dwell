@@ -1,0 +1,14 @@
+{
+  "total_count": 1,
+  "incomplete_results": false,
+  "items": [
+    {
+      "number": 4821,
+      "title": "Fix tooltip flicker when the tray menu reopens",
+      "html_url": "https://github.com/example-org/example-app/pull/4821",
+      "repository_url": "https://api.github.com/repos/example-org/example-app",
+      "updated_at": "2026-12-06T15:04:00Z",
+      "draft": false
+    }
+  ]
+}

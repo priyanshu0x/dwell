@@ -134,6 +134,7 @@ fn reject(app: &Rc<App>, problems: Vec<String>) {
 }
 
 fn settings_changed(app: &Rc<App>) {
+    refresh_custom(app);
     apply_layout(app, true);
     tray::sync(app);
 }
@@ -255,8 +256,11 @@ pub struct Placement {
     pub width: f32,
     pub height: f32,
     pub variant: usize,
+    /// Among tiles of the same widget; for custom tiles, among all custom
+    /// tiles (their index in `CustomView.tiles`).
     pub slot: usize,
     pub title: String,
+    pub custom: Option<crate::custom::runtime::TileUse>,
 }
 
 /// Tiles in canvas coordinates. Widgets that aren't ported yet become
@@ -264,10 +268,31 @@ pub struct Placement {
 pub fn placements(layout: &Layout) -> Vec<Placement> {
     let origin = layout.canvas();
     let mut seen: Vec<&str> = Vec::new();
+    let mut custom = 0;
     layout
         .tiles
         .iter()
         .filter_map(|tile| {
+            if let Some(id) = tile.widget.strip_prefix(crate::custom::PREFIX) {
+                let rect = tile.rect();
+                custom += 1;
+                return Some(Placement {
+                    widget: "custom".to_string(),
+                    x: rect.x - origin.x,
+                    y: rect.y - origin.y,
+                    width: rect.width,
+                    height: rect.height,
+                    variant: 0,
+                    slot: custom - 1,
+                    title: id.to_string(),
+                    custom: Some(crate::custom::runtime::TileUse {
+                        id: id.to_string(),
+                        variant: tile.variant_id().map(str::to_string),
+                        cols: tile.cols,
+                        rows: tile.rows,
+                    }),
+                });
+            }
             let spec = widgets::spec(&tile.widget)?;
             let slot = seen.iter().filter(|id| **id == spec.id).count();
             seen.push(spec.id);
@@ -281,6 +306,7 @@ pub fn placements(layout: &Layout) -> Vec<Placement> {
                 variant: spec.variant(tile.variant_id()).map_or(0, |(index, _)| index),
                 slot,
                 title: spec.name.to_string(),
+                custom: None,
             })
         })
         .collect()
@@ -294,7 +320,7 @@ pub fn push_to_dashboard(app: &Rc<App>) {
     let config = app.config.borrow();
     ui.set_right_click_hides(config.settings.right_click_hides);
     let host = ui.global::<Host>();
-    host.set_banner(banner(&app.problems.borrow(), app.file_invalid.get()).into());
+    host.set_banner(banner(&all_problems(app), app.file_invalid.get()).into());
     let Some(entry) = config.layout(&app.shown_layout.borrow()) else {
         return;
     };
@@ -304,20 +330,58 @@ pub fn push_to_dashboard(app: &Rc<App>) {
     let canvas = layout.canvas();
     host.set_canvas_width(canvas.width);
     host.set_canvas_height(canvas.height);
-    let tiles: Vec<TileData> = placements(layout)
+    let placed = placements(layout);
+    let custom_uses: Vec<_> = placed.iter().filter_map(|tile| tile.custom.clone()).collect();
+    let factories = app.custom.borrow_mut().set_tiles(custom_uses);
+    let tiles: Vec<TileData> = placed
         .into_iter()
-        .map(|tile| TileData {
-            widget: tile.widget.into(),
-            x: tile.x,
-            y: tile.y,
-            width: tile.width,
-            height: tile.height,
-            variant: tile.variant as i32,
-            slot: tile.slot as i32,
-            title: tile.title.into(),
+        .map(|tile| {
+            let factory = if tile.custom.is_some() { factories.get(tile.slot).cloned().unwrap_or_default() } else { Default::default() };
+            TileData {
+                widget: tile.widget.into(),
+                x: tile.x,
+                y: tile.y,
+                width: tile.width,
+                height: tile.height,
+                variant: tile.variant as i32,
+                slot: tile.slot as i32,
+                title: tile.title.into(),
+                custom: if tile.custom.is_some() { tile.slot as i32 } else { 0 },
+                factory,
+            }
         })
         .collect();
     host.set_tiles(ModelRc::new(VecModel::from(tiles)));
+}
+
+/// Settings problems, then those of custom tiles (which never make the
+/// file invalid: a widget folder can come and go).
+fn all_problems(app: &App) -> Vec<String> {
+    let mut problems = app.problems.borrow().clone();
+    problems.extend(app.custom_problems.borrow().iter().cloned());
+    problems
+}
+
+/// Re-reads the widgets folder and re-checks custom tiles in every layout.
+pub fn refresh_custom(app: &Rc<App>) {
+    let problems = {
+        let config = app.config.borrow();
+        let dir = crate::custom::widgets_dir(config.settings.custom_widgets.folder.as_deref(), &app.data_dir);
+        let Ok(mut custom) = app.custom.try_borrow_mut() else {
+            return;
+        };
+        custom.rescan(&dir);
+        custom.take_changed();
+        let layouts: Vec<&Layout> = config.layouts.iter().map(|entry| &entry.layout).collect();
+        crate::custom::layout_problems(&layouts, custom.installed())
+    };
+    if *app.custom_problems.borrow() != problems {
+        *app.custom_problems.borrow_mut() = problems;
+        if let Some(ui) = app.dashboard() {
+            ui.global::<Host>().set_banner(banner(&all_problems(app), app.file_invalid.get()).into());
+        }
+        tray::sync(app);
+    }
 }
 
 fn banner(problems: &[String], invalid: bool) -> String {
@@ -362,7 +426,7 @@ fn status_line(layout: &str, next: Option<NaiveDateTime>, now: NaiveDateTime) ->
 
 /// One-line summary for the tray menu.
 pub fn tray_problem(app: &Rc<App>) -> String {
-    let problems = app.problems.borrow();
+    let problems = all_problems(app);
     let Some(first) = problems.first() else {
         return String::new();
     };
@@ -416,6 +480,86 @@ pub fn pump_widgets(app: &Rc<App>, force: bool, full: bool) {
         let env = env(app, &config, spec.id);
         widget.update(&env, &tiles, force);
         widget.render(&ui, &env, &tiles, full);
+    }
+    drop(widgets);
+    let effects = {
+        let Ok(mut custom) = app.custom.try_borrow_mut() else {
+            return;
+        };
+        if !custom.has_tiles() {
+            return;
+        }
+        let context = crate::custom::runtime::Context {
+            widgets_dir: crate::custom::widgets_dir(config.settings.custom_widgets.folder.as_deref(), &app.data_dir),
+            approved: &config.settings.custom_widgets.approved,
+            secrets: app.secrets.as_ref(),
+            options: &config.settings.widgets,
+            data_dir: &app.data_dir,
+            persist: app.persist,
+        };
+        let effects = custom.pump(&ui.global::<crate::CustomView>(), &context, force, full);
+        let changed = custom.take_changed();
+        drop(custom);
+        drop(config);
+        if changed {
+            refresh_custom(app);
+        }
+        effects
+    };
+    for effect in effects {
+        custom_effect(app, effect);
+    }
+}
+
+/// What a custom tile asked for that only the host can do.
+fn custom_effect(app: &Rc<App>, effect: crate::custom::runtime::Effect) {
+    use crate::custom::runtime::Effect;
+    match effect {
+        Effect::Approve { id, fingerprint } => {
+            app.config.borrow_mut().settings.custom_widgets.approved.insert(id.clone(), fingerprint.clone());
+            // Never write over a file the user is in the middle of fixing;
+            // the approval then lasts until Dwell quits.
+            if app.persist && !app.file_invalid.get() && app.settings_path.exists() {
+                let written = store::patch(&app.settings_path, |root| {
+                    let custom = root.entry("customWidgets").or_insert_with(|| serde_json::json!({}));
+                    if !custom.is_object() {
+                        *custom = serde_json::json!({});
+                    }
+                    if let Some(custom) = custom.as_object_mut() {
+                        let approved = custom.entry("approved").or_insert_with(|| serde_json::json!({}));
+                        if !approved.is_object() {
+                            *approved = serde_json::json!({});
+                        }
+                        if let Some(approved) = approved.as_object_mut() {
+                            approved.insert(id, fingerprint.into());
+                        }
+                    }
+                });
+                if written.is_ok() {
+                    app.settings_stamp.set(store::modified(&app.settings_path));
+                }
+            }
+            pump_widgets(app, false, false);
+        }
+        Effect::OpenUrl(url) => {
+            leave_dashboard_for(app);
+            win::open_url(&url);
+        }
+        Effect::OpenFolder(dir) => {
+            leave_dashboard_for(app);
+            let _ = std::fs::create_dir_all(&dir);
+            win::open_folder(&dir);
+        }
+    }
+}
+
+/// The fullscreen dashboard is always on top: anything opened for the user
+/// would appear behind it. The `--dev` window is ordinary and stays.
+fn leave_dashboard_for(app: &Rc<App>) {
+    if app.launch.mode != crate::LaunchMode::Dev {
+        if let Some(ui) = app.dashboard() {
+            ui.invoke_dismiss();
+        }
     }
 }
 

@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod alerts;
+mod custom;
 mod fallback;
 mod host;
 mod layout;
@@ -125,6 +126,11 @@ pub struct App {
     alerts: RefCell<alerts::Queue>,
     /// What the widgets last added to the tray, by widget id.
     tray_parts: RefCell<Vec<(&'static str, widgets::TrayPart)>>,
+    /// Custom widgets on screen (src/custom).
+    custom: RefCell<custom::runtime::CustomHost>,
+    /// Custom tiles in layouts that name a missing widget or are too small.
+    /// Shown with the settings problems, but never make settings invalid.
+    custom_problems: RefCell<Vec<String>>,
 }
 
 thread_local! {
@@ -154,6 +160,10 @@ impl App {
 
 fn main() -> Result<(), slint::PlatformError> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // `dwell widget ...` is the command-line toolchain, not an app launch.
+    if args.first().is_some_and(|arg| arg.eq_ignore_ascii_case("widget")) {
+        std::process::exit(custom::cli::main(&args[1..]));
+    }
     let executable = std::env::current_exe().map(|path| path.display().to_string()).unwrap_or_default();
     let launch = Launch::parse(&args, &executable);
     if launch.mode == LaunchMode::Preview {
@@ -171,6 +181,13 @@ fn main() -> Result<(), slint::PlatformError> {
     let data_dir = settings::store::data_dir();
     let secrets: Box<dyn SecretStore> =
         if persist { Box::new(secrets::CredentialStore::dwell()) } else { Box::new(secrets::MemoryStore::default()) };
+    let wake = widgets::Wake::new(|| {
+        on_ui_thread(|app| {
+            if app.visible.get() {
+                host::pump_widgets(app, false, false);
+            }
+        })
+    });
     let app = Rc::new(App {
         launch,
         persist,
@@ -185,13 +202,9 @@ fn main() -> Result<(), slint::PlatformError> {
         substitute: RefCell::new(None),
         widgets: RefCell::new(widgets::create_all()),
         secrets,
-        wake: widgets::Wake::new(|| {
-            on_ui_thread(|app| {
-                if app.visible.get() {
-                    host::pump_widgets(app, false, false);
-                }
-            })
-        }),
+        custom: RefCell::new(custom::runtime::CustomHost::new(wake.clone(), true)),
+        custom_problems: RefCell::new(Vec::new()),
+        wake,
         dashboard: RefCell::new(None),
         visible: Cell::new(false),
         tray: RefCell::new(None),
@@ -202,6 +215,7 @@ fn main() -> Result<(), slint::PlatformError> {
         tray_parts: RefCell::new(Vec::new()),
     });
     host::load_settings(&app);
+    host::refresh_custom(&app);
     host::apply_dev_layout(&app);
     host::apply_layout(&app, true);
     APP.with(|slot| *slot.borrow_mut() = Some(app.clone()));
@@ -432,6 +446,7 @@ fn wire_dashboard(app: &Rc<App>, ui: &Dashboard) {
     for widget in app.widgets.borrow_mut().iter_mut() {
         widget.attach(ui, &app.wake);
     }
+    app.custom.borrow().attach(&ui.global::<CustomView>(), &app.wake);
     ui.global::<Host>().on_refresh({
         let app = Rc::downgrade(app);
         move || {

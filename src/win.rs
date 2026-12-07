@@ -302,6 +302,26 @@ pub fn open_in_editor(path: &std::path::Path) {
     }
 }
 
+/// Shows a folder in Explorer.
+pub fn open_folder(path: &std::path::Path) {
+    shell_open(&path.display().to_string());
+}
+
+/// Opens a web link in the default browser. Callers check it is http(s):
+/// ShellExecute would run anything else it is given.
+pub fn open_url(url: &str) {
+    shell_open(url);
+}
+
+fn shell_open(target: &str) {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let (open, target) = (wide("open"), wide(target));
+    unsafe {
+        ShellExecuteW(null_mut(), open.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
+    }
+}
+
 /// True while this session is locked or disconnected (another user switched
 /// in, a remote session dropped). Fails open: an API error reads as unlocked,
 /// so a broken query never pauses anything.

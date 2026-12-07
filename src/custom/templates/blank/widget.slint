@@ -1,0 +1,14 @@
+// A widget with no data: no script runs, so Dwell shows it without asking
+// for approval. Add a "source" to widget.json to feed it data.
+import { T, Title, Body } from "@dwell";
+
+export component Widget inherits Rectangle {
+    in property <string> subtitle: "hello";
+
+    VerticalLayout {
+        alignment: center;
+        spacing: 8px;
+        Title { text: "Hello from a custom widget"; }
+        Body { text: "Edit widget.slint; `dwell widget preview` reloads as you save."; }
+    }
+}

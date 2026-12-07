@@ -1,0 +1,30 @@
+{
+  "total_count": 3,
+  "incomplete_results": false,
+  "items": [
+    {
+      "number": 112,
+      "title": "Add an ICS parser fuzz target",
+      "html_url": "https://github.com/example-user/sample-lib/pull/112",
+      "repository_url": "https://api.github.com/repos/example-user/sample-lib",
+      "updated_at": "2026-12-07T08:30:00Z",
+      "draft": false
+    },
+    {
+      "number": 97,
+      "title": "WIP: rework the settings loader",
+      "html_url": "https://github.com/example-user/sample-lib/pull/97",
+      "repository_url": "https://api.github.com/repos/example-user/sample-lib",
+      "updated_at": "2026-11-30T19:12:00Z",
+      "draft": true
+    },
+    {
+      "number": 3,
+      "title": "Document the release checklist",
+      "html_url": "https://github.com/example-user/notes/pull/3",
+      "repository_url": "https://api.github.com/repos/example-user/notes",
+      "updated_at": "2026-12-01T10:00:00Z",
+      "draft": false
+    }
+  ]
+}
