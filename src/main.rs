@@ -1,6 +1,7 @@
 // Release builds are a tray daemon: no console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod alerts;
 mod host;
 mod layout;
 mod schedule;
@@ -113,6 +114,11 @@ pub struct App {
     /// so dismissing it doesn't immediately reopen it.
     idle_handled: Cell<bool>,
     ticks: Cell<u32>,
+    /// The previous beat's monotonic readings (with sleep, without).
+    beat_clocks: Cell<Option<(Duration, Duration)>>,
+    alerts: RefCell<alerts::Queue>,
+    /// What the widgets last added to the tray, by widget id.
+    tray_parts: RefCell<Vec<(&'static str, widgets::TrayPart)>>,
 }
 
 thread_local! {
@@ -183,6 +189,9 @@ fn main() -> Result<(), slint::PlatformError> {
         tray: RefCell::new(None),
         idle_handled: Cell::new(false),
         ticks: Cell::new(0),
+        beat_clocks: Cell::new(None),
+        alerts: RefCell::new(alerts::Queue::default()),
+        tray_parts: RefCell::new(Vec::new()),
     });
     host::load_settings(&app);
     host::apply_dev_layout(&app);
@@ -198,6 +207,9 @@ fn main() -> Result<(), slint::PlatformError> {
         win::spawn_show_hotkey(|| on_ui_thread(show_dashboard));
         win::spawn_show_listener(|| on_ui_thread(show_dashboard));
     }
+    // Widgets load their saved state (a running timer) and fill the tray now,
+    // not a second later.
+    host::pulse_widgets(&app, &beat(&app));
     if app.launch.mode != LaunchMode::Daemon {
         show_dashboard(&app);
     }
@@ -227,12 +239,43 @@ fn tick(app: &Rc<App>) {
         tray::sync(app);
     }
 
+    host::pulse_widgets(app, &beat(app));
     if app.visible.get() {
         fit_to_window(app);
         host::pump_widgets(app, false, false);
     }
     if app.keeps_running() {
         watch_idle(app);
+    }
+}
+
+/// Time since the last beat, split into awake and asleep, and whether
+/// anyone is at the machine.
+fn beat(app: &Rc<App>) -> widgets::Beat {
+    let now = win::monotonic();
+    let (awake, asleep) = app.beat_clocks.replace(Some(now)).map_or((Duration::ZERO, Duration::ZERO), |before| split(before, now));
+    let timeout_ms = app.config.borrow().settings.idle.timeout_seconds * 1000;
+    let presence = if win::session_locked() {
+        widgets::Presence::Locked
+    } else if app.visible.get() && win::idle_millis() >= timeout_ms {
+        widgets::Presence::Idle
+    } else {
+        widgets::Presence::Here
+    };
+    widgets::Beat { awake, asleep, presence, dashboard_visible: app.visible.get() }
+}
+
+/// Splits the time between two `win::monotonic` readings into awake and
+/// asleep. Gaps under two seconds are all awake: the two clocks are read a
+/// moment apart and tick at different resolutions.
+fn split(before: (Duration, Duration), now: (Duration, Duration)) -> (Duration, Duration) {
+    let total = now.0.saturating_sub(before.0);
+    let awake = now.1.saturating_sub(before.1).min(total);
+    let asleep = total - awake;
+    if asleep < Duration::from_secs(2) {
+        (total, Duration::ZERO)
+    } else {
+        (awake, asleep)
     }
 }
 
@@ -461,6 +504,15 @@ mod tests {
         assert_eq!(LaunchMode::Show.when_already_running(), WhenAlreadyRunning::ShowThenExit);
         assert_eq!(LaunchMode::Dev.when_already_running(), WhenAlreadyRunning::RunAnyway);
         assert_eq!(LaunchMode::Screensaver.when_already_running(), WhenAlreadyRunning::RunAnyway);
+    }
+
+    #[test]
+    fn sleep_is_the_gap_between_the_two_clocks() {
+        let s = Duration::from_secs;
+        assert_eq!(split((s(100), s(90)), (s(101), s(91))), (s(1), s(0)));
+        // A little skew between the clocks is noise, not sleep.
+        assert_eq!(split((s(100), s(90)), (s(101), s(90))), (s(1), s(0)));
+        assert_eq!(split((s(100), s(90)), (s(3700), s(91))), (s(1), s(3599)));
     }
 
     #[test]

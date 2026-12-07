@@ -121,7 +121,7 @@ pub fn from_kotlin(text: &str) -> Result<Vec<Task>, String> {
 
 /// Decodes `ObjectOutputStream.writeObject(String)`: the stream header, then
 /// TC_STRING (u16 length) or TC_LONGSTRING (u64 length) and "modified UTF-8".
-fn java_string(bytes: &[u8]) -> Option<String> {
+pub(crate) fn java_string(bytes: &[u8]) -> Option<String> {
     let body = bytes.strip_prefix(&[0xAC, 0xED, 0x00, 0x05])?;
     let (len, data) = match body.first()? {
         0x74 => (u16::from_be_bytes(body.get(1..3)?.try_into().ok()?) as usize, body.get(3..)?),
@@ -156,7 +156,7 @@ fn modified_utf8(bytes: &[u8]) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn temp_dir(name: &str) -> std::path::PathBuf {
@@ -174,7 +174,7 @@ mod tests {
         {"id":"todo-4","text":"Bad date","done":false,"createdAt":2,"updatedAt":2,"dueDate":"soon","priority":9}
     ]"#;
 
-    fn java_serialised(text: &str) -> Vec<u8> {
+    pub(crate) fn java_serialised(text: &str) -> Vec<u8> {
         let mut bytes = vec![0xAC, 0xED, 0x00, 0x05, 0x74];
         let mut encoded = Vec::new();
         for unit in text.encode_utf16() {

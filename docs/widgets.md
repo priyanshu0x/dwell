@@ -2,7 +2,8 @@
 
 A widget is **a tile that is given a rectangle and data**. It owns its data
 refresh, its slice of settings and its view-model. It knows nothing about the
-window, the tray, the layout it sits in or the other tiles. Two reference
+window, the layout it sits in or the other tiles; what it may ask of the
+host (a tray line, an alert) goes through the contract below. Three reference
 implementations:
 
 - **time + weather** (`src/widgets/time_weather/`, `ui/widgets/time_weather.slint`):
@@ -11,6 +12,11 @@ implementations:
   tile, interactive (clicks, a text field), per-widget data files, a secret,
   providers behind a testable HTTP seam, and every loading / empty / error
   state. Start from this one for anything the user acts on.
+- **pomodoro** (`src/widgets/pomodoro/`, `ui/widgets/pomodoro.slint`): keeps
+  time while the dashboard is hidden (`background`), reacts to the user
+  leaving (`Presence`, sleep), raises alerts, adds tray items, validates its
+  settings slice, and survives a restart. Start from this one for anything
+  that has to work while nobody looks at the dashboard.
 
 ## Where a widget lives
 
@@ -21,12 +27,12 @@ implementations:
 | Slint tile + its global | `ui/widgets/<name>.slint` |
 | Host hook | one `if tile.widget == "<id>": <Name>Tile { ... }` line in the stage of `ui/app.slint`, plus re-exporting the widget's global (and its structs) there so Rust can reach them |
 
-Pomodoro and Calendar already have a `WidgetSpec` with `available: false`,
-and the built-in layouts (`src/builtin_layouts.json`) already contain tiles
-for them, drawn as placeholders. Porting one means:
-move its spec next to the implementation, set `available: true`, give it real
-variants and minimum sizes, add it to `create_all()`, and add the tile line in
-`ui/app.slint`. Then adjust the built-in tiles if the minimums changed (the
+Calendar already has a `WidgetSpec` with `available: false`, and the
+built-in layouts (`src/builtin_layouts.json`) already contain tiles for it,
+drawn as placeholders. Porting it means: move its spec next to the
+implementation, set `available: true`, give it real variants and minimum
+sizes, add it to `create_all()`, and add the tile line in `ui/app.slint`.
+Then adjust the built-in tiles if the minimums changed (the
 `builtins_are_valid_and_unique` and `every_builtin_layout_fits_every_display`
 tests will tell you).
 
@@ -35,7 +41,10 @@ tests will tell you).
 ```rust
 pub trait Widget {
     fn spec(&self) -> &'static WidgetSpec;
-    fn attach(&mut self, ui: &Dashboard, wake: &Wake) {}   // optional
+    fn attach(&mut self, ui: &Dashboard, wake: &Wake) {}                   // optional
+    fn background(&mut self, env: &Env, beat: &Beat, out: &mut Outbox) {}  // optional
+    fn tray(&self) -> Option<TrayPart> { None }                            // optional
+    fn tray_action(&mut self, id: &str, env: &Env) {}                      // optional
     fn update(&mut self, env: &Env, tiles: &[TileUse], force: bool);
     fn render(&mut self, ui: &Dashboard, env: &Env, tiles: &[TileUse], full: bool);
 }
@@ -57,9 +66,65 @@ pub trait Widget {
   `Arc<Mutex<..>>` inbox the widget owns, then call `env.wake.wake()`; the
   host calls `update` (drain the inbox there) and `render`.
 - Widget instances live for the whole process, so state survives layout
-  switches and hide/show. Nothing is refreshed while the dashboard is hidden.
+  switches and hide/show. `update` and `render` don't run while the
+  dashboard is hidden; anything that must keep going then belongs in
+  `background`. Data that is only shown (a forecast, a task list) should not
+  be fetched while hidden.
 - `tiles` lists this widget's tiles in the active layout: each has the chosen
   `VariantSpec` and that tile's `options` object.
+
+### Running while the dashboard is hidden
+
+Dwell's dashboard is usually hidden while the user works and on screen when
+they are away. A widget that keeps time or must react to the user leaving
+does that in `background`, which runs once a second for the life of the
+process: hidden or not, whatever layout is active, before `update`. It must
+not touch Slint (the window may not exist, and drawing a hidden window wastes
+CPU) and must be cheap.
+
+`Beat` says what happened since the last call:
+
+| Field | Meaning |
+|---|---|
+| `awake`, `asleep` | Time since the previous beat with the machine running, and asleep or hibernating. From monotonic clocks, so a wall-clock change moves neither. Add them up instead of reading `Instant` / `SystemTime` yourself. Keep the wall clock for records (when a session ended). |
+| `presence` | `Here`, `Idle` (the dashboard is on screen and nobody has touched the machine for the idle timeout: it auto-opened, or was opened and left) or `Locked` (workstation locked or session disconnected). |
+| `dashboard_visible` | Whether the dashboard is on screen. |
+
+The first beat comes right after start-up with zero durations: load saved
+state there.
+
+### Alerts
+
+`background` can put an `Alert` in `out`: a title and body, an optional
+`Chime` (`Finish`, a falling bell; `Begin`, a rising one), a Windows
+notification from the tray icon (`toast`), whether to bring up the dashboard,
+and when it stops mattering (`expires`). The host decides when it is
+delivered:
+
+- only the tray daemon delivers alerts (`--dev` windows and `/s` sessions
+  that run beside it don't);
+- while the workstation is locked they are dropped: say what happened once
+  the user is back (the pomodoro "Focus is paused" notice);
+- while a fullscreen app has the screen (if `idle.suppressWhenFullscreen` is
+  on), or Windows is in presentation mode or quiet hours, they wait, and are
+  dropped at `expires`;
+- a newer alert from the same widget replaces one still waiting;
+- with the dashboard on screen there is no notification (the tile says it),
+  only the chime.
+
+Respect the user's switches in your slice (the pomodoro has `enableSound`,
+`enableNotifications`, `showDashboardOnBreak`) and leave out what they
+turned off. Notifications need the tray icon (`trayIcon: true`).
+
+### The tray
+
+`tray()` returns a `TrayPart`: a tooltip line (`status`; minutes, never
+seconds, so it changes rarely), a `Badge` for the icon (`Active`: something
+runs; `Attention`: something waits for the user; the strongest across widgets
+wins) and menu items. A chosen item calls `tray_action(id, env)`. The host
+reads `tray()` after every beat and after an action and only rebuilds the
+menu when it changed. Offer only actions that are safe without the tile in
+view: there is no Undo in a menu.
 
 `Env` gives you:
 
@@ -70,6 +135,7 @@ pub trait Widget {
 | `secrets` | The secret store. Read a secret field with `secrets::resolve(env.secrets, value)`. |
 | `data_dir` | Dwell's data directory for caches and widget data; name files after your widget (`todos-*.json`). |
 | `persist` | False in `--dev` runs: write nothing to disk or the secret store (reading is fine). |
+| `daemon` | True in the tray daemon. A `--dev` window or `/s` screensaver session can run beside it with the same data directory, so state only one process may own (a running timer) is written only when this is true. |
 | `wake` | `Send + Clone`; ask for another `update` + `render` from any thread. |
 
 ## Settings and secrets
@@ -77,7 +143,12 @@ pub trait Widget {
 - **Per tile**: `options` on the tile in a layout. `variant` is understood by
   the host (validated against your `VariantSpec` ids; the first is the
   default). Anything else is yours; document it in your module.
-- **Global per widget**: `widgets.<id>` in settings.json.
+- **Global per widget**: `widgets.<id>` in settings.json. Set
+  `WidgetSpec::validate` to refuse values you can't use (a length of 0, a
+  word where a number belongs); each problem names the field, the allowed
+  range and the default. They show in the settings banner like any other
+  mistake in the file, and the last valid settings stay in use. Widgets with
+  nothing to refuse use `accept_any`.
 - **Secrets** never sit in settings.json. List secret fields of your slice in
   `WidgetSpec::secret_fields`. In the file they look like
   `"apiToken": { "secret": "todos.apiToken" }`; the value is in Windows
@@ -90,9 +161,10 @@ pub trait Widget {
   `widgets.calendar` (`provider`, `refreshInterval`, `heatmap`, `icsUrl`) and
   `widgets.pomodoro` (copied as-is) with the Kotlin names. Keep reading those
   names or migrate them in your module. Of the Kotlin widget *data*
-  (`~/.screensaver/widget-data/...`) only the local todo list is imported
-  (`migrate::import_local_todos`). If your widget needs Kotlin data, add a
-  function like it, called from `host::first_run`; never read
+  (`~/.screensaver/widget-data/...`) the local todo list
+  (`migrate::import_local_todos`) and the pomodoro history
+  (`migrate::import_pomodoro_log`) are imported. If your widget needs Kotlin
+  data, add a function like them, called from `host::first_run`; never read
   `~/.screensaver` anywhere else.
 - A secret that can't be resolved is a state of the tile, not an error in
   settings.json: explain where it goes (`--dev` runs have an empty secret
@@ -104,6 +176,10 @@ pub trait Widget {
   `env.data_dir`, and write them with `settings::store::write_atomic` so a
   crash never leaves half a file.
 - Write nothing when `env.persist` is false; keep changes in memory.
+- State that should survive a restart (a running timer) is saved on every
+  change, every half minute while it runs, and when the widget is dropped at
+  quit; on load, decide what the time the app was gone means (the pomodoro
+  pauses a focus phase it can't vouch for and lets a break catch up).
 - A file you can't parse is the user's data: report it in the tile and never
   write over it until it reads again (the todos widget drops its write
   target entirely while its list file is broken).

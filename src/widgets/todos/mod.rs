@@ -47,6 +47,7 @@ pub const SPEC: WidgetSpec = WidgetSpec {
         VariantSpec { id: "matrix", min_cols: 10, min_rows: 8 },
     ],
     secret_fields: &["apiToken"],
+    validate: super::accept_any,
 };
 
 /// Todoist is re-read this often while the dashboard is open.
@@ -911,6 +912,7 @@ mod tests {
                 secrets: &self.secrets,
                 data_dir: &self.dir,
                 persist: self.persist,
+                daemon: true,
                 wake: &self.wake,
             }
         }

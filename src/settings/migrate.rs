@@ -48,6 +48,25 @@ pub fn import_local_todos(widget_data: &Path, data_dir: &Path) -> String {
     }
 }
 
+/// Copies the Kotlin app's pomodoro history (completed rounds per day) into
+/// Dwell's log. Part of the first-run import only; returns the note for
+/// migration.txt. The Kotlin running timer is not carried over.
+pub fn import_pomodoro_log(widget_data: &Path, data_dir: &Path) -> String {
+    use crate::widgets::pomodoro::ledger;
+    let target = data_dir.join(ledger::FILE);
+    if target.exists() {
+        return format!("Pomodoro log: {} already exists; nothing imported.", ledger::FILE);
+    }
+    match ledger::read_kotlin(widget_data) {
+        Ok(None) => "Pomodoro log: the Kotlin app had no pomodoro history.".to_string(),
+        Ok(Some(log)) => match ledger::save(&target, &log) {
+            Ok(()) => format!("Pomodoro log: imported {} completed round(s) into {}.", log.sessions.len(), ledger::FILE),
+            Err(error) => format!("Pomodoro log: couldn't write {}: {error}", ledger::FILE),
+        },
+        Err(problem) => format!("Pomodoro log: not imported, {problem}."),
+    }
+}
+
 pub struct Outcome {
     pub settings: Settings,
     /// What was imported and what was not, for migration.txt. Never
@@ -170,7 +189,8 @@ pub fn from_kotlin(root: &Value, kotlin: &dyn SecretStore, dwell: &dyn SecretSto
         "Not imported: profiles (replaced by layouts), dashboard modes, variants and border styles, the console grid \
          and widget order, the expenses and idle-counter widgets and their keys, backend sync settings, \
          start-with-system (Dwell keeps its own login entry), and widget data under ~/.screensaver/widget-data \
-         other than the local todo list (caches are rebuilt; the Todoist list comes from Todoist)."
+         other than the local todo list and the pomodoro history (caches are rebuilt; the Todoist list comes from \
+         Todoist; a running Kotlin pomodoro timer starts over)."
             .to_string(),
     );
     Outcome { settings, notes }
@@ -386,6 +406,31 @@ mod tests {
         assert_eq!(local::load(&dwell.join(local::FILE)).unwrap().unwrap()[0].title, "Made-up chore");
 
         assert!(import_local_todos(&kotlin, &dwell).contains("already exists"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pomodoro_history_is_imported_once_and_never_overwrites() {
+        use crate::widgets::pomodoro::ledger;
+        let root = std::env::temp_dir().join(format!("dwell-migrate-pomodoro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (kotlin, dwell) = (root.join("widget-data"), root.join("dwell"));
+        assert!(import_pomodoro_log(&kotlin, &dwell).contains("no pomodoro history"));
+
+        let folder = kotlin.join(ledger::KOTLIN_DIR);
+        std::fs::create_dir_all(&folder).unwrap();
+        let history = r#"{"days":{"2026-12-06":{"sessions":[{"startEpochMillis":1765000000000,"label":"Made-up label","durationSeconds":1500}]}}}"#;
+        std::fs::write(folder.join(format!("{}.json", ledger::KOTLIN_KEY_HASH)), serde_json::to_string(history).unwrap()).unwrap();
+        let note = import_pomodoro_log(&kotlin, &dwell);
+        assert!(note.contains("imported 1 completed round"), "{note}");
+        let saved = std::fs::read_to_string(dwell.join(ledger::FILE)).unwrap();
+        assert!(!saved.contains("Made-up label"), "labels aren't kept");
+        assert_eq!(ledger::load(&dwell.join(ledger::FILE)).unwrap().unwrap().sessions[0].seconds, 1500);
+
+        assert!(import_pomodoro_log(&kotlin, &dwell).contains("already exists"));
+        std::fs::write(folder.join(format!("{}.json", ledger::KOTLIN_KEY_HASH)), "not json").unwrap();
+        std::fs::remove_file(dwell.join(ledger::FILE)).unwrap();
+        assert!(import_pomodoro_log(&kotlin, &dwell).contains("not imported"));
         let _ = std::fs::remove_dir_all(root);
     }
 

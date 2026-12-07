@@ -8,7 +8,7 @@ This repository holds two implementations:
 
 | Path | What | Status |
 |---|---|---|
-| `/` (this directory) | Rust + [Slint](https://slint.dev) | Active. Two widgets so far (time + weather, todos), layouts ready for more; Windows only. |
+| `/` (this directory) | Rust + [Slint](https://slint.dev) | Active. Three widgets so far (time + weather, todos, pomodoro), layouts ready for more; Windows only. |
 | [`dwell-kt/`](dwell-kt/) | Kotlin / Compose Multiplatform (JVM) | The original, feature-complete app. Kept as the reference until the Rust version catches up. |
 
 ## Why the port
@@ -54,10 +54,10 @@ What made the difference:
 - Sized for the screen it is on, from 10" tablets to 32" monitors (see
   [Screen sizes](#screen-sizes)).
 - The dashboard shows a **layout**: a grid of widget tiles (see
-  [Layouts](#layouts)). Two widgets are ported: time + weather, in four
+  [Layouts](#layouts)). Three widgets are ported: time + weather, in four
   variants (Sidecar, Console, Clock, Weather) following
-  `mockups/combined-widget-v2`, and [todos](#todos); tiles for widgets not
-  ported yet draw as tidy placeholders.
+  `mockups/combined-widget-v2`, [todos](#todos) and [pomodoro](#pomodoro);
+  tiles for widgets not ported yet draw as tidy placeholders.
 - Layouts switch by hand (tray, `V`, the ⋮ button) or by a weekly
   [schedule](#schedule), also while the dashboard is on screen.
 - Its own settings file, `%APPDATA%\Dwell\settings.json`, hot-reloaded when
@@ -72,11 +72,13 @@ What made the difference:
   `weather-cache.json` in the data directory keeps the last good reading
   (shown, marked stale, when both services are unreachable) and the city's
   geocoded coordinates, so the place search runs once per city.
-- Tray menu: show, a Layout submenu (every layout, the one on screen
-  checked, plus "Edit layouts in settings.json…"), a warning item when
-  settings.json has a problem (opens the file), start at login (its own
-  `DwellRs` Run-key value, separate from the Kotlin build's), about, quit.
-  The tooltip names the layout on screen and the next scheduled change.
+- Tray menu: show, a warning item when settings.json has a problem (opens
+  the file), the pomodoro's next step (start, pause, resume, skip a break), a
+  Layout submenu (every layout, the one on screen checked, plus "Edit layouts
+  in settings.json…"), start at login (its own `DwellRs` Run-key value,
+  separate from the Kotlin build's), about, quit. The tooltip names the
+  layout on screen, the next scheduled change and a running pomodoro; a dot
+  on the icon marks a running timer (white) or one waiting for you (amber).
 
 Keys while the dashboard is open: `Esc` hide, `V` next layout, `Ctrl+R`
 refresh widgets, `F1` or `?` help. Right-click also hides it. The ⋮ button
@@ -120,9 +122,59 @@ p1-p3, and the subtitle counts what's open and late.
 | `hideDone` | Hide completed local tasks (default `false`) |
 | `sort` | Order of undated tasks: `"manual"` (default: your Todoist order), `"newest"`, `"oldest"`, `"alphabetical"` |
 
+## Pomodoro
+
+Focus and break rounds that keep time in the tray daemon, so they run on
+while the dashboard is hidden, which is most of the time you are working.
+
+- **Cycle**: focus, short break, focus, ... and a long break after every
+  `cyclesUntilLongBreak` rounds. A break starts by itself when focus ends;
+  the next focus waits for you unless `autoStartWork` is on.
+- **Controls**: START / PAUSE / RESUME, SKIP and RESET on the tile (Skip and
+  Reset can be undone for six seconds), or from the tray menu without opening
+  the dashboard (start, pause, resume, skip a break).
+- **Away means paused**: focus pauses when the workstation locks, when the
+  idle dashboard is up (it opened, or stays open, while nobody touches the
+  machine) and when the PC sleeps, and it never resumes by itself. Breaks
+  keep running through all of that. Back at the PC, a notification says focus
+  is paused (or that the break ended while you were away).
+- **When a round ends** with the dashboard hidden: a soft two-note chime
+  (falling: break; rising: back to focus) and a Windows notification from the
+  tray icon. Both wait while a fullscreen app has the screen (with
+  `idle.suppressWhenFullscreen`) or Windows is in presentation mode or quiet
+  hours, and are dropped while the workstation is locked.
+  `showDashboardOnBreak` also brings up the dashboard as a break screen.
+- **Counts**: completed rounds today, focus minutes, and the last seven days.
+  Only rounds that run out count; skipped ones don't.
+- **Survives restarts**: the timer is saved every 30 s and on every change. A
+  break carries on through a restart; a focus round comes back paused, since
+  Dwell can't know whether you kept working. Times are measured with
+  monotonic clocks, so changing the system clock doesn't move them.
+- **Tile**: one fluid variant, `timer` (min 6 x 6). The remaining time is
+  sized to the tile; taller tiles (from about 7 rows) add the day's count and
+  the week.
+
+`widgets.pomodoro` in settings.json (the Kotlin names; minutes may have
+decimals, `0.5` is 30 s):
+
+| Field | Default | Meaning |
+|---|---|---|
+| `workMinutes` | 25 | Focus length, 0.1 to 180 |
+| `shortBreakMinutes` | 5 | 0.1 to 60 |
+| `longBreakMinutes` | 15 | 0.1 to 120 |
+| `cyclesUntilLongBreak` | 4 | Focus rounds before a long break, 2 to 12 |
+| `autoStartBreaks` | `true` | A break starts when focus ends |
+| `autoStartWork` | `false` | Focus starts when a break ends (only if you are at the PC) |
+| `enableSound` | `true` | Chime when a round ends |
+| `enableNotifications` | `true` | Windows notification when a round ends or a paused focus waits for you (needs the tray icon) |
+| `showDashboardOnBreak` | `false` | Bring up the dashboard when a break starts |
+| `trayMenu` | `true` | Pomodoro items in the tray menu |
+
+Values out of range are reported like any other settings mistake.
+
 ## Not ported yet
 
-Settings UI, calendar and pomodoro (next), expenses and the idle counter
+Settings UI, calendar (next), expenses and the idle counter
 (not planned), the WeatherAPI.com provider, editing or deleting tasks from
 the dashboard, external widgets, light theme, Linux and macOS.
 
@@ -141,6 +193,8 @@ from `%LOCALAPPDATA%\Dwell`, where the Kotlin installer puts its program).
 | `weather-cache.json` | Last good weather reading. |
 | `todos-local.json` | The local task list (completed tasks are kept a week). |
 | `todos-todoist.json` | The last Todoist list, shown at once on the next launch and while offline. |
+| `pomodoro.json` | The pomodoro timer, so a restart picks it up (written by the daemon only). |
+| `pomodoro-log.json` | Completed focus rounds, kept 30 days. |
 | `migration.txt` | What the first-run import took from the Kotlin app and what it left. |
 
 ```jsonc
@@ -181,8 +235,10 @@ right-click preferences; the time + weather variant becomes the active
 layout; the todos, calendar and pomodoro options become `widgets.*` slices;
 the Todoist token and WeatherAPI.com key (from the Kotlin app's Credential
 Manager entries) and the calendar ICS URL (plain text in the Kotlin file) go
-into Credential Manager; the Kotlin app's local todo list (from
-`~/.screensaver/widget-data`) becomes `todos-local.json`. It drops profiles, modes, variants, border styles,
+into Credential Manager; the Kotlin app's local todo list and pomodoro
+history (from `~/.screensaver/widget-data`) become `todos-local.json` and
+`pomodoro-log.json` (focus labels are not kept; a running Kotlin timer is
+not carried over). It drops profiles, modes, variants, border styles,
 the console grid, the expenses and idle-counter widgets and their keys,
 backend sync settings and start-with-system. `migration.txt` lists exactly
 what happened. `--dev` runs import into memory only and touch no secret
@@ -194,8 +250,8 @@ A layout is a name and a list of tiles. Built-ins (in
 `src/builtin_layouts.json`): **Sidecar, Console, Clock, Weather** (the time +
 weather widget alone, in that variant) and **Everyday** (+ calendar, todos),
 **Focus** (clock + pomodoro, todos in its focus variant) and **Developer**
-(console + todos, calendar). Calendar and pomodoro tiles show placeholders
-until those widgets are ported.
+(console + todos, calendar). Calendar tiles show placeholders until that
+widget is ported.
 
 ```json
 { "id": "night", "name": "Night", "tiles": [
@@ -274,9 +330,11 @@ first keeps it. Stop the Kotlin daemon before testing the Rust one.
 ## Layout
 
 ```
-src/main.rs                 launch modes, daemon loop, idle watch, show/hide
+src/main.rs                 launch modes, daemon loop, idle watch, show/hide,
+                            the once-a-second beat (sleep, lock, presence)
 src/host.rs                 settings lifecycle, which layout is shown, tiles,
-                            driving the widgets
+                            driving the widgets, delivering their alerts
+src/alerts.rs               when widget alerts are delivered; the chimes
 src/tray.rs                 tray menu
 src/settings/mod.rs         settings model and validation
 src/settings/store.rs       data directory, reading, atomic writes, patches
@@ -291,8 +349,12 @@ src/widgets/time_weather/   the time + weather widget: weather providers,
                             cache, formatting
 src/widgets/todos/          the todos widget: local list, Todoist, ordering
                             rules, view-model
+src/widgets/pomodoro/       the pomodoro widget: timer rules (engine), the
+                            session log, wording
 src/win.rs                  Win32: idle time, hotkey, fullscreen check, Run
-                            key, display scale, single instance, open file
+                            key, display scale, single instance, open file,
+                            lock state, sleep-aware clocks, sound, tray
+                            notifications
 ui/app.slint                the host: window, stage, tray
 ui/widget_api.slint         what widgets may use: theme, chrome, HostApi
 ui/widgets/                 one Slint file per widget, plus the placeholder

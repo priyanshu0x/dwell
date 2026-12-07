@@ -16,10 +16,11 @@ import "fonts/InterTight-Bold.ttf";
 import { T, HostApi, Mono } from "widget_api.slint";
 import { TimeWeatherTile, TimeWeatherView, WeatherData, ForecastDay } from "widgets/time_weather.slint";
 import { TodosTile, TodosView, TodoRow, TodoCell, TodoNotice } from "widgets/todos.slint";
+import { PomodoroTile, PomodoroView } from "widgets/pomodoro.slint";
 import { PlaceholderTile } from "widgets/placeholder.slint";
 
 // Re-exported so Rust can reach them.
-export { HostApi, TimeWeatherView, WeatherData, ForecastDay, TodosView, TodoRow, TodoCell, TodoNotice }
+export { HostApi, TimeWeatherView, WeatherData, ForecastDay, TodosView, TodoRow, TodoCell, TodoNotice, PomodoroView }
 
 // One tile of the active layout, already in design pixels.
 export struct TileData {
@@ -221,6 +222,11 @@ export component Dashboard inherits Window {
                     variant: tile.variant;
                     slot: tile.slot;
                 }
+                if tile.widget == "pomodoro": PomodoroTile {
+                    width: tile.width;
+                    height: tile.height;
+                    variant: tile.variant;
+                }
                 if tile.widget == "placeholder": PlaceholderTile {
                     width: tile.width;
                     height: tile.height;
@@ -295,8 +301,19 @@ export struct TrayLayout {
     active: bool,
 }
 
+// A menu item a widget adds to the tray (pomodoro: start, pause, ...).
+export struct TrayWidgetItem {
+    widget: string,
+    id: string,
+    title: string,
+    enabled: bool,
+}
+
 export component Tray inherits SystemTrayIcon {
     in property <[TrayLayout]> layouts;
+    in property <[TrayWidgetItem]> widget-items;
+    // 0 plain · 1 something runs (white dot) · 2 something waits for you (amber dot)
+    in property <int> badge;
     in property <string> problem: "";
     // "Dwell · Focus · next change 12:00"
     in property <string> status: "Dwell";
@@ -306,10 +323,11 @@ export component Tray inherits SystemTrayIcon {
     callback edit-layouts();
     callback open-settings();
     callback toggle-start-at-login();
+    callback widget-action(string, string);
     callback about();
     callback quit();
 
-    icon: @image-url("icons/tray.png");
+    icon: root.badge == 2 ? @image-url("icons/tray-attention.png") : (root.badge == 1 ? @image-url("icons/tray-active.png") : @image-url("icons/tray.png"));
     tooltip: root.problem == "" ? root.status : "Dwell: settings.json has a problem";
     clicked => { root.show(); }
 
@@ -321,6 +339,12 @@ export component Tray inherits SystemTrayIcon {
         if root.problem != "": MenuItem {
             title: "⚠ " + root.problem;
             activated => { root.open-settings(); }
+        }
+        if root.widget-items.length > 0: MenuSeparator { }
+        for item in root.widget-items: MenuItem {
+            title: item.title;
+            enabled: item.enabled;
+            activated => { root.widget-action(item.widget, item.id); }
         }
         MenuSeparator { }
         Menu {

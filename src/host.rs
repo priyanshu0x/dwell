@@ -4,11 +4,12 @@
 
 use crate::layout::{Layout, Origin};
 use crate::settings::{self, migrate, store, Config, Settings};
-use crate::widgets::{self, Env, TileUse};
-use crate::{stage, tray, App, Host, TileData};
+use crate::widgets::{self, Beat, Env, Outbox, Presence, TileUse};
+use crate::{alerts, stage, tray, win, App, Host, TileData};
 use chrono::{NaiveDateTime, Timelike};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::rc::Rc;
+use std::time::Instant;
 
 /// Reads settings at startup. With no Dwell file yet, imports the Kotlin
 /// app's settings once and (outside `--dev`) writes Dwell's own file.
@@ -67,6 +68,7 @@ fn first_run(app: &Rc<App>) -> (Settings, Option<String>) {
     let mut notes = vec![format!("Imported once from {}.", kotlin_path.display())];
     notes.extend(outcome.notes);
     notes.push(migrate::import_local_todos(&migrate::kotlin_widget_data_path(), &app.data_dir));
+    notes.push(migrate::import_pomodoro_log(&migrate::kotlin_widget_data_path(), &app.data_dir));
     let problem = write_first(app, &outcome.settings, &notes);
     (outcome.settings, problem)
 }
@@ -309,12 +311,18 @@ fn banner(problems: &[String], invalid: bool) -> String {
     text
 }
 
-/// Tray tooltip: the layout on screen and when the schedule next changes it.
+/// Tray tooltip: the layout on screen and when the schedule next changes it,
+/// then a line from each widget that has something running.
 pub fn tray_status(app: &Rc<App>) -> String {
     let config = app.config.borrow();
     let shown = app.shown_layout.borrow();
     let name = config.layout(&shown).map_or(shown.as_str(), |entry| entry.layout.name.as_str());
-    status_line(name, crate::schedule::next_boundary(&config.rules, now()), now())
+    let mut text = status_line(name, crate::schedule::next_boundary(&config.rules, now()), now());
+    for (_, part) in app.tray_parts.borrow().iter().filter(|(_, part)| !part.status.is_empty()) {
+        text.push('\n');
+        text.push_str(&part.status);
+    }
+    text
 }
 
 fn status_line(layout: &str, next: Option<NaiveDateTime>, now: NaiveDateTime) -> String {
@@ -339,6 +347,18 @@ pub fn tray_problem(app: &Rc<App>) -> String {
         text.push_str(&format!(" (+{} more)", problems.len() - 1));
     }
     text
+}
+
+fn env<'a>(app: &'a App, config: &'a Config, id: &str) -> Env<'a> {
+    Env {
+        settings: &config.settings,
+        options: config.settings.widget_options(id),
+        secrets: app.secrets.as_ref(),
+        data_dir: &app.data_dir,
+        persist: app.persist,
+        daemon: app.keeps_running(),
+        wake: &app.wake,
+    }
 }
 
 /// Runs `update` and `render` for every widget with a tile on screen.
@@ -367,16 +387,81 @@ pub fn pump_widgets(app: &Rc<App>, force: bool, full: bool) {
         if tiles.is_empty() {
             continue;
         }
-        let env = Env {
-            settings: &config.settings,
-            options: config.settings.widget_options(spec.id),
-            secrets: app.secrets.as_ref(),
-            data_dir: &app.data_dir,
-            persist: app.persist,
-            wake: &app.wake,
-        };
+        let env = env(app, &config, spec.id);
         widget.update(&env, &tiles, force);
         widget.render(&ui, &env, &tiles, full);
+    }
+}
+
+/// Runs every widget's `background` for this beat, whether the dashboard
+/// is on screen or not, then delivers their alerts and refreshes the tray.
+pub fn pulse_widgets(app: &Rc<App>, beat: &Beat) {
+    let mut raised = Vec::new();
+    {
+        let config = app.config.borrow();
+        let mut widgets = app.widgets.borrow_mut();
+        for widget in widgets.iter_mut() {
+            let spec = widget.spec();
+            let mut out = Outbox::default();
+            widget.background(&env(app, &config, spec.id), beat, &mut out);
+            raised.extend(out.alerts.into_iter().map(|alert| (spec.id, alert)));
+        }
+    }
+    // Only the daemon speaks up; a --dev window or screensaver session
+    // running beside it would double every alert.
+    if app.keeps_running() {
+        let mut queue = app.alerts.borrow_mut();
+        for (widget, alert) in raised {
+            queue.push(widget, alert);
+        }
+    }
+    deliver_alerts(app, beat.presence == Presence::Locked);
+    tray::sync_widgets(app);
+}
+
+fn deliver_alerts(app: &Rc<App>, locked: bool) {
+    if app.alerts.borrow().is_empty() {
+        return;
+    }
+    // Our own fullscreen dashboard is not an app to keep quiet for.
+    let quiet = !app.visible.get() && {
+        let suppress = app.config.borrow().settings.idle.suppress_when_fullscreen;
+        match win::interruptible() {
+            win::Interruptible::No => true,
+            win::Interruptible::FullScreen => suppress,
+            win::Interruptible::Yes => suppress && win::foreground_is_fullscreen(),
+        }
+    };
+    let due = app.alerts.borrow_mut().due(alerts::Moment { locked, quiet }, Instant::now());
+    for alert in due {
+        if alert.show_dashboard && !app.visible.get() {
+            crate::show_dashboard(app);
+        }
+        if let Some(chime) = alert.chime {
+            win::play_wav(alerts::wav(chime));
+        }
+        // On screen, the tile already says it.
+        if alert.toast && !app.visible.get() {
+            win::tray_notification(&alert.title, &alert.body, alert.chime.is_some());
+        }
+    }
+}
+
+/// A widget's item in the tray menu was chosen.
+pub fn tray_action(app: &Rc<App>, widget: &str, id: &str) {
+    {
+        let config = app.config.borrow();
+        // A menu can't open inside a widget call, but never panic over it.
+        let Ok(mut widgets) = app.widgets.try_borrow_mut() else {
+            return;
+        };
+        if let Some(target) = widgets.iter_mut().find(|candidate| candidate.spec().id == widget) {
+            target.tray_action(id, &env(app, &config, widget));
+        }
+    }
+    tray::sync_widgets(app);
+    if app.visible.get() {
+        pump_widgets(app, false, false);
     }
 }
 

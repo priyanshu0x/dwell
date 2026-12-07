@@ -23,6 +23,7 @@ pub const SPEC: WidgetSpec = WidgetSpec {
     ],
     // Reserved for the WeatherAPI.com provider, which isn't ported yet.
     secret_fields: &["weatherApiKey"],
+    validate: super::accept_any,
 };
 
 /// Long enough that reopening the dashboard reuses the last reading.

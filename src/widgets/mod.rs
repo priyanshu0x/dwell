@@ -3,6 +3,7 @@
 //! view-model, and knows nothing about the window or the other tiles.
 //! See docs/widgets.md.
 
+pub mod pomodoro;
 pub mod time_weather;
 pub mod todos;
 
@@ -11,6 +12,7 @@ use crate::settings::Settings;
 use serde_json::{Map, Value};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// One way a widget can draw itself, with the smallest tile that fits it.
 #[derive(Debug)]
@@ -35,6 +37,15 @@ pub struct WidgetSpec {
     /// Fields of the settings slice (`widgets.<id>`) that hold secrets. A
     /// plain string there is moved into the secret store on load.
     pub secret_fields: &'static [&'static str],
+    /// Checks the settings slice; each problem names the field and the fix.
+    /// Problems make settings.json invalid like any other mistake in it (the
+    /// banner lists them and the last valid settings stay in use).
+    pub validate: fn(&Map<String, Value>) -> Vec<String>,
+}
+
+/// For widgets whose slice has nothing worth refusing.
+pub fn accept_any(_: &Map<String, Value>) -> Vec<String> {
+    Vec::new()
 }
 
 impl WidgetSpec {
@@ -46,26 +57,17 @@ impl WidgetSpec {
     }
 }
 
-const ONE_VARIANT: &[VariantSpec] = &[VariantSpec { id: "default", min_cols: 6, min_rows: 5 }];
-
-pub const POMODORO: WidgetSpec = WidgetSpec {
-    id: "pomodoro",
-    name: "Pomodoro",
-    available: false,
-    variants: ONE_VARIANT,
-    secret_fields: &[],
-};
-
 pub const CALENDAR: WidgetSpec = WidgetSpec {
     id: "calendar",
     name: "Calendar",
     available: false,
-    variants: ONE_VARIANT,
+    variants: &[VariantSpec { id: "default", min_cols: 6, min_rows: 5 }],
     secret_fields: &["icsUrl"],
+    validate: accept_any,
 };
 
 /// Every built-in widget, in the order they are listed to the user.
-pub const SPECS: [&WidgetSpec; 4] = [&time_weather::SPEC, &todos::SPEC, &POMODORO, &CALENDAR];
+pub const SPECS: [&WidgetSpec; 4] = [&time_weather::SPEC, &todos::SPEC, &pomodoro::SPEC, &CALENDAR];
 
 pub fn spec(id: &str) -> Option<&'static WidgetSpec> {
     SPECS.iter().copied().find(|spec| spec.id == id)
@@ -75,7 +77,11 @@ pub fn spec(id: &str) -> Option<&'static WidgetSpec> {
 /// the process, so state (a fetched forecast, a running timer) survives
 /// layout switches.
 pub fn create_all() -> Vec<Box<dyn Widget>> {
-    vec![Box::new(time_weather::TimeWeather::new()), Box::new(todos::Todos::new())]
+    vec![
+        Box::new(time_weather::TimeWeather::new()),
+        Box::new(todos::Todos::new()),
+        Box::new(pomodoro::Pomodoro::new()),
+    ]
 }
 
 /// Asks the host to call `update` and `render` again soon, from any thread.
@@ -104,7 +110,107 @@ pub struct Env<'a> {
     pub data_dir: &'a Path,
     /// False in `--dev` runs: nothing may be written outside memory.
     pub persist: bool,
+    /// This process is the tray daemon. `--dev` windows and `/s` screensaver
+    /// sessions can run beside it, so state only one process may own (a
+    /// running timer) is written only when this is true.
+    pub daemon: bool,
     pub wake: &'a Wake,
+}
+
+/// Whether anyone is at the machine, as the host sees it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Presence {
+    /// In use, or at least not known to be left alone.
+    #[default]
+    Here,
+    /// The dashboard is on screen and nobody has touched the machine for the
+    /// idle timeout: it auto-opened, or was opened and then left.
+    Idle,
+    /// The workstation is locked, or the session is disconnected (another
+    /// user switched in, a remote session dropped).
+    Locked,
+}
+
+/// What `background` is told every second.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Beat {
+    /// Time since the previous beat while the machine was running...
+    pub awake: Duration,
+    /// ...and while it was asleep or hibernating. Both come from monotonic
+    /// clocks, so changing the wall clock moves neither.
+    pub asleep: Duration,
+    pub presence: Presence,
+    pub dashboard_visible: bool,
+}
+
+/// A short sound the host can play; named by meaning so every widget's
+/// "something finished" sounds alike.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chime {
+    /// Falling two-note bell: something ended, rest.
+    Finish,
+    /// Rising two-note bell: time to begin.
+    Begin,
+}
+
+/// Something the user should notice while the dashboard is probably hidden.
+/// The host delivers it: never while the workstation is locked (dropped),
+/// held while a fullscreen app has the screen (when the user asked for that)
+/// or Windows says now is a bad time, and dropped once `expires` passes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Alert {
+    pub title: String,
+    pub body: String,
+    pub chime: Option<Chime>,
+    /// A Windows notification from the tray icon. Skipped while the dashboard
+    /// is on screen (the tile says it) and when the tray icon is turned off.
+    pub toast: bool,
+    /// Bring up the dashboard as well (daemon only).
+    pub show_dashboard: bool,
+    pub expires: Instant,
+}
+
+/// What `background` hands back to the host.
+#[derive(Default)]
+pub struct Outbox {
+    pub alerts: Vec<Alert>,
+}
+
+impl Outbox {
+    /// A newer alert from the same widget replaces one still waiting.
+    pub fn alert(&mut self, alert: Alert) {
+        self.alerts.push(alert);
+    }
+}
+
+/// How a widget marks the tray icon. The strongest mark of all widgets wins.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Badge {
+    #[default]
+    None,
+    /// Something is running (a timer).
+    Active,
+    /// Something waits for the user (a paused or finished timer).
+    Attention,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrayItem {
+    /// Passed back to `tray_action`.
+    pub id: &'static str,
+    pub title: String,
+    /// False for an informational line.
+    pub enabled: bool,
+}
+
+/// A widget's share of the tray: a tooltip line, a badge and menu items.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrayPart {
+    /// Added to the tooltip; empty for none. Keep it to one short line and
+    /// change it rarely (no seconds): the tooltip is rebuilt when it changes.
+    pub status: String,
+    pub badge: Badge,
+    pub items: Vec<TrayItem>,
 }
 
 /// One tile of this widget in the active layout.
@@ -125,6 +231,21 @@ pub trait Widget {
     /// (`Rc<RefCell<Vec<..>>>` the widget owns) and calls `wake.wake()`, and
     /// the next `update` acts on it. Widgets without interaction skip this.
     fn attach(&mut self, _ui: &crate::Dashboard, _wake: &Wake) {}
+
+    /// Runs on the UI thread once a second for the life of the process,
+    /// whether the dashboard is hidden or not and whatever layout is active,
+    /// before `update`. For widgets that keep time or react to the user
+    /// leaving (a timer). Never touches Slint. Alerts go into `out`.
+    fn background(&mut self, _env: &Env, _beat: &Beat, _out: &mut Outbox) {}
+
+    /// This widget's share of the tray, read after `background` and after a
+    /// tray action. `None` adds nothing.
+    fn tray(&self) -> Option<TrayPart> {
+        None
+    }
+
+    /// One of this widget's tray items was chosen.
+    fn tray_action(&mut self, _id: &str, _env: &Env) {}
 
     /// Runs on the UI thread every second while the dashboard is visible and
     /// the active layout has at least one tile of this widget, and again

@@ -1,7 +1,8 @@
-//! The tray icon and its menu: show, the Layout submenu, editing layouts,
-//! settings problems, start at login, about, quit.
+//! The tray icon and its menu: show, widget items (pomodoro), the Layout
+//! submenu, editing layouts, settings problems, start at login, about, quit.
 
-use crate::{host, settings::store, win, App, Tray, TrayLayout};
+use crate::widgets::{Badge, TrayPart};
+use crate::{host, settings::store, win, App, Tray, TrayLayout, TrayWidgetItem};
 use slint::{ModelRc, VecModel};
 use std::rc::Rc;
 
@@ -52,6 +53,14 @@ pub fn install(app: &Rc<App>) -> Result<(), slint::PlatformError> {
             }
         }
     });
+    tray.on_widget_action({
+        let app = weak();
+        move |widget, id| {
+            if let Some(app) = app.upgrade() {
+                host::tray_action(&app, &widget, &id);
+            }
+        }
+    });
     tray.on_about(win::show_about);
     tray.on_quit(|| {
         let _ = slint::quit_event_loop();
@@ -85,6 +94,52 @@ pub fn sync(app: &Rc<App>) {
     tray.set_status(host::tray_status(app).into());
     tray.set_problem(host::tray_problem(app).into());
     tray.set_start_at_login(win::start_at_login_enabled());
+    push_widget_parts(tray, &app.tray_parts.borrow());
+}
+
+/// Picks up widgets' tray changes. Cheap when nothing changed, so it runs
+/// every beat; the menu is only rebuilt when an item changed.
+pub fn sync_widgets(app: &Rc<App>) {
+    let parts: Vec<(&'static str, TrayPart)> =
+        app.widgets.borrow().iter().filter_map(|widget| widget.tray().map(|part| (widget.spec().id, part))).collect();
+    if *app.tray_parts.borrow() == parts {
+        return;
+    }
+    *app.tray_parts.borrow_mut() = parts;
+    let tray = app.tray.borrow();
+    let Some(tray) = tray.as_ref() else {
+        return;
+    };
+    tray.set_status(host::tray_status(app).into());
+    push_widget_parts(tray, &app.tray_parts.borrow());
+}
+
+fn push_widget_parts(tray: &Tray, parts: &[(&'static str, TrayPart)]) {
+    let items: Vec<TrayWidgetItem> = parts
+        .iter()
+        .flat_map(|(widget, part)| {
+            part.items.iter().map(move |item| TrayWidgetItem {
+                widget: (*widget).into(),
+                id: item.id.into(),
+                title: item.title.as_str().into(),
+                enabled: item.enabled,
+            })
+        })
+        .collect();
+    let changed = {
+        use slint::Model;
+        let current = tray.get_widget_items();
+        current.row_count() != items.len() || current.iter().zip(&items).any(|(old, new)| old != *new)
+    };
+    if changed {
+        tray.set_widget_items(ModelRc::new(VecModel::from(items)));
+    }
+    let badge = parts.iter().map(|(_, part)| part.badge).max().unwrap_or(Badge::None);
+    tray.set_badge(match badge {
+        Badge::None => 0,
+        Badge::Active => 1,
+        Badge::Attention => 2,
+    });
 }
 
 /// Makes the layout on screen editable and opens settings.json. A built-in

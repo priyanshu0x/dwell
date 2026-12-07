@@ -1,0 +1,263 @@
+// Pomodoro widget. Fluid: the remaining time is sized from the tile and is
+// the one thing readable across a room; taller tiles add the day's count and
+// the week. Nothing here animates per frame: the host pushes new values once
+// a second. Filled by src/widgets/pomodoro.
+
+import { T, Mono, Panel, Topbar, PillButton } from "../widget_api.slint";
+
+export global PomodoroView {
+    // 0 idle · 1 focus running · 2 break running · 3 waits for the user
+    in property <int> tone;
+    in property <string> subtitle: "READY";
+    in property <string> time: "25:00";
+    // Share of the phase gone, 0..1.
+    in property <float> progress;
+    in property <string> caption;
+    // The caption explains a pause the user didn't ask for.
+    in property <bool> caption-warn;
+    in property <string> primary: "START";
+    in property <bool> can-skip;
+    in property <bool> can-reset;
+    // Skip or Reset was just pressed and can be taken back.
+    in property <bool> can-undo;
+    in property <int> rounds: 4;
+    // Focus rounds done in this cycle.
+    in property <int> done;
+    // The round after `done` is in progress (or paused).
+    in property <bool> in-focus;
+    in property <string> today;
+    // Rounds per day, oldest first, today last.
+    in property <[int]> week;
+    in property <int> week-max;
+    // Footer line for a file problem. Empty when all is well.
+    in property <string> status;
+    // 1 start / pause / resume · 2 skip · 3 reset · 4 undo
+    callback act(int);
+}
+
+global Tone {
+    public pure function accent(tone: int) -> color {
+        return tone == 1 ? T.mint : (tone == 2 ? T.blue : (tone == 3 ? T.amber : T.faint));
+    }
+    public pure function glow(tone: int) -> color {
+        return tone == 1 ? T.mint-glow : (tone == 2 ? #8db5ff8c : (tone == 3 ? #f7b35d55 : transparent));
+    }
+}
+
+// A round button for Skip and Reset when there is no room for words.
+// glyph: 0 skip · 1 reset.
+component RoundButton inherits Rectangle {
+    in property <int> glyph;
+    callback clicked();
+    width: 32px;
+    height: 32px;
+    border-radius: 16px;
+    border-width: 1px;
+    border-color: ta.has-hover ? #969dad5c : #969dad38;
+    background: ta.has-hover ? #ffffff0d : #ffffff05;
+    animate background, border-color { duration: 160ms; }
+    if root.glyph == 0: Path {
+        width: 12px;
+        height: 12px;
+        viewbox-width: 12;
+        viewbox-height: 12;
+        commands: "M 2.5 2 L 8 6 L 2.5 10 Z";
+        fill: ta.has-hover ? T.text : T.muted;
+    }
+    if root.glyph == 0: Path {
+        width: 12px;
+        height: 12px;
+        viewbox-width: 12;
+        viewbox-height: 12;
+        commands: "M 10 2 L 10 10";
+        stroke: ta.has-hover ? T.text : T.muted;
+        stroke-width: 1.8px;
+    }
+    if root.glyph == 1: Path {
+        width: 13px;
+        height: 13px;
+        viewbox-width: 12;
+        viewbox-height: 12;
+        commands: "M 9.6 3.4 A 4.6 4.6 0 1 0 10.6 7.2 M 10.2 0.8 L 10.2 3.8 L 7.2 3.8";
+        stroke: ta.has-hover ? T.text : T.muted;
+        stroke-width: 1.6px;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// One dot per focus round in the cycle: done ones filled, the current one
+// ringed in the phase colour.
+component RoundDots inherits Rectangle {
+    in property <color> accent;
+    width: PomodoroView.rounds * 13px - 6px;
+    height: 7px;
+    for index in PomodoroView.rounds: Rectangle {
+        x: index * 13px;
+        width: 7px;
+        height: 7px;
+        border-radius: 3.5px;
+        property <bool> current: PomodoroView.in-focus && index == PomodoroView.done;
+        background: index < PomodoroView.done ? root.accent : transparent;
+        border-width: index < PomodoroView.done ? 0px : 1.5px;
+        border-color: self.current ? root.accent : #969dad59;
+    }
+}
+
+component WeekBars inherits Rectangle {
+    width: 7 * 9px - 4px;
+    height: 18px;
+    for count[index] in PomodoroView.week: Rectangle {
+        x: index * 9px;
+        width: 5px;
+        // Days without a round keep a stub, so the week reads as seven days.
+        height: count == 0 ? 2px : max(4px, parent.height * count / max(1, PomodoroView.week-max));
+        y: parent.height - self.height;
+        border-radius: 1.5px;
+        background: index == 6 ? T.mint : (count == 0 ? #969dad33 : #969dad80);
+    }
+}
+
+// The tile. One fluid variant ("timer").
+export component PomodoroTile inherits Rectangle {
+    in property <int> variant;
+    property <color> accent: Tone.accent(PomodoroView.tone);
+    property <bool> running: PomodoroView.tone == 1 || PomodoroView.tone == 2;
+    // Words on Skip / Reset once the row has room for them.
+    property <bool> roomy: root.width >= 380px;
+    property <bool> footer: root.height >= 330px || PomodoroView.status != "";
+    Panel {
+        VerticalLayout {
+            padding-top: 24px;
+            padding-left: 22px;
+            padding-right: 22px;
+            padding-bottom: 22px;
+            spacing: 14px;
+            Topbar {
+                eyebrow: "POMODORO";
+                place: PomodoroView.subtitle;
+                tint: root.accent;
+                glow: Tone.glow(PomodoroView.tone);
+            }
+            // The time, its bar and caption, and the controls, as one block
+            // centred in whatever height the tile has.
+            hero := Rectangle {
+                vertical-stretch: 1;
+                // Digit height is about 0.73 of the font size; the time is as
+                // large as the width ("00:00" is ~2.7 em, kept to ~90%) and the
+                // height (digits, bar, caption, controls, some air) allow.
+                property <length> below: 18px + 4px + 12px + 18px + 22px + 32px;
+                property <float> ems: PomodoroView.time.character-count > 5 ? 4.3 : 3.0;
+                // Small tiles spend the air on the digits instead.
+                property <length> air: self.height > 260px ? 24px : 4px;
+                property <length> size: max(40px, min(200px, min(self.width / ems, (self.height - self.below - self.air) / 0.73)));
+                property <length> top: max(0px, (self.height - (self.size * 0.73 + self.below)) / 2);
+                property <length> bar-y: self.top + self.size * 0.73 + 18px;
+                time := Text {
+                    x: -0.04 * hero.size;
+                    y: hero.top + (hero.size * 0.73 - self.height) / 2;
+                    text: PomodoroView.time;
+                    font-family: T.mono;
+                    font-weight: 800;
+                    font-size: hero.size;
+                    letter-spacing: -0.075 * hero.size;
+                    color: root.running ? #f5f6f8 : T.muted;
+                }
+                Rectangle {
+                    x: 0px;
+                    y: hero.bar-y;
+                    height: 4px;
+                    border-radius: 2px;
+                    background: #ffffff0f;
+                    Rectangle {
+                        x: 0px;
+                        width: parent.width * PomodoroView.progress;
+                        border-radius: 2px;
+                        background: PomodoroView.tone == 0 ? transparent : root.accent;
+                        opacity: root.running ? 1 : 0.55;
+                    }
+                }
+                dots := RoundDots {
+                    x: parent.width - self.width;
+                    y: hero.bar-y + 4px + 12px + (18px - self.height) / 2;
+                    accent: root.accent;
+                }
+                Text {
+                    x: 0px;
+                    y: hero.bar-y + 4px + 12px;
+                    width: dots.x - 16px;
+                    height: 18px;
+                    text: PomodoroView.caption;
+                    font-family: T.sans;
+                    font-size: 14px;
+                    color: PomodoroView.caption-warn ? T.amber : T.muted;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                HorizontalLayout {
+                    x: 0px;
+                    y: hero.bar-y + 4px + 12px + 18px + 22px;
+                    width: parent.width;
+                    height: 32px;
+                    spacing: 10px;
+                    alignment: start;
+                    PillButton {
+                        text: PomodoroView.primary;
+                        primary: PomodoroView.primary != "PAUSE";
+                        clicked => { PomodoroView.act(1); }
+                    }
+                    if PomodoroView.can-undo: PillButton {
+                        text: "UNDO";
+                        clicked => { PomodoroView.act(4); }
+                    }
+                    if !PomodoroView.can-undo && PomodoroView.can-skip && root.roomy: PillButton {
+                        text: "SKIP";
+                        clicked => { PomodoroView.act(2); }
+                    }
+                    if !PomodoroView.can-undo && PomodoroView.can-reset && root.roomy: PillButton {
+                        text: "RESET";
+                        clicked => { PomodoroView.act(3); }
+                    }
+                    if !PomodoroView.can-undo && PomodoroView.can-skip && !root.roomy: RoundButton {
+                        glyph: 0;
+                        clicked => { PomodoroView.act(2); }
+                    }
+                    if !PomodoroView.can-undo && PomodoroView.can-reset && !root.roomy: RoundButton {
+                        glyph: 1;
+                        clicked => { PomodoroView.act(3); }
+                    }
+                }
+            }
+            if root.footer: Rectangle {
+                height: 18px;
+                if PomodoroView.status == "": Mono {
+                    x: 0px;
+                    width: parent.width - week.width - 36px;
+                    text: PomodoroView.today;
+                    color: T.faint;
+                    font-size: 11px;
+                    letter-spacing: 0.4px;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                // Clear of the panel's corner mark.
+                week := WeekBars {
+                    x: parent.width - self.width - 20px;
+                    visible: PomodoroView.status == "";
+                }
+                if PomodoroView.status != "": Text {
+                    x: 0px;
+                    width: parent.width;
+                    text: PomodoroView.status;
+                    font-family: T.sans;
+                    font-size: 11px;
+                    color: T.amber;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}

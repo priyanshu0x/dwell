@@ -1,5 +1,6 @@
 //! Win32 plumbing for the daemon: idle time, fullscreen detection, the global
-//! hotkey, start-at-login and window activation.
+//! hotkey, start-at-login, window activation, lock state, monotonic clocks,
+//! sounds and tray notifications.
 
 use std::ptr::null_mut;
 use windows_sys::core::BOOL;
@@ -163,8 +164,14 @@ pub fn set_own_window_shown(title: &str, shown: bool) {
 }
 
 fn own_window(title: &str) -> HWND {
+    find_own_window(title, false)
+}
+
+/// A top-level window of this process whose title (or class) is `name`.
+fn find_own_window(name: &str, by_class: bool) -> HWND {
     struct Search {
-        title: Vec<u16>,
+        name: Vec<u16>,
+        by_class: bool,
         found: HWND,
     }
 
@@ -176,15 +183,19 @@ fn own_window(title: &str) -> HWND {
             return 1;
         }
         let mut text = [0u16; 64];
-        let len = GetWindowTextW(hwnd, text.as_mut_ptr(), text.len() as i32).max(0) as usize;
-        if text[..len] == search.title[..] {
+        let len = if search.by_class {
+            GetClassNameW(hwnd, text.as_mut_ptr(), text.len() as i32)
+        } else {
+            GetWindowTextW(hwnd, text.as_mut_ptr(), text.len() as i32)
+        };
+        if text[..len.max(0) as usize] == search.name[..] {
             search.found = hwnd;
             return 0;
         }
         1
     }
 
-    let mut search = Search { title: title.encode_utf16().collect(), found: null_mut() };
+    let mut search = Search { name: name.encode_utf16().collect(), by_class, found: null_mut() };
     unsafe {
         EnumWindows(Some(visit), &mut search as *mut Search as LPARAM);
     }
@@ -289,6 +300,116 @@ pub fn open_in_editor(path: &std::path::Path) {
             ShellExecuteW(null_mut(), open.as_ptr(), notepad.as_ptr(), quoted.as_ptr(), std::ptr::null(), SW_SHOWNORMAL);
         }
     }
+}
+
+/// True while this session is locked or disconnected (another user switched
+/// in, a remote session dropped). Fails open: an API error reads as unlocked,
+/// so a broken query never pauses anything.
+pub fn session_locked() -> bool {
+    use windows_sys::Win32::System::RemoteDesktop::{
+        WTSDisconnected, WTSFreeMemory, WTSQuerySessionInformationW, WTSSessionInfoEx, WTSINFOEXW,
+        WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK,
+    };
+    unsafe {
+        let mut buffer = null_mut();
+        let mut bytes = 0u32;
+        if WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTSSessionInfoEx, &mut buffer, &mut bytes) == 0
+            || buffer.is_null()
+        {
+            return false;
+        }
+        let info = &*(buffer as *const WTSINFOEXW);
+        let locked = bytes as usize >= std::mem::size_of::<WTSINFOEXW>()
+            && info.Level == 1
+            && (info.Data.WTSInfoExLevel1.SessionFlags as u32 == WTS_SESSIONSTATE_LOCK
+                || info.Data.WTSInfoExLevel1.SessionState == WTSDisconnected);
+        WTSFreeMemory(buffer.cast());
+        locked
+    }
+}
+
+/// Two monotonic readings: time since boot including sleep and hibernation,
+/// and the same without them. Their difference over an interval is how long
+/// the machine slept; neither moves when the wall clock is changed.
+pub fn monotonic() -> (std::time::Duration, std::time::Duration) {
+    use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+    use windows_sys::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime;
+    let with_sleep = std::time::Duration::from_millis(unsafe { GetTickCount64() });
+    let mut units = 0u64;
+    // 100 ns units.
+    let awake = if unsafe { QueryUnbiasedInterruptTime(&mut units) } != 0 {
+        std::time::Duration::from_nanos(units.saturating_mul(100))
+    } else {
+        with_sleep
+    };
+    (with_sleep, awake)
+}
+
+/// What Windows says about interrupting the user right now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Interruptible {
+    Yes,
+    /// A fullscreen app or game: the same case the fullscreen setting covers.
+    FullScreen,
+    /// Presentation mode, quiet hours after setup, or nobody at the screen.
+    No,
+}
+
+pub fn interruptible() -> Interruptible {
+    use windows_sys::Win32::UI::Shell::{
+        SHQueryUserNotificationState, QUNS_BUSY, QUNS_NOT_PRESENT, QUNS_PRESENTATION_MODE, QUNS_QUIET_TIME,
+        QUNS_RUNNING_D3D_FULL_SCREEN,
+    };
+    let mut state = 0;
+    if unsafe { SHQueryUserNotificationState(&mut state) } != 0 {
+        return Interruptible::Yes;
+    }
+    match state {
+        QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN => Interruptible::FullScreen,
+        QUNS_NOT_PRESENT | QUNS_PRESENTATION_MODE | QUNS_QUIET_TIME => Interruptible::No,
+        _ => Interruptible::Yes,
+    }
+}
+
+/// Plays a WAV image without waiting for it. The bytes must outlive the
+/// sound, hence `'static`. Silent on any failure (no audio device).
+pub fn play_wav(wav: &'static [u8]) {
+    use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
+    unsafe {
+        PlaySoundW(wav.as_ptr().cast(), null_mut(), SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
+    }
+}
+
+/// Shows a Windows notification from the tray icon. Returns false when there
+/// is no tray icon to show it from.
+///
+/// Slint owns the icon and its window; this finds that window by its class
+/// (`SlintSystemTrayWindow`, icon id 1 in Slint 1.19) and adds only the
+/// notification text, which leaves the icon, tooltip and menu untouched.
+pub fn tray_notification(title: &str, body: &str, silent: bool) -> bool {
+    use windows_sys::Win32::UI::Shell::{
+        Shell_NotifyIconW, NIF_INFO, NIIF_INFO, NIIF_NOSOUND, NIIF_RESPECT_QUIET_TIME, NIM_MODIFY, NOTIFYICONDATAW,
+    };
+    let hwnd = find_own_window("SlintSystemTrayWindow", true);
+    if hwnd.is_null() {
+        return false;
+    }
+    let mut data: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+    data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+    data.hWnd = hwnd;
+    data.uID = 1;
+    data.uFlags = NIF_INFO;
+    data.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME | if silent { NIIF_NOSOUND } else { 0 };
+    copy_wide(&mut data.szInfoTitle, title);
+    copy_wide(&mut data.szInfo, body);
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) != 0 }
+}
+
+/// Copies `text` into a fixed UTF-16 buffer, cut short and NUL-terminated.
+fn copy_wide(target: &mut [u16], text: &str) {
+    let units: Vec<u16> = text.encode_utf16().take(target.len() - 1).collect();
+    target[..units.len()].copy_from_slice(&units);
+    target[units.len()] = 0;
 }
 
 pub fn show_about() {

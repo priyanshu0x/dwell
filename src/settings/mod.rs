@@ -170,8 +170,12 @@ impl Config {
             }
         }
         for (id, slice) in &settings.widgets {
-            if !slice.is_object() {
-                problems.push(format!("\"widgets.{id}\" must be an object"));
+            match (slice.as_object(), widgets::spec(id)) {
+                (None, _) => problems.push(format!("\"widgets.{id}\" must be an object")),
+                (Some(slice), Some(spec)) => {
+                    problems.extend((spec.validate)(slice).into_iter().map(|problem| format!("\"widgets.{id}\": {problem}")))
+                }
+                (Some(_), None) => {}
             }
         }
         if problems.is_empty() {
@@ -309,7 +313,7 @@ mod tests {
                 { "layout": "missing", "from": "09:00", "to": "10:00" },
                 { "layout": "a", "from": "late", "to": "10:00" }
             ],
-            "widgets": { "todos": 3 }
+            "widgets": { "todos": 3, "pomodoro": { "workMinutes": 0 } }
         })))
         .unwrap_err();
         let all = problems.join("\n");
@@ -322,6 +326,7 @@ mod tests {
             "schedule rule 1: \"missing\" is not a layout",
             "schedule rule 2: time \"late\"",
             "\"widgets.todos\" must be an object",
+            "\"widgets.pomodoro\": \"workMinutes\" is 0",
         ] {
             assert!(all.contains(expected), "missing {expected:?} in:\n{all}");
         }
