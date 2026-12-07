@@ -191,6 +191,89 @@ fn own_window(title: &str) -> HWND {
     search.found
 }
 
+/// Windows display scale (1.0 = 100%) of the monitor holding this process's
+/// window titled `title`.
+pub fn window_display_scale(title: &str) -> Option<f32> {
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    let hwnd = own_window(title);
+    if hwnd.is_null() {
+        return None;
+    }
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let (mut dpi_x, mut dpi_y) = (0u32, 0u32);
+        if monitor.is_null() || GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) != 0 || dpi_y == 0 {
+            return None;
+        }
+        Some(dpi_y as f32 / 96.0)
+    }
+}
+
+// Session-local names: each signed-in user gets their own daemon.
+const INSTANCE_MUTEX: &str = "Local\\DwellRs.Instance";
+const SHOW_EVENT: &str = "Local\\DwellRs.Show";
+
+/// Claims the single-instance mutex. False when another instance already
+/// holds it. The handle is deliberately leaked: the OS releases it when the
+/// process exits, however it exits.
+pub fn claim_single_instance() -> bool {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    let name = wide(INSTANCE_MUTEX);
+    unsafe {
+        let handle = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        // Without a mutex we can't tell; running is better than refusing to start.
+        handle.is_null() || GetLastError() != ERROR_ALREADY_EXISTS
+    }
+}
+
+/// Auto-reset, so one signal shows the dashboard once. Created or opened by
+/// whichever side gets there first, which closes the race where a second
+/// launch signals before the first has started listening.
+fn show_event() -> windows_sys::Win32::Foundation::HANDLE {
+    use windows_sys::Win32::System::Threading::CreateEventW;
+    let name = wide(SHOW_EVENT);
+    unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) }
+}
+
+/// Asks the running instance to show its dashboard.
+pub fn signal_show() {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::SetEvent;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
+    unsafe {
+        // This launch was started by the user and so may hand the
+        // foreground on; without it the dashboard opens behind the
+        // active window, unfocused.
+        AllowSetForegroundWindow(ASFW_ANY);
+        let event = show_event();
+        if !event.is_null() {
+            SetEvent(event);
+            CloseHandle(event);
+        }
+    }
+}
+
+/// Calls `on_show` (on a worker thread) each time another launch asks this
+/// instance to show itself.
+pub fn spawn_show_listener(on_show: impl Fn() + Send + 'static) {
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::{WaitForSingleObject, INFINITE};
+    let event = show_event();
+    if event.is_null() {
+        return;
+    }
+    // HANDLE is a raw pointer and not Send; the event lives for the process.
+    let event = event as usize;
+    let spawned = std::thread::Builder::new().name("dwell-instance".into()).spawn(move || loop {
+        if unsafe { WaitForSingleObject(event as _, INFINITE) } != WAIT_OBJECT_0 {
+            return;
+        }
+        on_show();
+    });
+    drop(spawned);
+}
+
 pub fn show_about() {
     let text = wide(&format!(
         "Dwell — a calm dashboard for the screensaver hour.\n\nVersion: {} (Rust port)\nLicense: MIT",

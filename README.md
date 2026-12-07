@@ -45,16 +45,27 @@ What made the difference:
   machine is still idle.
 - `Ctrl+Alt+Space` or a tray click opens the dashboard at any time, on the
   monitor the pointer is on.
+- One instance per Windows session. Launching it again while it runs does
+  not start a second tray icon: `--show` asks the running copy to open its
+  dashboard, a plain or `--daemon` launch just exits. `--dev` windows and
+  screensaver (`/s`) sessions are exempt. (A named mutex detects the running
+  copy; a named auto-reset event carries the "show" request, so no window or
+  message hook is needed.)
+- Sized for the screen it is on, from 10" tablets to 32" monitors (see
+  [Screen sizes](#screen-sizes)).
 - One widget, time + weather, in four variants (Sidecar, Console, Clock,
   Weather), following `mockups/combined-widget-v2`.
 - Reads `~/.screensaver/settings.json`, the same file the Kotlin app uses:
   city, 12/24-hour clock, date, idle timeout, tray icon, fullscreen
   suppression, right-click-to-hide and the widget variant. Edits are picked
   up within a few seconds. Only the widget variant is ever written back.
-- Weather from wttr.in (no key), refreshed every 10 minutes while the
-  dashboard is open. The last good reading is kept in
-  `~/.screensaver/weather-cache-rs.json` and shown, marked stale, when the
-  service is unreachable.
+- Weather from [Open-Meteo](https://open-meteo.com) (no key), with
+  wttr.in as the fallback when Open-Meteo fails; the Console variant's
+  SOURCE cell names whichever answered. Refreshed every 10 minutes while the
+  dashboard is open; Open-Meteo gives a five-day forecast, wttr.in three.
+  `~/.screensaver/weather-cache-rs.json` keeps the last good reading (shown,
+  marked stale, when both services are unreachable) and the city's
+  geocoded coordinates, so the place search runs once per city.
 - Tray menu: show, variant, start at login (its own `DwellRs` Run-key
   value, separate from the Kotlin build's), about, quit.
 
@@ -66,6 +77,30 @@ refresh weather, `F1` or `?` help. Right-click also hides it.
 Settings UI, the Cinematic / Ambient / Console modes, every other widget
 (todos, expenses, calendar, pomodoro, idle counter), profiles, the
 WeatherAPI.com provider, external widgets, light theme, Linux and macOS.
+
+## Screen sizes
+
+The widget is laid out in mockup pixels and scaled as a whole. The scale is
+worked out in Windows effective pixels (physical pixels divided by the
+monitor's display-scale setting), because that setting is Windows' own
+measure of pixel density and viewing distance. In `src/stage.rs`:
+
+- Fit the tallest variant (604x748) into the screen: up to 92% of the width
+  and 86% of the height on screens 1000+ effective px tall, rising linearly
+  to 96% of the height at 700 px and below, so small screens spend their
+  height on text rather than margin.
+- Cap the result at 1.4x. Beyond that, larger monitors get more margin, not
+  a bigger widget.
+- Multiply by the display scale to get the Slint scale factor.
+
+| Display | Effective px | Stage scale | Stage height |
+|---|---|---|---|
+| 10" 1280x800 @100% | 1280x800 | 0.99 | 93% |
+| 10.5" 1920x1200 @200% | 960x600 | 0.77 | 96% |
+| 14" 1920x1200 @125% | 1536x960 | 1.12 | 87% |
+| 24" 1920x1080 @100% | 1920x1080 | 1.24 | 86% |
+| 27" 2560x1440 @100% | 2560x1440 | 1.40 (cap) | 73% |
+| 32" 3840x2160 @150% | 2560x1440 | 1.40 (cap) | 73% |
 
 ## Run
 
@@ -87,9 +122,12 @@ first keeps it. Stop the Kotlin daemon before testing the Rust one.
 ```
 src/main.rs       launch modes, daemon loop, idle watch, show/hide
 src/settings.rs   settings.json reading and the one field written back
-src/weather.rs    wttr.in client and on-disk cache
+src/stage.rs      how large the widget is drawn on a given screen
+src/weather.rs    provider fallback and on-disk cache
+src/weather/      Open-Meteo and wttr.in clients
 src/view.rs       pure formatting from data to what the UI displays
-src/win.rs        Win32: idle time, hotkey, fullscreen check, Run key
+src/win.rs        Win32: idle time, hotkey, fullscreen check, Run key,
+                  display scale, single instance
 ui/app.slint      the whole UI
 dwell-kt/         the Kotlin app, with its own README and AGENTS.md
 mockups/          design references (not tracked)

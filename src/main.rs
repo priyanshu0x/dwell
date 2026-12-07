@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod settings;
+mod stage;
 mod view;
 mod weather;
 mod win;
@@ -20,13 +21,6 @@ const WEATHER_TTL: Duration = Duration::from_secs(10 * 60);
 /// Back-off after a failed fetch so an outage isn't retried every second.
 const WEATHER_RETRY: Duration = Duration::from_secs(60);
 const SETTINGS_POLL_TICKS: u32 = 5;
-// The tallest variant (Sidecar) in mockup pixels, and how much of the screen
-// it may fill. Fitting against the tallest keeps the scale steady when the
-// variant changes.
-const STAGE_WIDTH: f32 = 604.0;
-const STAGE_HEIGHT: f32 = 748.0;
-const STAGE_WIDTH_SHARE: f32 = 0.92;
-const STAGE_HEIGHT_SHARE: f32 = 0.86;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LaunchMode {
@@ -40,6 +34,26 @@ enum LaunchMode {
     Preview,
     /// Ordinary resizable window for UI work; never touches saved settings.
     Dev,
+}
+
+/// What a launch does when another Dwell daemon already runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WhenAlreadyRunning {
+    /// Not a daemon launch: runs alongside (dev windows, screensaver sessions).
+    RunAnyway,
+    /// A second daemon would add a second tray icon; just leave.
+    Exit,
+    ShowThenExit,
+}
+
+impl LaunchMode {
+    fn when_already_running(self) -> WhenAlreadyRunning {
+        match self {
+            LaunchMode::Daemon => WhenAlreadyRunning::Exit,
+            LaunchMode::Show => WhenAlreadyRunning::ShowThenExit,
+            LaunchMode::Screensaver | LaunchMode::Preview | LaunchMode::Dev => WhenAlreadyRunning::RunAnyway,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -73,6 +87,7 @@ impl Launch {
 struct WeatherCache {
     city: String,
     report: Option<weather::Report>,
+    location: Option<weather::Location>,
     fetched_at: Option<SystemTime>,
     last_attempt: Option<Instant>,
     loading: bool,
@@ -135,6 +150,13 @@ fn main() -> Result<(), slint::PlatformError> {
     if launch.mode == LaunchMode::Preview {
         return Ok(());
     }
+    let single = launch.mode.when_already_running();
+    if single != WhenAlreadyRunning::RunAnyway && !win::claim_single_instance() {
+        if single == WhenAlreadyRunning::ShowThenExit {
+            win::signal_show();
+        }
+        return Ok(());
+    }
 
     let app = Rc::new(App {
         launch,
@@ -153,6 +175,7 @@ fn main() -> Result<(), slint::PlatformError> {
         *app.weather.borrow_mut() = WeatherCache {
             city: saved.city,
             report: Some(saved.report),
+            location: saved.location,
             fetched_at: Some(saved.fetched_at),
             ..WeatherCache::default()
         };
@@ -166,6 +189,7 @@ fn main() -> Result<(), slint::PlatformError> {
             install_tray(&app)?;
         }
         win::spawn_show_hotkey(|| on_ui_thread(show_dashboard));
+        win::spawn_show_listener(|| on_ui_thread(show_dashboard));
     }
     if app.launch.mode != LaunchMode::Daemon {
         show_dashboard(&app);
@@ -309,9 +333,9 @@ fn fit_to_window(app: &Rc<App>) {
     if size.width == 0 || size.height == 0 {
         return;
     }
-    let scale = (size.height as f32 * STAGE_HEIGHT_SHARE / STAGE_HEIGHT)
-        .min(size.width as f32 * STAGE_WIDTH_SHARE / STAGE_WIDTH)
-        .max(0.25);
+    // The window may have moved to a monitor with a different scale.
+    let system_scale = win::window_display_scale(WINDOW_TITLE).unwrap_or(1.0);
+    let scale = stage::window_scale(size.width as f32, size.height as f32, system_scale);
     if (scale - ui.window().scale_factor()).abs() > 0.004 {
         use slint::platform::WindowEvent;
         ui.window().dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: scale });
@@ -412,7 +436,7 @@ fn refresh_weather(app: &Rc<App>, force: bool) {
         return;
     }
 
-    {
+    let known = {
         let mut cache = app.weather.borrow_mut();
         if cache.loading {
             return;
@@ -427,11 +451,12 @@ fn refresh_weather(app: &Rc<App>, force: bool) {
         }
         cache.loading = true;
         cache.last_attempt = Some(Instant::now());
-    }
+        cache.location.clone()
+    };
     render(app);
 
     std::thread::spawn(move || {
-        let result = weather::fetch(&city);
+        let fetched = weather::fetch(&city, known.as_ref());
         on_ui_thread(move |app| {
             {
                 let mut cache = app.weather.borrow_mut();
@@ -440,10 +465,18 @@ fn refresh_weather(app: &Rc<App>, force: bool) {
                     return;
                 }
                 cache.loading = false;
-                match result {
+                if fetched.location.is_some() {
+                    cache.location = fetched.location;
+                }
+                match fetched.report {
                     Ok(report) => {
                         let fetched_at = SystemTime::now();
-                        weather::save(&weather::Saved { city: city.clone(), fetched_at, report: report.clone() });
+                        weather::save(&weather::Saved {
+                            city: city.clone(),
+                            fetched_at,
+                            report: report.clone(),
+                            location: cache.location.clone(),
+                        });
                         cache.report = Some(report);
                         cache.fetched_at = Some(fetched_at);
                         cache.error = None;
@@ -603,6 +636,14 @@ mod tests {
         assert_eq!(parse(&["/S"], "dwell.exe").mode, LaunchMode::Screensaver);
         assert_eq!(parse(&["/p", "1234"], "dwell.exe").mode, LaunchMode::Preview);
         assert_eq!(parse(&[], "C:\\Windows\\Dwell.SCR").mode, LaunchMode::Screensaver);
+    }
+
+    #[test]
+    fn only_daemon_launches_are_single_instance() {
+        assert_eq!(LaunchMode::Daemon.when_already_running(), WhenAlreadyRunning::Exit);
+        assert_eq!(LaunchMode::Show.when_already_running(), WhenAlreadyRunning::ShowThenExit);
+        assert_eq!(LaunchMode::Dev.when_already_running(), WhenAlreadyRunning::RunAnyway);
+        assert_eq!(LaunchMode::Screensaver.when_already_running(), WhenAlreadyRunning::RunAnyway);
     }
 
     #[test]

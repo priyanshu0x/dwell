@@ -1,7 +1,7 @@
 //! Turns clock and weather state into the exact strings the widget shows.
 //! Kept free of UI types so the wording and number formatting are testable.
 
-use crate::weather::{Day, Kind, Report, SOURCE_LABEL};
+use crate::weather::{Day, Kind, Report};
 use chrono::{Datelike, NaiveDateTime, Timelike};
 use std::time::Duration;
 
@@ -158,7 +158,7 @@ pub fn weather(feed: Feed) -> WeatherView {
                 humidity: humidity.unwrap_or_else(|| MISSING.to_string()),
                 wind: now.wind_kph.map_or(MISSING.to_string(), |value| format!("{} km/h", value as i64)),
                 visibility: now.vis_km.map_or(MISSING.to_string(), format_visibility),
-                source: if stale { "Cache".to_string() } else { SOURCE_LABEL.to_string() },
+                source: if stale { "Cache".to_string() } else { report.source.clone() },
                 sync: if stale { "showing cached".to_string() } else { format_age(age) },
                 kind: now.kind,
                 status: if stale { "Weather offline - showing last update".to_string() } else { String::new() },
@@ -177,7 +177,8 @@ fn placeholder(condition: &str, quiet: &str, subtitle: &str, sync: &str) -> Weat
         humidity: MISSING.to_string(),
         wind: MISSING.to_string(),
         visibility: MISSING.to_string(),
-        source: SOURCE_LABEL.to_string(),
+        // No provider has answered yet, so there is none to name.
+        source: MISSING.to_string(),
         details: String::new(),
         subtitle: subtitle.to_string(),
         sync: sync.to_string(),
@@ -255,6 +256,7 @@ mod tests {
                 Day { date: NaiveDate::from_ymd_opt(2026, 5, 29).unwrap(), high: 45, low: 30, kind: Kind::Sun },
                 Day { date: NaiveDate::from_ymd_opt(2026, 5, 30).unwrap(), high: 42, low: 24, kind: Kind::Rain },
             ],
+            source: "Open-Meteo".to_string(),
         }
     }
 
@@ -304,6 +306,10 @@ mod tests {
         assert_eq!(view.details, "Feels 28° · humidity 48%");
         assert_eq!(view.subtitle, "Mist · feels 28° · humidity 48%");
         assert_eq!(view.sync, "synced 12s ago");
+        assert_eq!(view.source, "Open-Meteo");
+        let mut fallback = report.clone();
+        fallback.source = "wttr.in".to_string();
+        let view = weather(Feed::Ready { report: &fallback, age: Duration::ZERO, stale: false });
         assert_eq!(view.source, "wttr.in");
         assert_eq!(view.status, "");
     }
@@ -339,6 +345,7 @@ mod tests {
     fn loading_and_failed_placeholders() {
         let loading = weather(Feed::Loading);
         assert_eq!((loading.temp.as_str(), loading.condition.as_str()), ("—", "Loading"));
+        assert_eq!(loading.source, "—");
         let failed = weather(Feed::Failed(""));
         assert_eq!(failed.condition, "Unavailable");
         assert_eq!(failed.subtitle, "Couldn't load weather");
