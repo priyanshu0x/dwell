@@ -1,7 +1,7 @@
 // Time + weather widget, ported from mockups/combined-widget-v2. Each
 // variant has a fixed mockup size and is centred in its tile.
 
-import { T, HostApi, Mono, PulseDot, Panel, Topbar } from "../widget_api.slint";
+import { T, HostApi, Mono, PulseDot, Panel, Topbar, PillButton } from "../widget_api.slint";
 
 export struct WeatherData {
     live: bool,
@@ -46,6 +46,11 @@ export global TimeWeatherView {
     in property <WeatherData> weather;
     in property <[ForecastDay]> days;
     in property <string> status: "";
+    // What keeps the weather part from showing (no city set); "" when fine.
+    // The clock never depends on it.
+    in property <string> notice: "";
+    in property <string> notice-body: "";
+    in property <string> notice-action: "";
 }
 
 // ── weather icons ───────────────────────────────────────────────────
@@ -325,6 +330,98 @@ component Metric inherits Rectangle {
     }
 }
 
+component LocationPin inherits Path {
+    in property <color> tint: T.mint;
+    width: 22px;
+    height: 28px;
+    viewbox-width: 22;
+    viewbox-height: 28;
+    commands: "M 11 1.5 C 5.8 1.5 1.5 5.6 1.5 10.8 C 1.5 17.6 11 26.5 11 26.5 C 11 26.5 20.5 17.6 20.5 10.8 C 20.5 5.6 16.2 1.5 11 1.5 Z M 11 7.2 A 3.6 3.6 0 1 1 11 14.4 A 3.6 3.6 0 1 1 11 7.2 Z";
+    stroke: root.tint;
+    stroke-width: 1.8px;
+}
+
+// Stands in for the weather readings while no city is set. `inline` lays it
+// out in one line for slots too short to stack it.
+component LocationNotice inherits Rectangle {
+    in property <bool> inline: false;
+    in property <color> tint: T.mint;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: T.stroke-line;
+    background: #ffffff05;
+    if !root.inline: VerticalLayout {
+        padding: 28px;
+        spacing: 10px;
+        alignment: center;
+        HorizontalLayout {
+            alignment: start;
+            padding-bottom: 4px;
+            LocationPin { tint: root.tint; }
+        }
+        Text {
+            text: TimeWeatherView.notice;
+            font-family: T.sans;
+            font-size: 21px;
+            font-weight: 600;
+            color: T.text-strong;
+            wrap: word-wrap;
+        }
+        Text {
+            text: TimeWeatherView.notice-body;
+            font-family: T.sans;
+            font-size: 14px;
+            color: T.muted;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            padding-top: 8px;
+            alignment: start;
+            PillButton {
+                text: TimeWeatherView.notice-action.to-uppercase();
+                primary: true;
+                clicked => { HostApi.open-settings(); }
+            }
+        }
+    }
+    if root.inline: HorizontalLayout {
+        padding-left: 20px;
+        padding-right: 18px;
+        spacing: 16px;
+        VerticalLayout {
+            alignment: center;
+            LocationPin { tint: root.tint; }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 6px;
+            Text {
+                text: TimeWeatherView.notice;
+                font-family: T.sans;
+                font-size: 17px;
+                font-weight: 600;
+                color: T.text-strong;
+            }
+            Text {
+                text: TimeWeatherView.notice-body;
+                font-family: T.sans;
+                font-size: 12.5px;
+                color: T.muted;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            PillButton {
+                text: TimeWeatherView.notice-action.to-uppercase();
+                primary: true;
+                clicked => { HostApi.open-settings(); }
+            }
+        }
+    }
+}
+
 // ── SIDECAR · default combined ──────────────────────────────────────
 
 component Sidecar inherits Shell {
@@ -337,7 +434,7 @@ component Sidecar inherits Shell {
         spacing: 18px;
         Topbar {
             eyebrow: "TIME + WEATHER";
-            place: TimeWeatherView.place;
+            place: TimeWeatherView.place != "" ? TimeWeatherView.place : TimeWeatherView.zone-short;
         }
         HorizontalLayout {
             height: 198px;
@@ -404,13 +501,14 @@ component Sidecar inherits Shell {
                 }
             }
         }
-        HorizontalLayout {
+        if TimeWeatherView.notice == "": HorizontalLayout {
             vertical-stretch: 1;
             spacing: 10px;
             Metric { label: "FEELS"; value: TimeWeatherView.weather.feels; }
             Metric { label: "HUMIDITY"; value: TimeWeatherView.weather.humidity; }
             Metric { label: "WIND"; value: TimeWeatherView.weather.wind; }
         }
+        if TimeWeatherView.notice != "": LocationNotice { vertical-stretch: 1; }
         if TimeWeatherView.days.length > 0: ForecastRow { }
     }
 }
@@ -511,7 +609,7 @@ component Console inherits Shell {
             Topbar {
                 y: 0px;
                 eyebrow: "SYSTEM VIEW";
-                place: TimeWeatherView.place + " · " + TimeWeatherView.zone-short;
+                place: TimeWeatherView.place != "" ? TimeWeatherView.place + " · " + TimeWeatherView.zone-short : TimeWeatherView.zone-short;
                 tint: T.blue;
                 glow: #8db5ff80;
             }
@@ -642,7 +740,12 @@ component Console inherits Shell {
                         }
                     }
                 }
-                HorizontalLayout {
+                if TimeWeatherView.notice != "": LocationNotice {
+                    height: 124px;
+                    inline: true;
+                    tint: T.blue;
+                }
+                if TimeWeatherView.notice == "": HorizontalLayout {
                     height: 124px;
                     spacing: 8px;
                     DevMetric { label: "HUMIDITY"; value: TimeWeatherView.weather.humidity; }
@@ -670,7 +773,7 @@ component ClockOnly inherits Shell {
         padding-bottom: 22px;
         spacing: 18px;
         Topbar {
-            eyebrow: "TIME · " + TimeWeatherView.place;
+            eyebrow: TimeWeatherView.place != "" ? "TIME · " + TimeWeatherView.place : "TIME";
         }
         Rectangle {
             vertical-stretch: 1;
@@ -702,9 +805,10 @@ component WeatherOnly inherits Shell {
         padding-bottom: 22px;
         spacing: 18px;
         Topbar {
-            eyebrow: "WEATHER · " + TimeWeatherView.place;
+            eyebrow: TimeWeatherView.place != "" ? "WEATHER · " + TimeWeatherView.place : "WEATHER";
         }
-        Rectangle {
+        if TimeWeatherView.notice != "": LocationNotice { vertical-stretch: 1; }
+        if TimeWeatherView.notice == "": Rectangle {
             vertical-stretch: 1;
             wtemp := Text {
                 x: 0px;

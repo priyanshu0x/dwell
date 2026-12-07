@@ -7,7 +7,7 @@
 //! `widget.com.droidslife.screensaver.todos.apiToken`). The calendar's ICS
 //! URL was stored in plain text in the config itself.
 
-use super::{secret_id, Settings, DEFAULT_LAYOUT, FALLBACK_CITY};
+use super::{secret_id, Settings, DEFAULT_LAYOUT};
 use crate::secrets::{self, SecretStore};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
@@ -94,7 +94,10 @@ pub fn from_kotlin(root: &Value, kotlin: &dyn SecretStore, dwell: &dyn SecretSto
         .into_iter()
         .map(|raw| raw.split('|').next().unwrap_or_default().trim().to_string())
         .find(|city| !city.is_empty())
-        .unwrap_or_else(|| FALLBACK_CITY.to_string());
+        .unwrap_or_default();
+    if settings.location.city.is_empty() {
+        notes.push("No city in the Kotlin settings: set \"location.city\" for weather.".to_string());
+    }
 
     settings.clock.hour24 = flag("is24HourFormat", settings.clock.hour24);
     settings.clock.seconds = flag("showSeconds", settings.clock.seconds);
@@ -379,7 +382,8 @@ mod tests {
         assert!(outcome.settings.widgets.is_empty());
 
         let empty = from_kotlin(&json!({}), &MemoryStore::default(), &MemoryStore::default());
-        assert_eq!(empty.settings.location.city, FALLBACK_CITY);
+        assert_eq!(empty.settings.location.city, "");
+        assert!(empty.notes.iter().any(|note| note.contains("location.city")));
         assert_eq!(empty.settings.active_layout, DEFAULT_LAYOUT);
     }
 

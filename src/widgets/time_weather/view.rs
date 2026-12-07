@@ -98,8 +98,27 @@ pub fn zone_long(zone_id: &str, utc_offset_secs: i32) -> String {
     }
 }
 
+/// What blocks the weather part, in the tile's words; empty when nothing does.
+#[derive(Debug, Default, PartialEq)]
+pub struct Notice {
+    pub title: String,
+    pub body: String,
+    pub action: String,
+}
+
+/// No city configured: the clock still runs, the weather part asks.
+pub fn location_notice() -> Notice {
+    Notice {
+        title: "Set your location".to_string(),
+        body: "Weather needs a city. Add it as \"location\" › \"city\" in settings.json; the clock works without it.".to_string(),
+        action: "Open settings.json".to_string(),
+    }
+}
+
 /// What the widget knows about the weather right now.
 pub enum Feed<'a> {
+    /// No city is configured, so nothing is fetched.
+    Unset,
     Loading,
     /// `stale` means the latest refresh failed and this is the last good reading.
     Ready { report: &'a Report, age: Duration, stale: bool },
@@ -127,6 +146,7 @@ pub struct WeatherView {
 
 pub fn weather(feed: Feed) -> WeatherView {
     match feed {
+        Feed::Unset => placeholder("No location", "", "Set your location", "location not set"),
         Feed::Loading => placeholder("Loading", "", "Fetching weather...", "syncing…"),
         Feed::Failed(message) => {
             let subtitle = if message.trim().is_empty() { "Couldn't load weather" } else { message };
@@ -350,6 +370,17 @@ mod tests {
         assert_eq!(failed.condition, "Unavailable");
         assert_eq!(failed.subtitle, "Couldn't load weather");
         assert_eq!(weather(Feed::Failed("No route")).subtitle, "No route");
+    }
+
+    #[test]
+    fn an_unset_location_asks_for_one_and_shows_no_numbers() {
+        let unset = weather(Feed::Unset);
+        assert!(!unset.live);
+        assert_eq!((unset.temp.as_str(), unset.condition.as_str(), unset.source.as_str()), ("—", "No location", "—"));
+        assert_eq!(unset.status, "");
+        let notice = location_notice();
+        assert!(notice.body.contains("\"location\" › \"city\"") && notice.body.contains("settings.json"));
+        assert!(!notice.action.is_empty(), "the fix must be one click away");
     }
 
     #[test]

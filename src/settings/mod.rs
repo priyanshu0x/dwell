@@ -17,7 +17,6 @@ use std::collections::BTreeMap;
 /// Bumped when a change can't be read by older builds; newer files are
 /// refused rather than half-understood.
 pub const CURRENT_VERSION: u32 = 1;
-pub const FALLBACK_CITY: &str = "Rewari";
 pub const DEFAULT_LAYOUT: &str = "sidecar";
 const IDLE_RANGE: std::ops::RangeInclusive<u64> = 30..=240 * 60;
 
@@ -70,7 +69,9 @@ impl CustomWidgets {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Empty until the user sets it: widgets that need a place say so rather
+/// than guess one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Location {
     pub city: String,
@@ -120,12 +121,6 @@ impl Default for Settings {
     }
 }
 
-impl Default for Location {
-    fn default() -> Self {
-        Location { city: FALLBACK_CITY.to_string() }
-    }
-}
-
 impl Default for Clock {
     fn default() -> Self {
         Clock { hour24: true, seconds: false, date: true }
@@ -163,9 +158,6 @@ impl Config {
                 "\"version\" is {}, written by a newer Dwell; this build reads version {CURRENT_VERSION}",
                 settings.version
             ));
-        }
-        if settings.location.city.trim().is_empty() {
-            problems.push("\"location.city\" is empty; set it to a city name".to_string());
         }
         if !IDLE_RANGE.contains(&settings.idle.timeout_seconds) {
             problems.push(format!(
@@ -306,6 +298,12 @@ mod tests {
     }
 
     #[test]
+    fn no_city_is_a_valid_unset_location_not_a_guess() {
+        assert_eq!(Settings::default().location.city, "");
+        assert!(Config::validate(settings(json!({ "location": { "city": " " } }))).is_ok());
+    }
+
+    #[test]
     fn unknown_fields_are_ignored() {
         let parsed = settings(json!({ "futureThing": 1, "clock": { "hour24": false, "sparkle": true } }));
         assert!(!parsed.clock.hour24);
@@ -353,7 +351,6 @@ mod tests {
         let all = problems.join("\n");
         for expected in [
             "newer Dwell",
-            "location.city",
             "idle.timeoutSeconds\" is 5",
             "two layouts have the id \"a\"",
             "\"activeLayout\" names \"nope\"",

@@ -83,20 +83,14 @@ fn error_text(body: &str) -> Option<String> {
     value.get("error").and_then(|error| error.as_str()).map(str::to_string)
 }
 
-/// ureq with the system TLS stack, as the weather widget uses.
+/// ureq through `crate::net`, like every widget.
 pub struct Ureq {
     agent: ureq::Agent,
 }
 
 impl Ureq {
     pub fn new() -> Ureq {
-        let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).build();
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(TIMEOUT))
-            .http_status_as_error(false)
-            .tls_config(tls)
-            .build()
-            .into();
+        let agent = crate::net::agent_config().timeout_global(Some(TIMEOUT)).http_status_as_error(false).build().into();
         Ureq { agent }
     }
 }
