@@ -149,13 +149,20 @@ export component Dashboard inherits Window {
         }
     }
 
-    // 80ms steps keep the dot breathing without redrawing at display rate.
+    // The header dots breathe in 80 ms steps (not at display rate), and each
+    // step updates only one group of at most three tiles' dots, sampling the
+    // same 2.4 s curve. Slint's dirty region holds three rectangles: more
+    // dots changing in one frame merged into strips across the tiles'
+    // contents, which were then repainted every step (13% of a core with
+    // six tiles). Every frame still walks all elements, so the step rate
+    // stays at 12.5 per second however many tiles there are.
+    property <int> pulse-groups: min(6, max(1, ceil(Host.tiles.length / 3)));
     Timer {
         interval: 80ms;
         running: root.shown;
         triggered => {
             root.tick = root.tick >= 29 ? 0 : root.tick + 1;
-            T.pulse = 0.5 - 0.5 * cos(root.tick * 12deg);
+            T.set-pulse(Math.mod(root.tick, root.pulse-groups), 0.5 - 0.5 * cos(root.tick * 12deg));
         }
     }
 
@@ -223,7 +230,7 @@ export component Dashboard inherits Window {
             y: (root.height - self.height) / 2;
             width: Host.canvas-width;
             height: Host.canvas-height;
-            for tile in Host.tiles: Rise {
+            for tile[i] in Host.tiles: Rise {
                 x: tile.x;
                 y: tile.y;
                 width: tile.width;
@@ -232,29 +239,34 @@ export component Dashboard inherits Window {
                     width: tile.width;
                     height: tile.height;
                     variant: tile.variant;
+                    pulse-group: Math.mod(floor(i / 3), 6);
                 }
                 if tile.widget == "todos": TodosTile {
                     width: tile.width;
                     height: tile.height;
                     variant: tile.variant;
                     slot: tile.slot;
+                    pulse-group: Math.mod(floor(i / 3), 6);
                 }
                 if tile.widget == "pomodoro": PomodoroTile {
                     width: tile.width;
                     height: tile.height;
                     variant: tile.variant;
+                    pulse-group: Math.mod(floor(i / 3), 6);
                 }
                 if tile.widget == "calendar": CalendarTile {
                     width: tile.width;
                     height: tile.height;
                     variant: tile.variant;
                     slot: tile.slot;
+                    pulse-group: Math.mod(floor(i / 3), 6);
                 }
                 if tile.widget == "custom": CustomTile {
                     width: tile.width;
                     height: tile.height;
                     index: tile.custom;
                     factory: tile.factory;
+                    pulse-group: Math.mod(floor(i / 3), 6);
                 }
                 if tile.widget == "recovery": RecoveryTile {
                     width: tile.width;
@@ -265,6 +277,7 @@ export component Dashboard inherits Window {
                     width: tile.width;
                     height: tile.height;
                     title: tile.title;
+                    pulse-group: Math.mod(floor(i / 3), 6);
                 }
             }
         }

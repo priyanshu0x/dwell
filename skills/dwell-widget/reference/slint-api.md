@@ -47,7 +47,7 @@ inherit `Window`.
 | `Card { tone }` | inset rounded card; children inside; set size |
 | `Chip { text, tone }` | small tag, sizes itself |
 | `Meter { value, tone }` | 6 px gauge, `value` 0..1; set `width` |
-| `ListRow { lead, text, meta, tone, url, lead-width }` | 32 px list line; click opens `url` |
+| `ListRow { lead, text, meta, tone, url, lead-width }` | 32 px list line; click opens `url`. `lead` sits in a column `lead-width` wide (default 56px) and the text starts at `x = lead-width` when there is a lead, so a "+N more" line under the rows uses `x: <lead-width>`. `tone` (0-4) colours the lead (bold) and the meta; 0 leaves them muted. |
 | `Stat { label, value, tone, value-size }` | label over value |
 | `EmptyState { title, body }` | centred message |
 | `PillButton { text, primary, clicked => {} }` | text button |
@@ -96,7 +96,9 @@ Action: `clicked => { Dwell.run("hide", item.id); }` (declare `hide` in `actions
 - Units: `width: 12;` is an error; `12px`. Number → length: `n * 1px`. Length → number: `w / 1px`.
 - Text from numbers: `"\{n}"`, `n + " items"`, `n.to-fixed(1)`. Integer division: `floor(a / b)`.
 - Text without `width` grows to its content and may overflow: give `width` and `overflow: elide`.
-- Right-aligned text: give it a fixed `width` and `horizontal-alignment: right`. Never position a Text from its own size (`x: parent.width - self.width` with no `width`) or size a sibling from it: on the dashboard that kept a CPU core 24% busy for as long as it was open (seen while writing the disk-space example; `check` and the screenshot can't show it).
+- Right-aligned text: give it a fixed `width` and `horizontal-alignment: right`. Never position an element from its own unset size (`x: parent.width - self.width` with no `width`, `y: parent.height - self.height` with no `height`) or size a sibling from it: on the dashboard that kept a CPU core 24% busy for as long as it was open. `check` warns about it (`ui.self-sized-position`); the screenshot can't show it.
+- Every element exists even when hidden (`visible: false`), and the dashboard walks all of them each time it redraws (12.5 times a second while header dots breathe). Keep lists to what a large tile shows (about 20 rows: `"limit": 20` in the map, a page size in the URL); `check` warns above 40 items (`data.many-items`).
+- Presentation logic belongs here, not in the data: colours or tones from values (`pr.draft ? 0 : 2`), thresholds (`points >= 300`), fallbacks (`url != "" ? url : ...`), text joins.
 - An element without `x`/`y` is centred in its parent; set them when placing by hand.
 - Inside `VerticalLayout`/`HorizontalLayout`, don't set `x`/`y` (use `alignment`, `spacing`, `padding`, stretch).
 - `if`/`for` produce elements; `for` items can't be referenced by id from outside.

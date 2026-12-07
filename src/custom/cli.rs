@@ -12,7 +12,7 @@ use super::manifest::{self, Manifest, Source};
 use super::mapping;
 use super::problem::{Problem, Severity};
 use super::runtime::Shared;
-use super::{runner, slint_rt, templates, Installed};
+use super::{runner, script, slint_rt, templates, Installed};
 use crate::secrets::SecretStore;
 use crate::widgets::Wake;
 use serde_json::{json, Value as Json};
@@ -25,19 +25,26 @@ use std::time::{Duration, Instant};
 const USAGE: &str = "\
 dwell widget - write and check custom widgets
 
-  dwell widget new <id> [--template list|stat|kv|blank] [--name \"Name\"] [--dir <parent>]
+  dwell widget new <id> [--template url|script|stat|kv|blank] [--name \"Name\"] [--dir <parent>]
       Create a widget folder from a template (in the widgets folder by default).
-  dwell widget check <folder|id> [--json] [--no-run | --sample | --data <file.json>]
-      Validate everything: manifest, Slint compile (file:line:col), runs the
-      data source once, maps the data, renders every variant off screen.
+  dwell widget check <folder|id> [--json] [--no-run | --sample | --data <file.json>] [--save <file.json>]
+      Validate everything: manifest, Slint compile (file:line:col), script
+      compile (file:line:col), fetches the URL or runs the script (or
+      command) once, applies the map, maps the data onto the properties,
+      renders every variant off screen. --no-run only compiles the script.
+      --save writes what the source returned (before the map) to a file.
   dwell widget preview <folder|id> [--size COLSxROWS] [--variant <id>] [--scale <n>]
                        [--shot <file.png>] [--no-run | --sample | --data <file.json>]
       Show the widget alone at a tile size (reloads when files change), or
       with --shot render it off screen to a PNG and exit.
   dwell widget list [--json]
-      Installed widgets, whether they are allowed to run, and problems.
-  dwell widget install <folder> [--force]
-      Copy a widget folder into the widgets folder (git URLs: clone first).
+      Installed widgets, whether they are allowed to run, where they came from.
+  dwell widget install <folder | https://repository-url> [--ref <branch|tag|commit>]
+                       [--path <folder in the repository>] [--force]
+      Copy a widget folder into the widgets folder, or download one from a
+      git repository (GitHub and GitLab directly; other hosts with git).
+  dwell widget update <id> [--ref <branch|tag|commit>]
+      Download a newer version of a widget installed from a repository.
   dwell widget secret set <id> <NAME>     (value read from standard input)
   dwell widget secret delete <id> <NAME>
   dwell widget path
@@ -59,7 +66,10 @@ struct Args {
     preflight: bool,
     force: bool,
     data: Option<PathBuf>,
+    save: Option<PathBuf>,
     out: Option<PathBuf>,
+    git_ref: Option<String>,
+    path: Option<String>,
     template: Option<String>,
     dir: Option<PathBuf>,
     name: Option<String>,
@@ -85,7 +95,10 @@ impl Args {
                 }
                 "--force" => parsed.force = true,
                 "--data" => parsed.data = Some(PathBuf::from(value("--data")?)),
+                "--save" => parsed.save = Some(PathBuf::from(value("--save")?)),
                 "--out" => parsed.out = Some(PathBuf::from(value("--out")?)),
+                "--ref" => parsed.git_ref = Some(value("--ref")?),
+                "--path" => parsed.path = Some(value("--path")?),
                 "--template" => parsed.template = Some(value("--template")?),
                 "--dir" => parsed.dir = Some(PathBuf::from(value("--dir")?)),
                 "--name" => parsed.name = Some(value("--name")?),
@@ -195,6 +208,7 @@ pub fn main(args: &[String]) -> i32 {
         "preview" => preview(&args, &mut out),
         "list" => list(&args, &mut out),
         "install" => install(&args, &mut out),
+        "update" => update(&args, &mut out),
         "secret" => secret(&args, &mut out),
         "path" => {
             let root = widgets_root();
@@ -304,7 +318,7 @@ fn new(args: &Args, out: &mut Output) -> i32 {
     if !manifest::valid_id(id) {
         return usage_error(out, args.json, &format!("\"{id}\" is not a valid id: use 2-40 lowercase letters, digits and single dashes, starting with a letter"));
     }
-    let template_name = args.template.as_deref().unwrap_or("list");
+    let template_name = args.template.as_deref().unwrap_or("url");
     let Some(template) = templates::find(template_name) else {
         let names: Vec<&str> = templates::TEMPLATES.iter().map(|template| template.name).collect();
         return usage_error(out, args.json, &format!("there is no template \"{template_name}\"; use one of {}", names.join(", ")));
@@ -322,7 +336,7 @@ fn new(args: &Args, out: &mut Output) -> i32 {
                     let about = match file.as_str() {
                         "widget.json" => "manifest: name, sizes, data source, secrets",
                         "widget.slint" => "the UI; imports Dwell's look from \"@dwell\"",
-                        "data.ps1" => "prints the data as one JSON object",
+                        "data.rhai" => "the script: its last value (a map) is the data",
                         "sample.json" => "example data, for --sample",
                         _ => "",
                     };
@@ -363,8 +377,14 @@ struct DataInfo {
     ran: bool,
     millis: Option<u128>,
     bytes: usize,
+    /// A URL source's HTTP status.
+    status: Option<u16>,
     stderr_tail: String,
     secrets: Vec<Json>,
+    /// A script's `log(...)` lines, its requests and its step count.
+    log: Vec<String>,
+    requests: Vec<String>,
+    operations: Option<u64>,
 }
 
 struct Report {
@@ -374,6 +394,8 @@ struct Report {
     fingerprint: Option<String>,
     compiled: Option<Rc<slint_rt::Compiled>>,
     data: DataInfo,
+    /// What the source returned, before the map (for `--save`).
+    raw: Option<Json>,
     values: Option<Vec<(String, slint_interpreter::Value)>>,
     set_by_data: Vec<String>,
     rendered: Vec<Json>,
@@ -395,13 +417,27 @@ fn check(args: &Args, out: &mut Output) -> i32 {
         Err(why) => return usage_error(out, args.json, &why),
     };
     let mode = if args.sample { DataMode::Sample } else if args.no_run { DataMode::NoRun } else { DataMode::Run };
-    let report = examine(&dir, mode, args.data.as_deref(), true);
+    let mut report = examine(&dir, mode, args.data.as_deref(), true);
+    if let Some(path) = &args.save {
+        match &report.raw {
+            Some(raw) => {
+                if let Err(error) = std::fs::write(path, serde_json::to_string_pretty(raw).unwrap_or_default()) {
+                    report.problems.push(Problem::error("save.write", "", format!("couldn't write {}: {error}", path.display()), "Check the path."));
+                }
+            }
+            None => report.problems.push(Problem::warning("save.nothing", "", "--save: the source returned nothing to save", "")),
+        }
+    }
     if args.json {
         out.json(&report_json(&report));
     } else {
         report_text(&report, out);
     }
     i32::from(report.errors() > 0)
+}
+
+fn hour24() -> bool {
+    settings().map_or(true, |settings| settings.clock.hour24)
 }
 
 /// Everything `check` does; `render` draws each variant off screen.
@@ -413,6 +449,7 @@ fn examine(dir: &Path, mode: DataMode, data_file: Option<&Path>, render: bool) -
         fingerprint: None,
         compiled: None,
         data: DataInfo::default(),
+        raw: None,
         values: None,
         set_by_data: Vec::new(),
         rendered: Vec::new(),
@@ -428,7 +465,9 @@ fn examine(dir: &Path, mode: DataMode, data_file: Option<&Path>, render: bool) -
         Err(why) => report.problems.push(Problem::error("folder.fingerprint", "", why, "Keep only the widget's own files in its folder, without links.")),
     }
     check_commands(dir, &manifest, &mut report.problems);
+    check_scripts(dir, &manifest, &mut report.problems);
     check_script_encoding(dir, &mut report.problems);
+    check_ui_patterns(dir, &mut report.problems);
     if let Some(sample) = &manifest.sample {
         if !dir.join(sample).is_file() {
             report.problems.push(Problem::error("manifest.sample-missing", manifest::MANIFEST_FILE, format!("\"sample\" names {sample}, which doesn't exist"), "Create it with example output of the data source, or remove \"sample\"."));
@@ -457,13 +496,42 @@ fn examine(dir: &Path, mode: DataMode, data_file: Option<&Path>, render: bool) -
 
     let (json, info) = obtain_data(dir, &manifest, mode, data_file, &mut report.problems);
     report.data = info;
+    report.raw = json.clone();
+    let json = json.and_then(|json| match super::reshape(&manifest, json, hour24()) {
+        Ok(json) => Some(json),
+        Err(errors) => {
+            let text = std::fs::read_to_string(dir.join(manifest::MANIFEST_FILE)).unwrap_or_default();
+            for error in errors {
+                let top = error.key.split(['[', '.', ' ']).next().unwrap_or_default().to_string();
+                let problem = Problem::error("data.map", manifest::MANIFEST_FILE, format!("map.{}: {}", error.key, error.message), error.fix);
+                report.problems.push(match manifest::locate(&text, &["map", &top]) {
+                    Some((line, column)) => problem.at(line, column),
+                    None => problem,
+                });
+            }
+            None
+        }
+    });
     if let Some(json) = json {
         let mapped = mapping::map(&json, &compiled.props, dir);
-        let label = data_label(report.data.from, &manifest);
+        let label = if manifest.map.is_some() { "widget.json (map)".to_string() } else { data_label(report.data.from, &manifest) };
         for mismatch in &mapped.problems {
             let message = format!("{}: {}", mismatch.path, mismatch.message);
             let code = if mismatch.warning { "data.warning" } else { "data.type" };
             report.problems.push(if mismatch.warning { Problem::warning(code, &label, message, &mismatch.fix) } else { Problem::error(code, &label, message, &mismatch.fix) });
+        }
+        for (name, value) in &mapped.values {
+            if let slint_interpreter::Value::Model(model) = value {
+                use slint::Model;
+                if model.row_count() > MANY_ROWS {
+                    report.problems.push(Problem::warning(
+                        "data.many-items",
+                        &label,
+                        format!("{name} has {} items; no tile shows more than about {MANY_ROWS}", model.row_count()),
+                        "Every item becomes elements that exist even when hidden, and the dashboard walks them all on each redraw (12.5 times a second): send only what a large tile shows (\"limit\": 20 in the map, a page size in the URL, take(list, 20) in a script).",
+                    ));
+                }
+            }
         }
         if mapped.errors().next().is_none() {
             report.set_by_data = mapped.values.iter().map(|(name, _)| name.clone()).collect();
@@ -478,22 +546,53 @@ fn examine(dir: &Path, mode: DataMode, data_file: Option<&Path>, render: bool) -
 
 fn data_label(from: &str, manifest: &Manifest) -> String {
     match (from, &manifest.source) {
-        ("command", Source::Command { run, .. }) => format!("output of {}", run.args.iter().find(|arg| arg.contains('.')).cloned().unwrap_or_else(|| run.command.clone())),
+        ("command", Source::Command { runs, .. }) => match manifest::for_this_os(runs) {
+            Some(run) => format!("output of {}", run.args.iter().find(|arg| arg.contains('.')).cloned().unwrap_or_else(|| run.command.clone())),
+            None => "output of the command".into(),
+        },
+        ("script", Source::Script { run, .. }) => format!("returned by {}", run.file),
+        ("url", Source::Url { request, .. }) => format!("response from {}", request.host),
         ("sample", _) => manifest.sample.clone().unwrap_or_else(|| "sample".into()),
         ("file", Source::File { path, .. }) => path.clone(),
         (other, _) => other.to_string(),
     }
 }
 
-/// The program must resolve, scripts must exist, and PowerShell needs the
-/// switches that make it work on a stock Windows (execution policy).
+/// Commands are the non-portable escape hatch: each one gets a warning
+/// saying where it runs. The one for this system must resolve, its script
+/// must exist, and PowerShell needs the switches that make it work on a
+/// stock Windows (execution policy).
 fn check_commands(dir: &Path, manifest: &Manifest, problems: &mut Vec<Problem>) {
+    let text = std::fs::read_to_string(dir.join(manifest::MANIFEST_FILE)).unwrap_or_default();
     let mut specs: Vec<(String, &manifest::CommandSpec)> = Vec::new();
-    if let Source::Command { run, .. } = &manifest.source {
-        specs.push(("source".into(), run));
-    }
-    for action in &manifest.actions {
-        specs.push((format!("actions.{}", action.name), &action.run));
+    for (place, runs) in manifest.commands() {
+        let program = runs.first().map(|run| run.command.as_str()).unwrap_or_default();
+        let message = if runs.iter().all(|run| run.os == manifest::Os::Any) {
+            format!("{place} runs a program ({program}) that works only on PCs where it is installed")
+        } else {
+            format!("{place} runs a command, which works only on {}", manifest::systems(runs))
+        };
+        let path: Vec<&str> = place.split('.').collect();
+        let problem = Problem::warning(
+            "command.portability",
+            manifest::MANIFEST_FILE,
+            message,
+            "Prefer a script (\"script\": \"data.rhai\", or an action's \"function\"): it runs on every system Dwell supports, in a sandbox, and its host API covers web requests, facts about the machine and stored state. Keep a command only for what the host API can't do.",
+        );
+        problems.push(match manifest::locate(&text, &path) {
+            Some((line, column)) => problem.at(line, column),
+            None => problem,
+        });
+        match manifest::for_this_os(runs) {
+            Some(run) => specs.push((place, run)),
+            None if place == "source" => problems.push(Problem::warning(
+                "command.unsupported",
+                manifest::MANIFEST_FILE,
+                format!("the data command is for {} only, so this system shows \"doesn't support\" on the tile", manifest::systems(runs)),
+                "Write the logic as a script, or add a command for this system.",
+            )),
+            None => {}
+        }
     }
     for (place, spec) in specs {
         let program = match runner::resolve_program(&spec.command, dir) {
@@ -503,7 +602,7 @@ fn check_commands(dir: &Path, manifest: &Manifest, problems: &mut Vec<Problem>) 
                     "command.not-found",
                     manifest::MANIFEST_FILE,
                     format!("{place}.command: {why}"),
-                    "Use \"powershell\" (always present on Windows), a program on PATH, or a path inside the widget folder like \"bin/tool.exe\".",
+                    "Use a program every PC has (\"powershell\" on Windows), a program on PATH, or a path inside the widget folder like \"bin/tool.exe\". Better: a script.",
                 ));
                 continue;
             }
@@ -551,6 +650,70 @@ fn check_commands(dir: &Path, manifest: &Manifest, problems: &mut Vec<Problem>) 
     }
 }
 
+/// Every script compiles (syntax and undeclared variables, with file:line:
+/// column), every action's function exists, and the manifest matches what
+/// the scripts use (secrets, hosts).
+fn check_scripts(dir: &Path, manifest: &Manifest, problems: &mut Vec<Problem>) {
+    let text = std::fs::read_to_string(dir.join(manifest::MANIFEST_FILE)).unwrap_or_default();
+    let mut reported: Vec<String> = Vec::new();
+    let mut sources = String::new();
+    for (place, spec) in manifest.scripts() {
+        let top_level_action = place != "source" && spec.function.is_none();
+        match script::compile_only(dir, &spec.file, top_level_action) {
+            Err(failure) => {
+                if !reported.contains(&spec.file) {
+                    reported.push(spec.file.clone());
+                    problems.push(failure.to_problem());
+                }
+            }
+            Ok(ast) => {
+                sources.push_str(&std::fs::read_to_string(dir.join(&spec.file)).unwrap_or_default());
+                let Some(function) = &spec.function else {
+                    continue;
+                };
+                let defined = script::functions(&ast);
+                if !defined.iter().any(|(name, params)| name == function && *params == 1) {
+                    let others: Vec<String> = defined.iter().map(|(name, params)| format!("{name}({params} parameter{})", if *params == 1 { "" } else { "s" })).collect();
+                    let has = if others.is_empty() { "defines no functions".to_string() } else { format!("defines {}", others.join(", ")) };
+                    let path: Vec<&str> = place.split('.').chain(std::iter::once("function")).collect();
+                    let problem = Problem::error(
+                        "script.function",
+                        manifest::MANIFEST_FILE,
+                        format!("{place} calls {function}(arg), which {} doesn't define ({has})", spec.file),
+                        format!("Add `fn {function}(arg) {{ ... }}` to {}: it is called with the text the UI passes to Dwell.run().", spec.file),
+                    );
+                    problems.push(match manifest::locate(&text, &path) {
+                        Some((line, column)) => problem.at(line, column),
+                        None => problem,
+                    });
+                }
+            }
+        }
+    }
+    if sources.is_empty() {
+        return;
+    }
+    // A command receives every secret, so only script-only widgets can tell.
+    for secret in manifest.secrets.iter().filter(|_| !manifest.runs_commands()) {
+        if !sources.contains(&format!("secret.{}", secret.name)) {
+            problems.push(Problem::warning(
+                "manifest.unused-secrets",
+                manifest::MANIFEST_FILE,
+                format!("secret {} is declared but no script uses it", secret.name),
+                format!("Use it in a request, e.g. http_get(url, #{{ headers: #{{ Authorization: \"Bearer {{{{secret.{}}}}}\" }} }}), or remove it from \"secrets\".", secret.name),
+            ));
+        }
+    }
+    if sources.contains("http_") && manifest.network.is_empty() {
+        problems.push(Problem::warning(
+            "script.no-network",
+            manifest::MANIFEST_FILE,
+            "the script makes web requests but \"network\" lists no hosts, so every request will be refused",
+            "List each host it contacts: \"network\": [\"api.example.org\"] (host names only; https only).",
+        ));
+    }
+}
+
 /// Windows PowerShell 5.1 reads a .ps1 without a BOM in the ANSI code page,
 /// so "·" or "é" in a string comes out garbled.
 fn check_script_encoding(dir: &Path, problems: &mut Vec<Problem>) {
@@ -575,6 +738,114 @@ fn check_script_encoding(dir: &Path, problems: &mut Vec<Problem>) {
             ));
         }
     }
+}
+
+/// More list items than any tile shows.
+const MANY_ROWS: usize = 40;
+
+/// Mistakes the compiler accepts but the dashboard pays for. An element
+/// whose `x` (or `y`) is computed from its own `width` (`height`) while
+/// that size isn't set, e.g. right-aligned text written as
+/// `x: parent.width - self.width;`, made the dashboard re-lay it out
+/// continuously (24% of a core for one such Text).
+fn check_ui_patterns(dir: &Path, problems: &mut Vec<Problem>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("slint")) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let name = entry.file_name().to_string_lossy().to_string();
+        for (line, column, axis) in self_sized_positions(&text) {
+            let (size, side) = if axis == 'x' { ("width", "horizontal-alignment: right") } else { ("height", "vertical-alignment: bottom") };
+            problems.push(
+                Problem::warning(
+                    "ui.self-sized-position",
+                    &name,
+                    format!("`{axis}` is computed from the element's own {size}, which isn't set; the dashboard then lays it out again and again (it cost a quarter of a CPU core)"),
+                    format!("Give the element a fixed `{size}` (e.g. {size}: 100px;) and, for text, `{side};`."),
+                )
+                .at(line, column),
+            );
+        }
+    }
+}
+
+/// (line, column, axis) of `x:`/`y:` bindings that read `self.width` /
+/// `self.height` in an element body that doesn't bind that size.
+fn self_sized_positions(text: &str) -> Vec<(usize, usize, char)> {
+    // Comments and strings out, positions kept.
+    let mut clean: Vec<char> = text.chars().collect();
+    let mut index = 0;
+    while index < clean.len() {
+        if clean[index] == '/' && clean.get(index + 1) == Some(&'/') {
+            while index < clean.len() && clean[index] != '\n' {
+                clean[index] = ' ';
+                index += 1;
+            }
+        } else if clean[index] == '"' {
+            index += 1;
+            while index < clean.len() && clean[index] != '"' && clean[index] != '\n' {
+                if clean[index] == '\\' {
+                    clean[index] = ' ';
+                    index += 1;
+                }
+                if index < clean.len() {
+                    clean[index] = ' ';
+                }
+                index += 1;
+            }
+            index += 1;
+        } else {
+            index += 1;
+        }
+    }
+    let clean: String = clean.into_iter().collect();
+    // Each block's own statements (depth one inside it).
+    let mut found = Vec::new();
+    let mut stack: Vec<(usize, Vec<(String, usize)>)> = Vec::new();
+    let mut statement_start = 0;
+    for (at, c) in clean.char_indices() {
+        match c {
+            '{' => {
+                stack.push((at, Vec::new()));
+                statement_start = at + 1;
+            }
+            ';' => {
+                if let Some((_, statements)) = stack.last_mut() {
+                    statements.push((clean[statement_start..at].trim().to_string(), statement_start + clean[statement_start..at].len() - clean[statement_start..at].trim_start().len()));
+                }
+                statement_start = at + 1;
+            }
+            '}' => {
+                if let Some((_, statements)) = stack.pop() {
+                    let binds = |name: &str| statements.iter().any(|(statement, _)| statement.split_once(':').is_some_and(|(key, _)| key.trim() == name));
+                    for (statement, offset) in &statements {
+                        let Some((key, value)) = statement.split_once(':') else {
+                            continue;
+                        };
+                        for (axis, size) in [('x', "width"), ('y', "height")] {
+                            if key.trim() == axis.to_string() && value.replace(' ', "").contains(&format!("self.{size}")) && !binds(size) {
+                                // `clean` has the same lines and characters per line as `text`.
+                                let before = &clean[..*offset];
+                                let line = before.matches('\n').count() + 1;
+                                let column = before.rfind('\n').map_or(before.chars().count(), |newline| before[newline + 1..].chars().count()) + 1;
+                                found.push((line, column, axis));
+                            }
+                        }
+                    }
+                }
+                statement_start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    found
 }
 
 fn obtain_data(dir: &Path, manifest: &Manifest, mode: DataMode, data_file: Option<&Path>, problems: &mut Vec<Problem>) -> (Option<Json>, DataInfo) {
@@ -605,7 +876,7 @@ fn obtain_data(dir: &Path, manifest: &Manifest, mode: DataMode, data_file: Optio
     let sample = manifest.sample.as_ref().map(|sample| dir.join(sample)).filter(|path| path.is_file());
     let file_source = manifest.source_file(dir);
     match (mode, &manifest.source) {
-        (DataMode::Sample, _) | (DataMode::NoRun, Source::Command { .. }) => {
+        (DataMode::Sample, _) | (DataMode::NoRun, Source::Command { .. } | Source::Url { .. } | Source::Script { .. }) => {
             if let Some(sample) = sample {
                 info.from = "sample";
                 let label = manifest.sample.clone().unwrap_or_default();
@@ -630,37 +901,81 @@ fn obtain_data(dir: &Path, manifest: &Manifest, mode: DataMode, data_file: Optio
             let json = read(&full, path, problems, &mut info);
             (json, info)
         }
-        Source::Command { run, .. } => {
-            info.from = "command";
-            let store = crate::secrets::CredentialStore::dwell();
-            let mut secrets = Vec::new();
-            let mut missing = Vec::new();
-            for secret in &manifest.secrets {
-                let stored = matches!(store.get(&super::secret_id(&manifest.id, &secret.name)), Ok(Some(value)) if !value.is_empty());
-                let value = if stored {
-                    store.get(&super::secret_id(&manifest.id, &secret.name)).ok().flatten()
-                } else {
-                    std::env::var(&secret.name).ok().filter(|value| !value.is_empty())
-                };
-                info.secrets.push(json!({ "name": secret.name, "stored": stored, "fromEnvironment": !stored && value.is_some() }));
-                match value {
-                    Some(value) => secrets.push((secret.name.clone(), value)),
-                    None if secret.required => missing.push(secret.name.clone()),
-                    None => {}
+        Source::Url { request, .. } => {
+            info.from = "url";
+            let Some(secrets) = gather_secrets(manifest, &mut info, problems, "nothing was fetched") else {
+                return (None, info);
+            };
+            let options = settings().and_then(|settings| settings.widgets.get(&super::layout_id(&manifest.id)).and_then(Json::as_object).cloned()).unwrap_or_default();
+            let label = data_label("url", manifest);
+            let prepared = match super::http::prepare(request, &manifest.network, &super::http::Values { widget: &manifest.id, options: &options, secrets: &secrets }) {
+                Ok(prepared) => prepared,
+                Err((message, fix)) => {
+                    problems.push(Problem::error("url.request", manifest::MANIFEST_FILE, message, fix));
+                    return (None, info);
+                }
+            };
+            info.ran = true;
+            match super::http::fetch(&prepared) {
+                Ok(fetched) => {
+                    info.millis = Some(fetched.elapsed.as_millis());
+                    info.bytes = fetched.bytes.len();
+                    info.status = Some(fetched.status);
+                    match super::http::parse_response(&fetched, &prepared) {
+                        Ok(json) => (Some(json), info),
+                        Err((message, fix)) => {
+                            let code = if (200..300).contains(&fetched.status) { "url.not-json" } else { "url.status" };
+                            problems.push(Problem::error(code, label, message, fix));
+                            (None, info)
+                        }
+                    }
+                }
+                Err((message, fix)) => {
+                    problems.push(Problem::error("url.fetch", label, message, fix));
+                    (None, info)
                 }
             }
-            if !missing.is_empty() {
-                problems.push(Problem::error(
-                    "secret.missing",
-                    manifest::MANIFEST_FILE,
-                    format!("secret {} isn't set, so the command was not run", missing.join(", ")),
-                    format!(
-                        "In Dwell the user enters it on the tile after allowing the widget. To test from a terminal, set it for this run only ($env:{} = '...'), or check the UI with --sample or --data <file>.",
-                        missing[0]
-                    ),
-                ));
+        }
+        Source::Script { run, .. } => {
+            info.from = "script";
+            // A script that doesn't compile was reported already.
+            if problems.iter().any(|problem| problem.is_error() && matches!(problem.code, "script.compile" | "script.read")) {
                 return (None, info);
             }
+            let Some(secrets) = gather_secrets(manifest, &mut info, problems, "the script was not run") else {
+                return (None, info);
+            };
+            let context = super::RunContext {
+                secrets,
+                options: settings().and_then(|settings| settings.widgets.get(&super::layout_id(&manifest.id)).cloned()).unwrap_or(json!({})).to_string(),
+                cache_dir: super::cache_dir(&data_dir(), true, &manifest.id),
+                action: None,
+            };
+            let outcome = script::run(super::script_job(dir, manifest, run, context, hour24()));
+            info.ran = true;
+            info.millis = Some(outcome.elapsed.as_millis());
+            info.log = outcome.log;
+            info.requests = outcome.requests;
+            info.operations = Some(outcome.operations);
+            match outcome.result {
+                Ok(json) => {
+                    info.bytes = json.to_string().len();
+                    (Some(json), info)
+                }
+                Err(failure) => {
+                    problems.push(failure.to_problem());
+                    (None, info)
+                }
+            }
+        }
+        Source::Command { runs, .. } => {
+            info.from = "command";
+            let Some(run) = manifest::for_this_os(runs) else {
+                return (None, info);
+            };
+            let Some(secrets) = gather_secrets(manifest, &mut info, problems, "the command was not run") else {
+                return (None, info);
+            };
             let context = super::RunContext {
                 secrets,
                 options: settings().and_then(|settings| settings.widgets.get(&super::layout_id(&manifest.id)).cloned()).unwrap_or(json!({})).to_string(),
@@ -702,6 +1017,37 @@ fn obtain_data(dir: &Path, manifest: &Manifest, mode: DataMode, data_file: Optio
             }
         }
     }
+}
+
+/// Secrets from Credential Manager or, for a terminal check, the
+/// environment. `None` (with a problem) when a required one is missing.
+fn gather_secrets(manifest: &Manifest, info: &mut DataInfo, problems: &mut Vec<Problem>, consequence: &str) -> Option<Vec<(String, String)>> {
+    let store = crate::secrets::CredentialStore::dwell();
+    let mut secrets = Vec::new();
+    let mut missing = Vec::new();
+    for secret in &manifest.secrets {
+        let stored = matches!(store.get(&super::secret_id(&manifest.id, &secret.name)), Ok(Some(value)) if !value.is_empty());
+        let value = if stored { store.get(&super::secret_id(&manifest.id, &secret.name)).ok().flatten() } else { std::env::var(&secret.name).ok().filter(|value| !value.is_empty()) };
+        info.secrets.push(json!({ "name": secret.name, "stored": stored, "fromEnvironment": !stored && value.is_some() }));
+        match value {
+            Some(value) => secrets.push((secret.name.clone(), value)),
+            None if secret.required => missing.push(secret.name.clone()),
+            None => {}
+        }
+    }
+    if missing.is_empty() {
+        return Some(secrets);
+    }
+    problems.push(Problem::error(
+        "secret.missing",
+        manifest::MANIFEST_FILE,
+        format!("secret {} isn't set, so {consequence}", missing.join(", ")),
+        format!(
+            "In Dwell the user enters it on the tile after allowing the widget. To test from a terminal, set it for this run only ($env:{} = '...'), or check the UI with --sample or --data <file>.",
+            missing[0]
+        ),
+    ));
+    None
 }
 
 fn render_variants(report: &mut Report, manifest: &Manifest, compiled: &Rc<slint_rt::Compiled>) {
@@ -748,34 +1094,73 @@ fn live_state(name: &str, subtitle: &str) -> crate::CustomTileState {
 }
 
 fn runs_json(dir: &Path, manifest: &Manifest) -> Json {
-    let command = |spec: &manifest::CommandSpec| {
-        let resolved = runner::resolve_program(&spec.command, dir);
+    let command = |runs: &[manifest::CommandSpec]| {
+        let here = manifest::for_this_os(runs);
+        let spec = here.or(runs.first());
+        let resolved = here.map(|spec| runner::resolve_program(&spec.command, dir));
         json!({
-            "command": spec.command,
-            "args": spec.args,
-            "resolved": resolved.as_ref().map(|path| path.display().to_string()).ok(),
-            "commandLine": resolved.as_ref().map(|path| runner::command_line(path, &spec.args)).ok(),
+            "type": "command",
+            "command": spec.map(|spec| spec.command.clone()),
+            "args": spec.map(|spec| spec.args.clone()),
+            "systems": manifest::systems(runs),
+            "supportedHere": here.is_some(),
+            "resolved": resolved.as_ref().and_then(|resolved| resolved.as_ref().ok()).map(|path| path.display().to_string()),
+            "commandLine": resolved.as_ref().and_then(|resolved| resolved.as_ref().ok()).zip(here).map(|(path, spec)| runner::command_line(path, &spec.args)),
+            "timeoutSeconds": spec.map(|spec| spec.timeout.as_secs()),
+        })
+    };
+    let script = |spec: &manifest::ScriptSpec| {
+        json!({
+            "type": "script",
+            "script": spec.file,
+            "function": spec.function,
+            "hosts": manifest.network,
+            "sendsSecrets": if manifest.runs_commands() { Vec::new() } else { manifest.secrets.iter().map(|secret| json!({ "name": secret.name, "to": manifest.network })).collect::<Vec<_>>() },
             "timeoutSeconds": spec.timeout.as_secs(),
         })
     };
     let source = match &manifest.source {
         Source::None => json!({ "type": "none" }),
         Source::File { path, refresh } => json!({ "type": "file", "path": path, "refreshSeconds": refresh.as_secs() }),
-        Source::Command { run, refresh } => {
-            let mut value = command(run);
-            value["type"] = json!("command");
+        Source::Script { run, refresh } => {
+            let mut value = script(run);
             value["refreshSeconds"] = json!(refresh.as_secs());
             value
         }
+        Source::Command { runs, refresh } => {
+            let mut value = command(runs);
+            value["refreshSeconds"] = json!(refresh.as_secs());
+            value
+        }
+        Source::Url { request, refresh } => json!({
+            "type": "url",
+            "method": request.method.as_str(),
+            "url": request.display_url(),
+            "host": request.host,
+            "allowedHosts": request.allowed_hosts(&manifest.network),
+            "sendsSecrets": request.secret_uses().iter().map(|used| json!({ "name": used.name, "in": used.place, "to": request.host })).collect::<Vec<_>>(),
+            "timeoutSeconds": request.timeout.as_secs(),
+            "refreshSeconds": refresh.as_secs(),
+        }),
     };
-    let actions: Vec<Json> = manifest.actions.iter().map(|action| json!({ "name": action.name, "run": command(&action.run), "refresh": action.refresh })).collect();
+    let actions: Vec<Json> = manifest
+        .actions
+        .iter()
+        .map(|action| {
+            let run = match &action.run {
+                manifest::Run::Command(runs) => command(runs),
+                manifest::Run::Script(spec) => script(spec),
+            };
+            json!({ "name": action.name, "run": run, "refresh": action.refresh })
+        })
+        .collect();
     json!({ "source": source, "actions": actions })
 }
 
 fn report_json(report: &Report) -> Json {
     let manifest = report.manifest_json();
     let approved = match (&report.manifest, &report.fingerprint) {
-        (Some(manifest), Some(fingerprint)) if manifest.runs_commands() => Json::Bool(approvals().get(&manifest.id) == Some(fingerprint)),
+        (Some(manifest), Some(fingerprint)) if manifest.needs_approval() => Json::Bool(approvals().get(&manifest.id) == Some(fingerprint)),
         (Some(_), Some(_)) => Json::Null,
         _ => Json::Null,
     };
@@ -787,7 +1172,7 @@ fn report_json(report: &Report) -> Json {
         "widget": manifest,
         "fingerprint": report.fingerprint,
         "approved": approved,
-        "needsApproval": report.manifest.as_ref().map(Manifest::runs_commands),
+        "needsApproval": report.manifest.as_ref().map(Manifest::needs_approval),
         "properties": report.compiled.as_ref().map(|compiled| compiled.props.iter().map(|prop| json!({
             "name": prop.name,
             "type": prop.ty.describe(),
@@ -800,8 +1185,12 @@ fn report_json(report: &Report) -> Json {
             "ran": report.data.ran,
             "durationMs": report.data.millis,
             "bytes": report.data.bytes,
+            "httpStatus": report.data.status,
             "stderrTail": report.data.stderr_tail,
             "secrets": report.data.secrets,
+            "log": report.data.log,
+            "requests": report.data.requests,
+            "operations": report.data.operations,
         },
         "rendered": report.rendered,
         "problems": report.problems.iter().map(Problem::to_json).collect::<Vec<_>>(),
@@ -821,6 +1210,7 @@ impl Report {
                     "variants": manifest.variants.iter().map(|variant| json!({ "id": variant.id, "minCols": variant.min_cols, "minRows": variant.min_rows })).collect::<Vec<_>>(),
                     "secrets": manifest.secrets.iter().map(|secret| json!({ "name": secret.name, "required": secret.required })).collect::<Vec<_>>(),
                     "network": manifest.network,
+                    "map": manifest.map.as_ref().map(|map| map.entries.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>()),
                 });
                 if let (Some(object), Json::Object(runs)) = (value.as_object_mut(), runs_json(&self.dir, manifest)) {
                     object.extend(runs);
@@ -846,22 +1236,64 @@ fn report_text(report: &Report, out: &mut Output) {
         match &manifest.source {
             Source::None => out.line("  data       none (UI only)"),
             Source::File { path, refresh } => out.line(format!("  data       file {path}, re-read every {} s", refresh.as_secs())),
-            Source::Command { run, refresh } => {
-                let line = runner::resolve_program(&run.command, &report.dir).map(|program| runner::command_line(&program, &run.args)).unwrap_or_else(|_| run.command.clone());
-                out.line(format!("  runs       {line}"));
+            Source::Script { run, refresh } => {
+                out.line(format!("  script     {} in Dwell's sandbox (no files, no programs)", run.file));
                 out.line(format!("             every {} s while the dashboard is open, stopped after {} s", refresh.as_secs(), run.timeout.as_secs()));
+                out.line(if manifest.network.is_empty() {
+                    "             may contact no host (\"network\" is empty)".to_string()
+                } else {
+                    format!("             may contact only {} (enforced, https only)", manifest.network.join(", "))
+                });
+                if !manifest.runs_commands() {
+                    for secret in &manifest.secrets {
+                        out.line(format!("  sends      {} only to {}, in requests the script makes", secret.name, manifest.network.join(", ")));
+                    }
+                }
+            }
+            Source::Command { runs, refresh } => match manifest::for_this_os(runs) {
+                Some(run) => {
+                    let line = runner::resolve_program(&run.command, &report.dir).map(|program| runner::command_line(&program, &run.args)).unwrap_or_else(|_| run.command.clone());
+                    out.line(format!("  runs       {line}"));
+                    out.line(format!("             every {} s while the dashboard is open, stopped after {} s; a command for {} only", refresh.as_secs(), run.timeout.as_secs(), manifest::systems(runs)));
+                }
+                None => out.line(format!("  runs       nothing here: its command is for {} only", manifest::systems(runs))),
+            },
+            Source::Url { request, refresh } => {
+                out.line(format!("  fetches    {} {}", request.method.as_str(), request.display_url()));
+                out.line(format!(
+                    "             every {} s while the dashboard is open, stopped after {} s; only {} (enforced)",
+                    refresh.as_secs(),
+                    request.timeout.as_secs(),
+                    request.allowed_hosts(&manifest.network).join(", ")
+                ));
+                for used in request.secret_uses() {
+                    out.line(format!("  sends      {} in {}, only to {}", used.name, used.place, request.host));
+                }
             }
         }
+        if let Some(map) = &manifest.map {
+            let keys: Vec<&str> = map.entries.iter().map(|(key, _)| key.as_str()).collect();
+            out.line(format!("  map        {} (picked from the data by widget.json)", keys.join(", ")));
+        }
         for action in &manifest.actions {
-            let line = runner::resolve_program(&action.run.command, &report.dir).map(|program| runner::command_line(&program, &action.run.args)).unwrap_or_else(|_| action.run.command.clone());
+            let line = match &action.run {
+                manifest::Run::Script(spec) => match &spec.function {
+                    Some(function) => format!("{function}(arg) of {} in the sandbox", spec.file),
+                    None => format!("{} in the sandbox", spec.file),
+                },
+                manifest::Run::Command(runs) => match manifest::for_this_os(runs) {
+                    Some(run) => runner::resolve_program(&run.command, &report.dir).map(|program| runner::command_line(&program, &run.args)).unwrap_or_else(|_| run.command.clone()),
+                    None => format!("nothing here (a command for {} only)", manifest::systems(runs)),
+                },
+            };
             out.line(format!("  action     {} runs {line}", action.name));
         }
-        if !manifest.secrets.is_empty() {
+        if !manifest.secrets.is_empty() && manifest.runs_commands() {
             let names: Vec<&str> = manifest.secrets.iter().map(|secret| secret.name.as_str()).collect();
             out.line(format!("  secrets    {} (environment variables of the command)", names.join(", ")));
         }
-        if !manifest.network.is_empty() {
-            out.line(format!("  network    {}", manifest.network.join(", ")));
+        if !manifest.network.is_empty() && manifest.runs_commands() {
+            out.line(format!("  network    {} (declared, not enforced for commands)", manifest.network.join(", ")));
         }
     }
     if let Some(compiled) = &report.compiled {
@@ -875,14 +1307,29 @@ fn report_text(report: &Report, out: &mut Output) {
         "none" => {}
         from => {
             let mut line = format!("  data from  {from}");
+            if let Some(status) = report.data.status {
+                line.push_str(&format!(", HTTP {status}"));
+            }
             if let Some(millis) = report.data.millis {
-                line.push_str(&format!(", ran in {:.1} s", millis as f64 / 1000.0));
+                line.push_str(&format!(", {} in {:.1} s", if report.data.status.is_some() { "fetched" } else { "ran" }, millis as f64 / 1000.0));
             }
             if report.data.bytes > 0 {
                 line.push_str(&format!(", {} bytes", report.data.bytes));
             }
+            if let Some(operations) = report.data.operations {
+                line.push_str(&format!(", {operations} steps"));
+            }
             out.line(line);
         }
+    }
+    for (index, request) in report.data.requests.iter().enumerate() {
+        out.line(format!("  {}{request}", if index == 0 { "requests   " } else { "           " }));
+    }
+    if report.data.ran && report.data.from == "script" && report.data.requests.is_empty() {
+        out.line("  requests   none");
+    }
+    for (index, line) in report.data.log.iter().enumerate() {
+        out.line(format!("  {}{line}", if index == 0 { "log        " } else { "           " }));
     }
     for rendered in &report.rendered {
         out.line(format!(
@@ -911,13 +1358,22 @@ fn report_text(report: &Report, out: &mut Output) {
     let (errors, warnings) = (report.errors(), report.warnings());
     out.line(format!("{}: {errors} error{}, {warnings} warning{}.", if errors == 0 { "OK" } else { "FAILED" }, if errors == 1 { "" } else { "s" }, if warnings == 1 { "" } else { "s" }));
     if let (Some(manifest), Some(fingerprint)) = (&manifest, &report.fingerprint) {
-        if manifest.runs_commands() {
+        if manifest.needs_approval() {
             let allowed = approvals().get(&manifest.id) == Some(fingerprint);
             out.line(if allowed {
-                "This exact version is allowed to run in Dwell.".to_string()
-            } else {
+                "This exact version is allowed in Dwell.".to_string()
+            } else if manifest.runs_commands() {
                 "Dwell runs nothing from this widget until the user presses ALLOW on its tile (any edit asks again).".to_string()
+            } else if manifest.uses_scripts() {
+                "Dwell doesn't run its script until the user presses ALLOW on its tile, because it may send a secret (any edit asks again).".to_string()
+            } else {
+                "Dwell sends the secret nowhere until the user presses ALLOW on its tile (any edit asks again).".to_string()
             });
+        } else if let Some(request) = manifest.url() {
+            out.line(format!("No approval needed: it runs nothing, sends no secret, and can reach only {}.", request.allowed_hosts(&manifest.network).join(", ")));
+        } else if manifest.uses_scripts() {
+            let reach = if manifest.network.is_empty() { "no host".to_string() } else { format!("only {}", manifest.network.join(", ")) };
+            out.line(format!("No approval needed: its script runs in Dwell's sandbox (no files, no programs), sends no secret, and can reach {reach}."));
         }
     }
 }
@@ -1122,8 +1578,9 @@ fn list(args: &Args, out: &mut Output) -> i32 {
         any_errors |= !errors.is_empty();
         let fingerprint = installed.fingerprint().ok();
         let manifest = installed.manifest.as_ref();
-        let runs = manifest.is_some_and(Manifest::runs_commands);
+        let runs = manifest.is_some_and(Manifest::needs_approval);
         let allowed = runs && fingerprint.is_some() && approved.get(installed.id()) == fingerprint.as_ref();
+        let origin = super::repo::Origin::read(&root, installed.id());
         let missing: Vec<String> = manifest
             .map(|manifest| {
                 manifest
@@ -1137,7 +1594,7 @@ fn list(args: &Args, out: &mut Output) -> i32 {
         let state = if !errors.is_empty() {
             "broken"
         } else if !runs {
-            "no commands"
+            "no approval needed"
         } else if allowed {
             "allowed"
         } else if approved.contains_key(installed.id()) {
@@ -1155,6 +1612,7 @@ fn list(args: &Args, out: &mut Output) -> i32 {
             "fingerprint": fingerprint,
             "missingSecrets": missing,
             "runs": manifest.map(|manifest| runs_json(&installed.dir, manifest)),
+            "origin": origin.as_ref().map(super::repo::Origin::to_json),
             "problems": installed.problems.iter().map(Problem::to_json).collect::<Vec<_>>(),
         }));
     }
@@ -1168,7 +1626,26 @@ fn list(args: &Args, out: &mut Output) -> i32 {
         for row in &rows {
             out.line(format!("  {:<22} {:<24} {}", row["layoutId"].as_str().unwrap_or(""), row["name"].as_str().unwrap_or("-"), row["state"].as_str().unwrap_or("")));
             if let Some(line) = row["runs"]["source"]["commandLine"].as_str() {
-                out.line(format!("      runs {line}"));
+                out.line(format!("      runs {line} (a command for {})", row["runs"]["source"]["systems"].as_str().unwrap_or("")));
+            } else if row["runs"]["source"]["supportedHere"] == false {
+                out.line(format!("      doesn't support this system: its command is for {} only", row["runs"]["source"]["systems"].as_str().unwrap_or("")));
+            }
+            if let Some(file) = row["runs"]["source"]["script"].as_str() {
+                let hosts: Vec<&str> = row["runs"]["source"]["hosts"].as_array().into_iter().flatten().filter_map(Json::as_str).collect();
+                let reach = if hosts.is_empty() { "no host".to_string() } else { hosts.join(", ") };
+                out.line(format!("      script {file} (sandboxed; reaches {reach})"));
+            }
+            if let (Some(method), Some(url)) = (row["runs"]["source"]["method"].as_str(), row["runs"]["source"]["url"].as_str()) {
+                out.line(format!("      fetches {method} {url}"));
+            }
+            if let Some(origin) = row["origin"].as_object() {
+                let commit = origin.get("commit").and_then(Json::as_str).unwrap_or("");
+                out.line(format!(
+                    "      from {} at {} ({})",
+                    origin.get("source").and_then(Json::as_str).unwrap_or(""),
+                    &commit[..commit.len().min(12)],
+                    origin.get("installedAt").and_then(Json::as_str).unwrap_or("")
+                ));
             }
             if let Some(missing) = row["missingSecrets"].as_array().filter(|missing| !missing.is_empty()) {
                 let names: Vec<&str> = missing.iter().filter_map(Json::as_str).collect();
@@ -1186,10 +1663,17 @@ fn list(args: &Args, out: &mut Output) -> i32 {
 
 fn install(args: &Args, out: &mut Output) -> i32 {
     let Some(given) = args.positional.first() else {
-        return usage_error(out, args.json, "install needs a widget folder");
+        return usage_error(out, args.json, "install needs a widget folder or an https:// repository address");
     };
-    if given.contains("://") || given.ends_with(".git") {
-        return usage_error(out, args.json, "installing from git isn't supported; clone the repository yourself, then `dwell widget install <folder>`");
+    let looks_remote = given.contains("://") || given.starts_with("git@") || given.ends_with(".git");
+    if looks_remote {
+        return match super::repo::parse_url(given, args.git_ref.as_deref(), args.path.as_deref()) {
+            Ok(repo) => install_from_repo(&repo, &widgets_root(), args.force, None, args, out),
+            Err(why) => usage_error(out, args.json, &why),
+        };
+    }
+    if args.git_ref.is_some() || args.path.is_some() {
+        return usage_error(out, args.json, "--ref and --path are for installing from a repository address");
     }
     let source = PathBuf::from(given);
     let installed = Installed::read(&source);
@@ -1219,16 +1703,169 @@ fn install(args: &Args, out: &mut Output) -> i32 {
     if let Err(why) = copy_dir(&source, &target) {
         return usage_error(out, args.json, &why);
     }
+    // A local copy has no repository to update from.
+    super::repo::Origin::remove(&widgets_root(), &manifest.id);
     if args.json {
-        out.json(&json!({ "ok": true, "dir": target.display().to_string(), "layoutId": super::layout_id(&manifest.id), "needsApproval": manifest.runs_commands() }));
+        out.json(&json!({ "ok": true, "dir": target.display().to_string(), "layoutId": super::layout_id(&manifest.id), "needsApproval": manifest.needs_approval() }));
     } else {
         out.line(format!("Installed {} into {}.", manifest.name, target.display()));
         out.line(format!("Place it in a layout as {{ \"widget\": \"{}\", ... }} in settings.json.", super::layout_id(&manifest.id)));
-        if manifest.runs_commands() {
+        if manifest.needs_approval() {
             out.line("It runs nothing until you press ALLOW on its tile in Dwell.");
         }
     }
     0
+}
+
+/// Downloads, checks (as `check --no-run`) and installs a widget from a
+/// repository. `updating` is the installed widget's id and commit.
+fn install_from_repo(repo: &super::repo::RepoUrl, root: &Path, force: bool, updating: Option<(&str, &str)>, args: &Args, out: &mut Output) -> i32 {
+    let fail = |out: &mut Output, message: String, problems: &[Problem]| {
+        if args.json {
+            out.json(&json!({ "ok": false, "error": message, "problems": problems.iter().map(Problem::to_json).collect::<Vec<_>>() }));
+        } else {
+            out.line(format!("dwell widget {}: {message}", if updating.is_some() { "update" } else { "install" }));
+            for problem in problems {
+                out.line(problem.render());
+            }
+        }
+        1
+    };
+    let download = match super::repo::download(repo) {
+        Ok(download) => download,
+        Err(why) => return fail(out, why, &[]),
+    };
+    if let Some((_, installed_commit)) = updating {
+        if download.commit == installed_commit {
+            if args.json {
+                out.json(&json!({ "ok": true, "updated": false, "commit": download.commit }));
+            } else {
+                out.line(format!("Already up to date: {} is at {}.", repo.display(), &download.commit[..12]));
+            }
+            return 0;
+        }
+    }
+    let where_ = if repo.path.is_empty() { "the repository's top folder".to_string() } else { format!("folder {}", repo.path) };
+    let Some((_, manifest_bytes)) = download.files.iter().find(|(path, _)| path.as_os_str() == manifest::MANIFEST_FILE) else {
+        let others: Vec<&str> = download.candidates.iter().filter(|candidate| **candidate != repo.path).map(String::as_str).collect();
+        let hint = if download.files.is_empty() && !repo.path.is_empty() {
+            format!("{} has no folder {}", repo.repo, repo.path)
+        } else {
+            format!("{where_} of {} has no widget.json", repo.repo)
+        };
+        let hint = if others.is_empty() {
+            hint
+        } else {
+            format!("{hint}; folders with one: {} (pick one with --path)", others.iter().map(|candidate| if candidate.is_empty() { "(top folder)" } else { candidate }).collect::<Vec<_>>().join(", "))
+        };
+        return fail(out, hint, &[]);
+    };
+    let id = serde_json::from_slice::<Json>(manifest_bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(manifest_bytes))
+        .ok()
+        .and_then(|root| root.get("id").and_then(Json::as_str).map(str::to_string))
+        .filter(|id| manifest::valid_id(id));
+    let Some(id) = id else {
+        return fail(out, format!("the widget.json in {where_} has no valid \"id\""), &[]);
+    };
+    if let Some((installed, _)) = updating {
+        if installed != id {
+            return fail(out, format!("the repository's widget is now called \"{id}\", not \"{installed}\"; install it under its new id with `dwell widget install`"), &[]);
+        }
+    }
+    let staging_parent = root.join(format!(".dwell-staging-{}", std::process::id()));
+    let staging = staging_parent.join(&id);
+    let _ = std::fs::remove_dir_all(&staging_parent);
+    let cleanup = |staging_parent: &Path| {
+        let _ = std::fs::remove_dir_all(staging_parent);
+    };
+    if let Err(why) = std::fs::create_dir_all(&staging).map_err(|error| format!("couldn't create {}: {error}", staging.display())).and_then(|_| super::repo::write_files(&staging, &download.files)) {
+        cleanup(&staging_parent);
+        return fail(out, why, &[]);
+    }
+    // Nothing from the download runs: the same check as `check --no-run`.
+    let report = examine(&staging, DataMode::NoRun, None, true);
+    if report.errors() > 0 {
+        cleanup(&staging_parent);
+        let problems: Vec<Problem> = report.problems.into_iter().filter(Problem::is_error).collect();
+        return fail(out, format!("the widget in {where_} doesn't pass `dwell widget check --no-run`, so it wasn't installed:"), &problems);
+    }
+    let Some(manifest) = report.manifest.clone() else {
+        cleanup(&staging_parent);
+        return fail(out, "the widget's manifest couldn't be read".into(), &[]);
+    };
+    let target = root.join(&id);
+    let replaced = target.exists();
+    if replaced && !force && updating.is_none() {
+        cleanup(&staging_parent);
+        return usage_error(out, args.json, &format!("{} already exists; add --force to replace it (its stored secrets are kept)", target.display()));
+    }
+    let old = root.join(format!(".dwell-old-{id}-{}", std::process::id()));
+    if replaced {
+        if let Err(error) = std::fs::rename(&target, &old) {
+            cleanup(&staging_parent);
+            return fail(out, format!("couldn't move the old copy aside ({error}); close anything that has files of it open"), &[]);
+        }
+    }
+    if let Err(error) = std::fs::rename(&staging, &target) {
+        if replaced {
+            let _ = std::fs::rename(&old, &target);
+        }
+        cleanup(&staging_parent);
+        return fail(out, format!("couldn't move the widget into place: {error}"), &[]);
+    }
+    let _ = std::fs::remove_dir_all(&old);
+    cleanup(&staging_parent);
+    let origin = super::repo::Origin::new(repo, &download.commit);
+    let origin_note = origin.write(root, &id).err();
+    let approval = manifest.needs_approval();
+    if args.json {
+        out.json(&json!({
+            "ok": true,
+            "dir": target.display().to_string(),
+            "layoutId": super::layout_id(&id),
+            "origin": origin.to_json(),
+            "replaced": replaced,
+            "needsApproval": approval,
+            "warnings": report.problems.iter().filter(|problem| !problem.is_error()).map(Problem::to_json).collect::<Vec<_>>(),
+        }));
+    } else {
+        let verb = if updating.is_some() { "Updated" } else { "Installed" };
+        out.line(format!("{verb} {} from {} at commit {} into {}.", manifest.name, repo.display(), &download.commit[..12], target.display()));
+        if updating.is_none() {
+            out.line(format!("Place it in a layout as {{ \"widget\": \"{}\", ... }} in settings.json.", super::layout_id(&id)));
+        }
+        if approval {
+            out.line(if updating.is_some() {
+                "Its files changed, so Dwell asks again on its tile before anything of it runs; secrets you saved for it are kept."
+            } else {
+                "Nothing of it runs until you press ALLOW on its tile in Dwell. Read its files first."
+            });
+        }
+        if let Some(why) = origin_note {
+            out.line(format!("(Couldn't record where it came from, so `update` won't work for it: {why})"));
+        }
+    }
+    0
+}
+
+fn update(args: &Args, out: &mut Output) -> i32 {
+    let Some(id) = args.positional.first() else {
+        return usage_error(out, args.json, "update needs the id of a widget installed from a repository");
+    };
+    let root = widgets_root();
+    if !manifest::valid_id(id) || !root.join(id).is_dir() {
+        return usage_error(out, args.json, &format!("there is no widget \"{id}\" in {}", root.display()));
+    }
+    let Some(origin) = super::repo::Origin::read(&root, id) else {
+        return usage_error(out, args.json, &format!("\"{id}\" wasn't installed from a repository, so there is nothing to update from; reinstall it from its address with `dwell widget install <url> --force`"));
+    };
+    if args.git_ref.is_none() && origin.git_ref.as_deref().is_some_and(|git_ref| git_ref.len() == 40 && git_ref.chars().all(|c| c.is_ascii_hexdigit())) {
+        return usage_error(out, args.json, &format!("\"{id}\" was installed at a fixed commit; pass --ref <branch or tag> to move it"));
+    }
+    match origin.repo_url(args.git_ref.as_deref()) {
+        Ok(repo) => install_from_repo(&repo, &root, true, Some((id, &origin.commit)), args, out),
+        Err(why) => usage_error(out, args.json, &why),
+    }
 }
 
 fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
@@ -1377,6 +2014,165 @@ mod tests {
         assert!(errors[0].contains("items[0].done: expected bool, got a string"), "{errors:#?}");
         assert!(errors[1].contains("count: expected int"), "{errors:#?}");
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn map_failures_name_the_key_the_pointer_and_the_line() {
+        let dir = std::env::temp_dir().join(format!("dwell-mapfail-{}", std::process::id())).join("url-map");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("widget.json"),
+            "{\n  \"apiVersion\": 1,\n  \"id\": \"url-map\",\n  \"name\": \"Map\",\n  \"variants\": [ { \"id\": \"list\", \"minCols\": 6, \"minRows\": 4 } ],\n  \"source\": { \"url\": \"https://api.example.org/v1/things\" },\n  \"map\": {\n    \"items\": { \"each\": \"/results\", \"fields\": { \"title\": \"/name\", \"count\": \"/n\" } }\n  }\n}",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("widget.slint"),
+            "import { Label } from \"@dwell\";\nexport struct Item { title: string, count: int }\nexport component W inherits Rectangle {\n    in property <[Item]> items;\n    for item[i] in root.items: Label { y: i * 20px; text: item.title; }\n}\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("ok.json"), r#"{ "results": [ { "name": "a", "n": 1 } ] }"#).unwrap();
+        std::fs::write(dir.join("missing.json"), r#"{ "results": [ { "name": "a", "n": 1 }, { "title": "b", "n": 2 } ] }"#).unwrap();
+        std::fs::write(dir.join("typed.json"), r#"{ "results": [ { "name": "a", "n": "many" } ] }"#).unwrap();
+        let ok = examine(&dir, DataMode::Run, Some(&dir.join("ok.json")), false);
+        assert_eq!(ok.errors(), 0, "{:?}", ok.problems);
+        assert_eq!(ok.set_by_data, ["items"]);
+        let missing = examine(&dir, DataMode::Run, Some(&dir.join("missing.json")), false);
+        let errors: Vec<String> = missing.problems.iter().filter(|problem| problem.is_error()).map(Problem::render).collect();
+        assert_eq!(errors.len(), 1, "{errors:#?}");
+        assert!(errors[0].starts_with("widget.json:8:5: error: map.items[1].title: /results/1/name matches nothing: /results/1 is an object with keys title, n [data.map]"), "{}", errors[0]);
+        let typed = examine(&dir, DataMode::Run, Some(&dir.join("typed.json")), false);
+        let errors: Vec<String> = typed.problems.iter().filter(|problem| problem.is_error()).map(Problem::render).collect();
+        assert!(errors[0].starts_with("widget.json (map): error: items[0].count: expected int, got a string \"many\""), "{errors:#?}");
+        // Without --data and without running, a URL widget uses its sample, and there is none.
+        let quiet = examine(&dir, DataMode::NoRun, None, false);
+        assert_eq!(quiet.errors(), 0, "{:?}", quiet.problems);
+        assert!(!quiet.manifest.unwrap().needs_approval());
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    /// Install, refuse, update and keep a widget from a local git
+    /// repository, end to end (the https download path differs only in how
+    /// the files arrive). Skipped without git.
+    #[test]
+    fn installs_and_updates_from_a_repository() {
+        use super::super::repo::{Forge, Origin, RepoUrl};
+        let Ok(git) = runner::resolve_program("git", &std::env::temp_dir()) else {
+            eprintln!("git not on PATH; skipped");
+            return;
+        };
+        let base = std::env::temp_dir().join(format!("dwell-repo-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (repo, root) = (base.join("repo"), base.join("widgets"));
+        let folder = repo.join("widgets").join("hn-front-page");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples").join("widgets").join("hn-front-page");
+        for file in ["widget.json", "widget.slint", "data.rhai", "sample.json"] {
+            std::fs::copy(example.join(file), folder.join(file)).unwrap();
+        }
+        let commit = |message: &str| {
+            for args in [vec!["add", "-A"], vec!["commit", "-q", "-m", message]] {
+                let status = std::process::Command::new(&git)
+                    .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false"])
+                    .args(&args)
+                    .current_dir(&repo)
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .stdout(std::process::Stdio::null())
+                    .status()
+                    .unwrap();
+                assert!(status.success());
+            }
+        };
+        assert!(std::process::Command::new(&git).args(["init", "-q", "-b", "main"]).current_dir(&repo).status().unwrap().success());
+        commit("one");
+        let url = RepoUrl { forge: Forge::Git, repo: repo.display().to_string(), project: String::new(), git_ref: Some("main".into()), path: "widgets/hn-front-page".into() };
+        let args = Args::default();
+        let mut out = Output { file: None, text: String::new() };
+        assert_eq!(install_from_repo(&url, &root, false, None, &args, &mut out), 0, "{}", out.text);
+        assert!(out.text.contains("Installed Hacker News from"), "{}", out.text);
+        let installed = root.join("hn-front-page");
+        assert!(installed.join("widget.slint").is_file());
+        let first = Origin::read(&root, "hn-front-page").unwrap();
+        assert_eq!((first.forge.as_str(), first.path.as_str(), first.commit.len()), ("git", "widgets/hn-front-page", 40));
+        // Again without --force: refused, nothing touched.
+        out.text.clear();
+        assert_eq!(install_from_repo(&url, &root, false, None, &args, &mut out), 2);
+        // Nothing new: already up to date.
+        out.text.clear();
+        assert_eq!(install_from_repo(&url, &root, true, Some(("hn-front-page", &first.commit)), &args, &mut out), 0);
+        assert!(out.text.contains("Already up to date"), "{}", out.text);
+        // A new commit is installed by an update.
+        let text = std::fs::read_to_string(folder.join("widget.json")).unwrap().replace("Hacker News\"", "HN\"");
+        std::fs::write(folder.join("widget.json"), text).unwrap();
+        commit("two");
+        out.text.clear();
+        assert_eq!(install_from_repo(&url, &root, true, Some(("hn-front-page", &first.commit)), &args, &mut out), 0, "{}", out.text);
+        assert!(out.text.contains("Updated HN"), "{}", out.text);
+        let second = Origin::read(&root, "hn-front-page").unwrap();
+        assert_ne!(second.commit, first.commit);
+        // A version that doesn't pass the check isn't installed; the old copy stays.
+        std::fs::write(folder.join("widget.slint"), "export component W inherits Rectangle { colour: red; }").unwrap();
+        commit("three");
+        out.text.clear();
+        assert_eq!(install_from_repo(&url, &root, true, Some(("hn-front-page", &second.commit)), &args, &mut out), 1);
+        assert!(out.text.contains("doesn't pass `dwell widget check --no-run`") && out.text.contains("widget.slint:1:"), "{}", out.text);
+        assert!(std::fs::read_to_string(installed.join("widget.slint")).unwrap().contains("HackerNews"));
+        assert_eq!(Origin::read(&root, "hn-front-page").unwrap().commit, second.commit);
+        let leftovers: Vec<String> = std::fs::read_dir(&root).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().to_string()).collect();
+        assert_eq!(leftovers.len(), 2, "{leftovers:?}");
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// A script widget runs in `check` (disk-space needs no network), and
+    /// script mistakes are located in the script and the manifest.
+    #[test]
+    fn script_widgets_run_in_check_and_their_mistakes_are_located() {
+        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples").join("widgets").join("disk-space");
+        let report = examine(&example, DataMode::Run, None, false);
+        assert_eq!(report.errors(), 0, "{:?}", report.problems);
+        assert!(report.data.ran && report.data.from == "script" && report.data.operations.is_some_and(|steps| steps > 0));
+        assert!(report.set_by_data.contains(&"drives".to_string()), "{:?}", report.set_by_data);
+        assert!(!report.manifest.as_ref().unwrap().needs_approval());
+
+        let dir = std::env::temp_dir().join(format!("dwell-scriptcheck-{}", std::process::id())).join("script-check");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("widget.json"),
+            "{\n  \"apiVersion\": 1,\n  \"id\": \"script-check\",\n  \"name\": \"S\",\n  \"variants\": [ { \"id\": \"list\", \"minCols\": 6, \"minRows\": 4 } ],\n  \"source\": { \"script\": \"data.rhai\" },\n  \"actions\": { \"go\": { \"function\": \"go\" }, \"old\": { \"command\": \"powershell\", \"args\": [\"-NoProfile\", \"-ExecutionPolicy\", \"Bypass\", \"-File\", \"old.ps1\"] } },\n  \"secrets\": [ { \"name\": \"SPARE\", \"required\": false } ]\n}",
+        )
+        .unwrap();
+        std::fs::write(dir.join("old.ps1"), "exit 0").unwrap();
+        std::fs::write(dir.join("widget.slint"), "import { Label } from \"@dwell\";\nexport component W inherits Rectangle {\n    in property <string> title;\n    Label { text: root.title; }\n}\n").unwrap();
+        std::fs::write(dir.join("data.rhai"), "let n = 1;\nlet title = `n is ${n}`;\nlog(title);\n#{ title: title, extra: http_get(\"https://example.org/\") }").unwrap();
+        let report = examine(&dir, DataMode::Run, None, false);
+        let rendered: Vec<String> = report.problems.iter().map(Problem::render).collect();
+        assert!(rendered.iter().any(|text| text.starts_with("widget.json:7:") && text.contains("calls go(arg), which data.rhai doesn't define")), "{rendered:#?}");
+        assert!(rendered.iter().any(|text| text.contains("actions.old runs a command, which works only on Windows [command.portability]")), "{rendered:#?}");
+        assert!(rendered.iter().any(|text| text.contains("[script.no-network]")), "{rendered:#?}");
+        assert!(rendered.iter().any(|text| text.starts_with("data.rhai:4:") && text.contains("example.org isn't in widget.json's \"network\"")), "{rendered:#?}");
+        assert_eq!(report.data.log, ["n is 1"]);
+        // A syntax error stops before running, with its place.
+        std::fs::write(dir.join("data.rhai"), "let n = 1;\nlet title = n +;\n#{ title: title }").unwrap();
+        let report = examine(&dir, DataMode::Run, None, false);
+        let compile: Vec<String> = report.problems.iter().filter(|problem| problem.code == "script.compile").map(Problem::render).collect();
+        assert_eq!(compile.len(), 1, "{:?}", report.problems);
+        assert!(compile[0].starts_with("data.rhai:2:"), "{compile:?}");
+        assert!(!report.data.ran);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn self_sized_positions_are_found() {
+        let text = "component A inherits Rectangle {\n    Text {\n        x: parent.width - self.width;\n        text: \"a · b {\";\n    }\n    Text {\n        x: parent.width - self.width;\n        width: 100px;\n    }\n    // x: self.width;\n    Rectangle { y: parent.height - self.height; Text { height: 3px; } }\n}\n";
+        assert_eq!(self_sized_positions(text), [(3, 9, 'x'), (11, 17, 'y')]);
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples").join("widgets");
+        for entry in std::fs::read_dir(examples).unwrap().flatten() {
+            let mut problems = Vec::new();
+            check_ui_patterns(&entry.path(), &mut problems);
+            assert!(problems.is_empty(), "{}: {problems:?}", entry.path().display());
+        }
     }
 
     #[test]

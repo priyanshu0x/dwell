@@ -2,16 +2,14 @@
   "apiVersion": 1,
   "id": "{{id}}",
   "name": "{{name}}",
-  "description": "A grid of labelled values.",
+  "description": "A grid of labelled values; here, facts about this machine. Replace data.rhai's values with yours.",
   "variants": [
     { "id": "grid", "minCols": 7, "minRows": 4 }
   ],
   "source": {
-    "command": "powershell",
-    "args": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "data.ps1"],
-    "timeoutSeconds": 20,
-    "refreshSeconds": 120
+    "script": "data.rhai",
+    "refreshSeconds": 60,
+    "timeoutSeconds": 10
   },
-  "network": [],
   "sample": "sample.json"
 }

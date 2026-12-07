@@ -1,13 +1,13 @@
 // Pull requests: those waiting for your review first, then your own.
-// Rows open the pull request in the browser.
+// Rows open the pull request in the browser; drafts are grey, review
+// requests amber, your own mint.
 import { T, ListRow, Eyebrow, Divider, EmptyState } from "@dwell";
 
 export struct Pr {
     lead: string,
     text: string,
     meta: string,
-    // 0 draft · 1 yours · 2 waiting for your review
-    tone: int,
+    draft: bool,
     url: string,
 }
 
@@ -17,6 +17,8 @@ component Section inherits Rectangle {
     Eyebrow {
         x: 0px;
         y: parent.height - self.height - 6px;
+        height: 14px;
+        vertical-alignment: bottom;
         text: root.label;
     }
 }
@@ -51,7 +53,7 @@ export component PullRequests inherits Rectangle {
         lead: pr.lead;
         text: pr.text;
         meta: pr.meta;
-        tone: pr.tone;
+        tone: pr.draft ? 0 : 2;
         url: pr.url;
     }
     if root.mine.length > 0: Section {
@@ -66,7 +68,7 @@ export component PullRequests inherits Rectangle {
         lead: pr.lead;
         text: pr.text;
         meta: pr.meta;
-        tone: pr.tone;
+        tone: pr.draft ? 0 : 1;
         url: pr.url;
     }
 }

@@ -1,0 +1,28 @@
+{
+  "apiVersion": 1,
+  "id": "{{id}}",
+  "name": "{{name}}",
+  "description": "A list from a JSON API that Dwell fetches itself (no script). Swap the URL and the map for your API's.",
+  "variants": [
+    { "id": "list", "minCols": 7, "minRows": 5 }
+  ],
+  "source": {
+    "url": "https://api.github.com/repos/{{option.repo|slint-ui/slint}}/releases",
+    "query": { "per_page": "10" },
+    "refreshSeconds": 1800,
+    "timeoutSeconds": 15
+  },
+  "map": {
+    "subtitle": { "path": "/0/tag_name", "default": "", "prefix": "latest " },
+    "items": {
+      "each": "",
+      "limit": 10,
+      "fields": {
+        "text": { "path": "/name", "default": "" },
+        "meta": { "path": "/published_at", "format": "ago" },
+        "url": "/html_url"
+      }
+    }
+  },
+  "sample": "sample.json"
+}

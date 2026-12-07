@@ -9,32 +9,41 @@ pub struct Template {
 
 pub const TEMPLATES: &[Template] = &[
     Template {
-        name: "list",
-        about: "rows of items (time, text, note, link), whole rows only, \"+N more\"",
+        name: "url",
+        about: "a list from a JSON API that Dwell fetches itself, no script (no approval needed)",
         files: &[
-            ("widget.json", include_str!("templates/list/widget.json")),
-            ("widget.slint", include_str!("templates/list/widget.slint")),
-            ("data.ps1", include_str!("templates/list/data.ps1")),
-            ("sample.json", include_str!("templates/list/sample.json")),
+            ("widget.json", include_str!("templates/url/widget.json")),
+            ("widget.slint", include_str!("templates/url/widget.slint")),
+            ("sample.json", include_str!("templates/url/sample.json")),
+        ],
+    },
+    Template {
+        name: "script",
+        about: "a list worked out by a script (data.rhai): combine requests, filter, sort, keep state; runs on every system",
+        files: &[
+            ("widget.json", include_str!("templates/script/widget.json")),
+            ("widget.slint", include_str!("templates/script/widget.slint")),
+            ("data.rhai", include_str!("templates/script/data.rhai")),
+            ("sample.json", include_str!("templates/script/sample.json")),
         ],
     },
     Template {
         name: "stat",
-        about: "one big number with a label, caption and gauge",
+        about: "one big number with a label, caption and gauge, from a script (memory in use)",
         files: &[
             ("widget.json", include_str!("templates/stat/widget.json")),
             ("widget.slint", include_str!("templates/stat/widget.slint")),
-            ("data.ps1", include_str!("templates/stat/data.ps1")),
+            ("data.rhai", include_str!("templates/stat/data.rhai")),
             ("sample.json", include_str!("templates/stat/sample.json")),
         ],
     },
     Template {
         name: "kv",
-        about: "a grid of labelled values",
+        about: "a grid of labelled values, from a script (facts about the machine)",
         files: &[
             ("widget.json", include_str!("templates/kv/widget.json")),
             ("widget.slint", include_str!("templates/kv/widget.slint")),
-            ("data.ps1", include_str!("templates/kv/data.ps1")),
+            ("data.rhai", include_str!("templates/kv/data.rhai")),
             ("sample.json", include_str!("templates/kv/sample.json")),
         ],
     },
@@ -85,7 +94,7 @@ mod tests {
     #[test]
     fn names_and_templates() {
         assert_eq!(default_name("github-prs"), "Github prs");
-        assert!(find("list").is_some() && find("kv").is_some() && find("stat").is_some() && find("blank").is_some());
+        assert!(find("url").is_some() && find("script").is_some() && find("kv").is_some() && find("stat").is_some() && find("blank").is_some());
         assert!(find("nope").is_none());
     }
 

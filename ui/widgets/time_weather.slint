@@ -195,6 +195,7 @@ component WeatherMark inherits Rectangle {
 
 component Shell inherits Rectangle {
     in property <bool> blue: false;
+    in property <int> pulse-group;
     width: 604px;
     Panel {
         blue: root.blue;
@@ -433,6 +434,7 @@ component Sidecar inherits Shell {
         padding-bottom: 22px;
         spacing: 18px;
         Topbar {
+            pulse-group: root.pulse-group;
             eyebrow: "TIME + WEATHER";
             place: TimeWeatherView.place != "" ? TimeWeatherView.place : TimeWeatherView.zone-short;
         }
@@ -607,6 +609,7 @@ component Console inherits Shell {
         Rectangle {
             height: 51px;
             Topbar {
+                pulse-group: root.pulse-group;
                 y: 0px;
                 eyebrow: "SYSTEM VIEW";
                 place: TimeWeatherView.place != "" ? TimeWeatherView.place + " · " + TimeWeatherView.zone-short : TimeWeatherView.zone-short;
@@ -660,6 +663,7 @@ component Console inherits Shell {
                             color: #f5f6f8;
                         }
                         PulseDot {
+                            group: root.pulse-group;
                             x: 0px;
                             y: 26px + ctime.font-size * 0.92 + 10px + 6px;
                             tint: T.blue;
@@ -773,6 +777,7 @@ component ClockOnly inherits Shell {
         padding-bottom: 22px;
         spacing: 18px;
         Topbar {
+            pulse-group: root.pulse-group;
             eyebrow: TimeWeatherView.place != "" ? "TIME · " + TimeWeatherView.place : "TIME";
         }
         Rectangle {
@@ -805,6 +810,7 @@ component WeatherOnly inherits Shell {
         padding-bottom: 22px;
         spacing: 18px;
         Topbar {
+            pulse-group: root.pulse-group;
             eyebrow: TimeWeatherView.place != "" ? "WEATHER · " + TimeWeatherView.place : "WEATHER";
         }
         if TimeWeatherView.notice != "": LocationNotice { vertical-stretch: 1; }
@@ -847,8 +853,9 @@ component WeatherOnly inherits Shell {
 // variant: 0 sidecar · 1 console · 2 clock · 3 weather (SPEC order).
 export component TimeWeatherTile inherits Rectangle {
     in property <int> variant;
-    if variant == 0: Sidecar { }
-    if variant == 1: Console { }
-    if variant == 2: ClockOnly { }
-    if variant == 3: WeatherOnly { }
+    in property <int> pulse-group;
+    if variant == 0: Sidecar { pulse-group: root.pulse-group; }
+    if variant == 1: Console { pulse-group: root.pulse-group; }
+    if variant == 2: ClockOnly { pulse-group: root.pulse-group; }
+    if variant == 3: WeatherOnly { pulse-group: root.pulse-group; }
 }

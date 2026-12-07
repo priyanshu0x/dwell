@@ -1,11 +1,18 @@
 {
-  "subtitle": "3 open · 1 to review",
-  "review": [
-    { "lead": "#4821", "text": "Fix tooltip flicker when the tray menu reopens", "meta": "example-org/example-app · 18h", "tone": 2, "url": "https://github.com/example-org/example-app/pull/4821" }
-  ],
-  "mine": [
-    { "lead": "#112", "text": "Add an ICS parser fuzz target", "meta": "example-user/sample-lib · 2h", "tone": 1, "url": "https://github.com/example-user/sample-lib/pull/112" },
-    { "lead": "#97", "text": "WIP: rework the settings loader", "meta": "example-user/sample-lib · 7d", "tone": 0, "url": "https://github.com/example-user/sample-lib/pull/97" },
-    { "lead": "#3", "text": "Document the release checklist", "meta": "example-user/notes · 6d", "tone": 1, "url": "https://github.com/example-user/notes/pull/3" }
-  ]
+  "data": {
+    "review": {
+      "issueCount": 1,
+      "nodes": [
+        { "number": 4821, "title": "Fix tooltip flicker when the tray menu reopens", "url": "https://github.com/example-org/example-app/pull/4821", "isDraft": false, "updatedAt": "2026-12-06T15:04:00Z", "repository": { "nameWithOwner": "example-org/example-app" } }
+      ]
+    },
+    "mine": {
+      "issueCount": 3,
+      "nodes": [
+        { "number": 112, "title": "Add an ICS parser fuzz target", "url": "https://github.com/example-user/sample-lib/pull/112", "isDraft": false, "updatedAt": "2026-12-07T08:30:00Z", "repository": { "nameWithOwner": "example-user/sample-lib" } },
+        { "number": 97, "title": "WIP: rework the settings loader", "url": "https://github.com/example-user/sample-lib/pull/97", "isDraft": true, "updatedAt": "2026-11-30T19:12:00Z", "repository": { "nameWithOwner": "example-user/sample-lib" } },
+        { "number": 3, "title": "Document the release checklist", "url": "https://github.com/example-user/notes/pull/3", "isDraft": false, "updatedAt": "2026-12-01T10:00:00Z", "repository": { "nameWithOwner": "example-user/notes" } }
+      ]
+    }
+  }
 }

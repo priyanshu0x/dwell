@@ -1,0 +1,41 @@
+// A list from a URL. Dwell fetches the JSON, `map` in widget.json picks the
+// values out of it, and they land on the `in` properties below.
+import { T, ListRow, Meta, EmptyState } from "@dwell";
+
+export struct Item {
+    text: string,
+    meta: string,
+    url: string,
+}
+
+export component Widget inherits Rectangle {
+    // Shown in the tile header, under the widget's name.
+    in property <string> subtitle;
+    in property <[Item]> items;
+
+    property <length> row-height: 32px;
+    // Whole rows only; the last line says how many did not fit.
+    property <int> fits: max(0, floor(root.height / root.row-height));
+    property <bool> overflow: root.items.length > root.fits;
+    property <int> shown: root.overflow ? max(0, root.fits - 1) : root.items.length;
+
+    if root.items.length == 0: EmptyState {
+        title: "Nothing yet";
+        body: "The API returned an empty list.";
+    }
+    for item[i] in root.items: ListRow {
+        y: i * root.row-height;
+        width: root.width;
+        visible: i < root.shown;
+        lead-width: 0px;
+        text: item.text != "" ? item.text : item.url;
+        meta: item.meta;
+        url: item.url;
+    }
+    if root.overflow && root.fits > 0: Meta {
+        x: 0px;
+        y: root.shown * root.row-height;
+        height: root.row-height;
+        text: "+" + (root.items.length - root.shown) + " more";
+    }
+}

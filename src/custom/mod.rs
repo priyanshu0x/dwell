@@ -1,24 +1,35 @@
 //! Custom widgets: folders with a manifest, a Slint file and optionally a
-//! data script, loaded at run time without rebuilding Dwell. See
+//! data source (a URL, a script, a file or a command), loaded at run time
+//! without rebuilding Dwell. See
 //! docs/custom-widgets.md for the format and the safety model, and
 //! skills/dwell-widget/ for the authoring guide.
 //!
 //! - `manifest`: widget.json
 //! - `fingerprint`: what an approval is tied to
+//! - `script`: widget scripts (Rhai) in a sandbox, and their host API
+//! - `sysinfo`: the machine facts scripts may read
 //! - `runner`: running a widget's command (no shell, job object, limits)
+//! - `http`: the URL source (Dwell fetches JSON itself, hosts enforced)
+//! - `extract`: the manifest's `map`, from a response to the properties
 //! - `mapping`: JSON onto the component's properties
 //! - `slint_rt`: the runtime Slint compiler and the experimental embedding API
 //! - `runtime`: custom tiles on the dashboard
+//! - `repo`: installing and updating widgets from git repositories
 //! - `cli`: `dwell widget ...`
 
 pub mod cli;
+pub mod extract;
 pub mod fingerprint;
+pub mod http;
 pub mod manifest;
 pub mod mapping;
 pub mod problem;
+mod repo;
 pub mod runner;
 pub mod runtime;
+pub mod script;
 pub mod slint_rt;
+pub mod sysinfo;
 mod templates;
 
 use crate::layout::Layout;
@@ -208,6 +219,21 @@ pub fn parse_output(bytes: &[u8]) -> Result<serde_json::Value, (String, String)>
     })
 }
 
+/// The source's JSON through the manifest's `map`, if it has one.
+pub fn reshape(manifest: &Manifest, data: serde_json::Value, hour24: bool) -> Result<serde_json::Value, Vec<extract::MapError>> {
+    match &manifest.map {
+        None => Ok(data),
+        Some(map) => {
+            let (out, errors) = extract::apply(map, &data, &extract::Context::now(hour24));
+            if errors.is_empty() {
+                Ok(out)
+            } else {
+                Err(errors)
+            }
+        }
+    }
+}
+
 /// What a command needs besides its spec: secrets already read from the
 /// store (resolved on the UI thread; the store isn't thread-safe), the
 /// widget's settings slice, its cache folder, and an action's argument.
@@ -233,6 +259,53 @@ pub fn prepare_job(dir: &Path, manifest: &Manifest, spec: &CommandSpec, context:
     }
     env.extend(context.secrets);
     Ok(runner::Job { program, args: spec.args.clone(), cwd: dir.to_path_buf(), env, timeout: spec.timeout })
+}
+
+/// A script run for the dashboard or `check`: the manifest's hosts, its
+/// declared secrets with whatever values were found, the widget's options.
+pub fn script_job(dir: &Path, manifest: &Manifest, spec: &manifest::ScriptSpec, context: RunContext, hour24: bool) -> script::Job {
+    let secrets = manifest
+        .secrets
+        .iter()
+        .map(|secret| (secret.name.clone(), context.secrets.iter().find(|(name, _)| *name == secret.name).map(|(_, value)| value.clone())))
+        .collect();
+    let options = serde_json::from_str::<serde_json::Value>(&context.options).ok().and_then(|value| value.as_object().cloned()).unwrap_or_default();
+    let (function, action) = match context.action {
+        Some(action) => (spec.function.clone(), Some(action)),
+        None => (None, None),
+    };
+    script::Job {
+        dir: dir.to_path_buf(),
+        file: spec.file.clone(),
+        function,
+        action,
+        hosts: manifest.network.clone(),
+        secrets,
+        options,
+        cache_dir: context.cache_dir,
+        hour24,
+        timeout: spec.timeout,
+    }
+}
+
+/// Left in a widget's cache folder while one of its scripts runs. Found
+/// at the next start, it means the script was running when Dwell stopped
+/// (a crash takes the process down in release builds), so the widget
+/// waits for RETRY instead of possibly stopping Dwell again.
+const RUNNING_MARK: &str = "script-running";
+
+pub fn mark_running(cache_dir: &Path, running: bool) {
+    let mark = cache_dir.join(RUNNING_MARK);
+    if running {
+        let _ = std::fs::create_dir_all(cache_dir);
+        let _ = std::fs::write(mark, b"");
+    } else {
+        let _ = std::fs::remove_file(mark);
+    }
+}
+
+pub fn was_running(cache_dir: &Path) -> bool {
+    cache_dir.join(RUNNING_MARK).is_file()
 }
 
 /// An http(s) link a widget may open; anything else (file:, javascript:,

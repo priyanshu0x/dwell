@@ -3,6 +3,8 @@
 //! `Problem` that names the field, says what is wrong and how to fix it, with
 //! a line and column when the key can be found in the text.
 
+use super::extract::DataMap;
+use super::http::UrlSpec;
 use super::problem::{Problem, Severity};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
@@ -15,9 +17,12 @@ pub const MANIFEST_FILE: &str = "widget.json";
 pub const DEFAULT_UI: &str = "widget.slint";
 const ID_MAX: usize = 40;
 const MIN_COMMAND_REFRESH: u64 = 10;
+const MIN_SCRIPT_REFRESH: u64 = 10;
 const MIN_FILE_REFRESH: u64 = 2;
+const MIN_URL_REFRESH: u64 = 30;
 const MAX_TIMEOUT: u64 = 120;
 const MAX_STEPS: u32 = 64;
+const OS_KEYS: [&str; 3] = ["windows", "linux", "macos"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Manifest {
@@ -31,11 +36,16 @@ pub struct Manifest {
     pub variants: Vec<Variant>,
     pub source: Source,
     pub secrets: Vec<SecretDecl>,
-    /// Hosts the widget says it contacts. Shown on the approval screen; not enforced.
+    /// Hosts the widget contacts. For a script, a declaration shown on the
+    /// approval screen; for a URL source, the only hosts besides the URL's
+    /// own that a redirect may lead to (enforced).
     pub network: Vec<String>,
     pub actions: Vec<Action>,
     /// Sample output (a JSON file in the folder) for `check --sample` and previews.
     pub sample: Option<String>,
+    /// Picks the properties out of the source's JSON; without it, the JSON's
+    /// top-level keys are the properties.
+    pub map: Option<DataMap>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -51,16 +61,96 @@ pub enum Source {
     None,
     /// A JSON file, re-read every `refresh`. Relative paths are in the widget folder.
     File { path: String, refresh: Duration },
-    Command { run: CommandSpec, refresh: Duration },
+    /// One command per system it supports (see `for_this_os`).
+    Command { runs: Vec<CommandSpec>, refresh: Duration },
+    /// Dwell fetches JSON over HTTPS itself; runs nothing.
+    Url { request: UrlSpec, refresh: Duration },
+    /// A Rhai script, run by Dwell in its sandbox (src/custom/script.rs).
+    Script { run: ScriptSpec, refresh: Duration },
+}
+
+/// The systems a command can be written for. `Any`: one command for all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Os {
+    Any,
+    Windows,
+    Linux,
+    Macos,
+}
+
+impl Os {
+    pub fn current() -> Option<Os> {
+        if cfg!(windows) {
+            Some(Os::Windows)
+        } else if cfg!(target_os = "linux") {
+            Some(Os::Linux)
+        } else if cfg!(target_os = "macos") {
+            Some(Os::Macos)
+        } else {
+            None
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Os::Any => "any system",
+            Os::Windows => "Windows",
+            Os::Linux => "Linux",
+            Os::Macos => "macOS",
+        }
+    }
+
+    fn from_key(key: &str) -> Os {
+        match key {
+            "windows" => Os::Windows,
+            "linux" => Os::Linux,
+            _ => Os::Macos,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CommandSpec {
+    /// The system this command is for. A single command for every system
+    /// is `Any`, except Windows PowerShell, which only exists on Windows.
+    pub os: Os,
     /// A program name found on PATH (`powershell`, `python`), or a path
     /// inside the widget folder. Never run through a shell.
     pub command: String,
     pub args: Vec<String>,
     pub timeout: Duration,
+}
+
+/// The command for the system Dwell runs on, if the widget has one.
+pub fn for_this_os(runs: &[CommandSpec]) -> Option<&CommandSpec> {
+    let here = Os::current();
+    runs.iter().find(|run| Some(run.os) == here).or_else(|| runs.iter().find(|run| run.os == Os::Any))
+}
+
+/// "Windows", "Windows and Linux", "any system".
+pub fn systems(runs: &[CommandSpec]) -> String {
+    let labels: Vec<&str> = runs.iter().map(|run| run.os.label()).collect();
+    match labels.len() {
+        0 => "no system".into(),
+        1 => labels[0].into(),
+        n => format!("{} and {}", labels[..n - 1].join(", "), labels[n - 1]),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScriptSpec {
+    /// A .rhai file inside the widget folder.
+    pub file: String,
+    /// For actions: a function of the script to call with the argument;
+    /// without one the file runs from the top with `arg` and `action` set.
+    pub function: Option<String>,
+    pub timeout: Duration,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Run {
+    Command(Vec<CommandSpec>),
+    Script(ScriptSpec),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -74,14 +164,71 @@ pub struct SecretDecl {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Action {
     pub name: String,
-    pub run: CommandSpec,
+    pub run: Run,
     /// Run the data source again once the action finished (default true).
     pub refresh: bool,
 }
 
 impl Manifest {
     pub fn runs_commands(&self) -> bool {
-        matches!(self.source, Source::Command { .. }) || !self.actions.is_empty()
+        matches!(self.source, Source::Command { .. }) || self.actions.iter().any(|action| matches!(action.run, Run::Command(_)))
+    }
+
+    pub fn uses_scripts(&self) -> bool {
+        matches!(self.source, Source::Script { .. }) || self.actions.iter().any(|action| matches!(action.run, Run::Script(_)))
+    }
+
+    /// A URL source or script that sends no secret runs nothing outside the
+    /// sandbox and can only reach its declared hosts, so it needs no more
+    /// trust than a UI-only widget. A script may put any declared secret in
+    /// a request to any declared host.
+    pub fn sends_secrets(&self) -> bool {
+        matches!(&self.source, Source::Url { request, .. } if !request.secret_uses().is_empty()) || (self.uses_scripts() && !self.secrets.is_empty())
+    }
+
+    /// Every script the widget runs: (where in the manifest, spec).
+    pub fn scripts(&self) -> Vec<(String, &ScriptSpec)> {
+        let mut found = Vec::new();
+        if let Source::Script { run, .. } = &self.source {
+            found.push(("source".to_string(), run));
+        }
+        for action in &self.actions {
+            if let Run::Script(run) = &action.run {
+                found.push((format!("actions.{}", action.name), run));
+            }
+        }
+        found
+    }
+
+    /// Every command the widget may run: (where, the per-system commands).
+    pub fn commands(&self) -> Vec<(String, &[CommandSpec])> {
+        let mut found = Vec::new();
+        if let Source::Command { runs, .. } = &self.source {
+            found.push(("source".to_string(), runs.as_slice()));
+        }
+        for action in &self.actions {
+            if let Run::Command(runs) = &action.run {
+                found.push((format!("actions.{}", action.name), runs.as_slice()));
+            }
+        }
+        found
+    }
+
+    /// The data command has no version for this system.
+    pub fn unsupported_here(&self) -> bool {
+        matches!(&self.source, Source::Command { runs, .. } if for_this_os(runs).is_none())
+    }
+
+    /// The user must press ALLOW before anything of it runs or is sent.
+    pub fn needs_approval(&self) -> bool {
+        self.runs_commands() || self.sends_secrets()
+    }
+
+    pub fn url(&self) -> Option<&UrlSpec> {
+        match &self.source {
+            Source::Url { request, .. } => Some(request),
+            _ => None,
+        }
     }
 
     pub fn variant(&self, id: Option<&str>) -> Option<(usize, &Variant)> {
@@ -213,9 +360,10 @@ struct Reader<'a> {
 }
 
 const TOP_KEYS: &[&str] =
-    &["$schema", "apiVersion", "id", "name", "description", "ui", "variants", "source", "secrets", "network", "actions", "sample"];
-const SOURCE_KEYS: &[&str] = &["command", "args", "timeoutSeconds", "refreshSeconds", "file"];
-const ACTION_KEYS: &[&str] = &["command", "args", "timeoutSeconds", "refresh"];
+    &["$schema", "apiVersion", "id", "name", "description", "ui", "variants", "source", "map", "secrets", "network", "actions", "sample"];
+const SOURCE_KEYS: &[&str] =
+    &["script", "url", "method", "query", "headers", "body", "file", "command", "args", "windows", "linux", "macos", "timeoutSeconds", "refreshSeconds"];
+const ACTION_KEYS: &[&str] = &["script", "function", "command", "args", "windows", "linux", "macos", "timeoutSeconds", "refresh"];
 
 impl Reader<'_> {
     fn error(&mut self, code: &'static str, path: &[&str], message: impl Into<String>, fix: impl Into<String>) {
@@ -345,20 +493,46 @@ impl Reader<'_> {
             self.error("manifest.ui", &["ui"], format!("\"ui\" is \"{ui}\"; it must be a .slint file inside the widget folder"), "Use a relative path such as \"widget.slint\".");
         }
         let variants = self.variants(object.get("variants"));
-        let source = self.source(object.get("source"));
         let secrets = self.secrets(object.get("secrets"));
+        let source = self.source(object.get("source"), &secrets);
+        let map = object.get("map").and_then(|map| {
+            let mut problems = Vec::new();
+            let parsed = super::extract::parse(map, &mut problems);
+            for problem in problems {
+                let at: Vec<&str> = problem.at.iter().map(String::as_str).collect();
+                self.error("manifest.map", &at, problem.message, problem.fix);
+            }
+            parsed
+        });
         let network = self.network(object.get("network"));
-        let actions = self.actions(object.get("actions"));
+        let source_script = match &source {
+            Source::Script { run, .. } => Some(run.file.clone()),
+            _ => None,
+        };
+        let actions = self.actions(object.get("actions"), source_script.as_deref());
         let sample = self.string(object, "sample", &["sample"], false);
         if let Some(sample) = &sample {
             if !sample.ends_with(".json") || !is_inside_relative(sample) {
                 self.error("manifest.sample", &["sample"], format!("\"sample\" is \"{sample}\"; it must be a .json file inside the widget folder"), "Use a relative path such as \"sample.json\".");
             }
         }
-        if !secrets.is_empty() && !matches!(source, Source::Command { .. }) && actions.is_empty() {
-            self.warn("manifest.unused-secrets", &["secrets"], "secrets are declared but nothing runs a command to receive them", "Remove \"secrets\", or add a \"source\" with a \"command\".");
+        let used_by_url: Vec<String> = match &source {
+            Source::Url { request, .. } => request.secret_uses().into_iter().map(|used| used.name).collect(),
+            _ => Vec::new(),
+        };
+        // Commands get every secret; a script's use is checked against its text by `check`.
+        let receives_all = matches!(source, Source::Command { .. } | Source::Script { .. }) || !actions.is_empty();
+        for secret in &secrets {
+            if !receives_all && !used_by_url.contains(&secret.name) {
+                self.warn(
+                    "manifest.unused-secrets",
+                    &["secrets"],
+                    format!("secret {} is declared but nothing uses it", secret.name),
+                    "Use it in the URL source (e.g. \"headers\": { \"Authorization\": \"Bearer {{secret.NAME}}\" }), or remove it from \"secrets\".",
+                );
+            }
         }
-        Some(Manifest { api_version, id, name, description, ui, variants, source, secrets, network, actions, sample })
+        Some(Manifest { api_version, id, name, description, ui, variants, source, secrets, network, actions, sample, map })
     }
 
     fn variants(&mut self, value: Option<&Value>) -> Vec<Variant> {
@@ -415,12 +589,13 @@ impl Reader<'_> {
         variants
     }
 
-    fn command(&mut self, object: &Map<String, Value>, path: &[&str], default_timeout: u64) -> Option<CommandSpec> {
+    /// `command` and `args` of one command line.
+    fn command_line(&mut self, object: &Map<String, Value>, path: &[&str]) -> Option<(String, Vec<String>)> {
         let mut command_path = path.to_vec();
         command_path.push("command");
         let command = self.string(object, "command", &command_path, true)?;
         if command.trim().is_empty() {
-            self.error("manifest.command", &command_path, "\"command\" is empty", "Name a program, e.g. \"powershell\", or a file in the widget folder.");
+            self.error("manifest.command", &command_path, "\"command\" is empty", "Name a program on PATH, or a file in the widget folder.");
             return None;
         }
         let lower = command.to_ascii_lowercase();
@@ -429,7 +604,7 @@ impl Reader<'_> {
                 "manifest.shell",
                 &command_path,
                 format!("\"command\" is \"{command}\", which runs through cmd.exe; Dwell never runs commands through a shell"),
-                "Write the script in PowerShell and run it with \"command\": \"powershell\", \"args\": [\"-NoProfile\", \"-NonInteractive\", \"-ExecutionPolicy\", \"Bypass\", \"-File\", \"data.ps1\"].",
+                "Write the logic as a widget script (\"source\": { \"script\": \"data.rhai\" }), which runs on every system, or run a program directly.",
             );
             return None;
         }
@@ -443,13 +618,88 @@ impl Reader<'_> {
                 Vec::new()
             }
         };
-        let mut timeout_path = path.to_vec();
-        timeout_path.push("timeoutSeconds");
-        let timeout = self.seconds(object, "timeoutSeconds", &timeout_path, 1..=MAX_TIMEOUT, default_timeout);
-        Some(CommandSpec { command, args, timeout: Duration::from_secs(timeout) })
+        Some((command, args))
     }
 
-    fn source(&mut self, value: Option<&Value>) -> Source {
+    /// One command for every system (`command`, `args`), or one per system
+    /// (`windows`, `linux`, `macos`, each with `command` and `args`).
+    fn commands(&mut self, object: &Map<String, Value>, path: &[&str], default_timeout: u64) -> Option<Vec<CommandSpec>> {
+        let mut timeout_path = path.to_vec();
+        timeout_path.push("timeoutSeconds");
+        let timeout = Duration::from_secs(self.seconds(object, "timeoutSeconds", &timeout_path, 1..=MAX_TIMEOUT, default_timeout));
+        let per_os: Vec<&str> = OS_KEYS.into_iter().filter(|key| object.contains_key(*key)).collect();
+        if per_os.is_empty() {
+            let (command, args) = self.command_line(object, path)?;
+            // Windows PowerShell exists only on Windows.
+            let lower = command.to_ascii_lowercase();
+            let os = if lower == "powershell" || lower == "powershell.exe" { Os::Windows } else { Os::Any };
+            return Some(vec![CommandSpec { os, command, args, timeout }]);
+        }
+        if object.contains_key("command") || object.contains_key("args") {
+            self.error(
+                "manifest.command",
+                path,
+                format!("\"{}\" has both \"command\" and \"{}\"", path.join("."), per_os[0]),
+                "Give either one \"command\" (with \"args\") for every system, or a \"windows\" / \"linux\" / \"macos\" object for each system, each with its own \"command\" and \"args\".",
+            );
+            return None;
+        }
+        let mut runs = Vec::new();
+        for key in per_os {
+            let mut os_path = path.to_vec();
+            os_path.push(key);
+            let Some(entry) = object.get(key).and_then(Value::as_object) else {
+                self.error("manifest.command", &os_path, format!("\"{}\" must be an object with \"command\" and \"args\"", os_path.join(".")), format!("Write \"{key}\": {{ \"command\": \"...\", \"args\": [ ... ] }}."));
+                continue;
+            };
+            self.unknown_keys(entry, &["command", "args"], &os_path);
+            if let Some((command, args)) = self.command_line(entry, &os_path) {
+                runs.push(CommandSpec { os: Os::from_key(key), command, args, timeout });
+            }
+        }
+        (!runs.is_empty()).then_some(runs)
+    }
+
+    /// `script` (a .rhai file in the folder) and, for actions, `function`.
+    fn script(&mut self, object: &Map<String, Value>, path: &[&str], default_file: Option<&str>, default_timeout: u64) -> Option<ScriptSpec> {
+        let mut script_path = path.to_vec();
+        script_path.push("script");
+        let file = match self.string(object, "script", &script_path, false) {
+            Some(file) => file,
+            None => match default_file {
+                Some(file) => file.to_string(),
+                None => {
+                    self.error(
+                        "manifest.script",
+                        path,
+                        format!("\"{}\" names a function but no script", path.join(".")),
+                        "Add \"script\": \"actions.rhai\", or make the data source a script: an action's function is then looked up in the source's script.",
+                    );
+                    return None;
+                }
+            },
+        };
+        if !file.to_ascii_lowercase().ends_with(".rhai") || !is_inside_relative(&file) {
+            self.error("manifest.script", &script_path, format!("\"script\" is \"{file}\"; it must be a .rhai file inside the widget folder"), "Use a relative path such as \"data.rhai\".");
+            return None;
+        }
+        let mut function_path = path.to_vec();
+        function_path.push("function");
+        let function = self.string(object, "function", &function_path, false);
+        if let Some(function) = &function {
+            let valid = function.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && function.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            if !valid {
+                self.error("manifest.script", &function_path, format!("\"function\" is \"{function}\", which isn't a function name"), "Use the name of a `fn` in the script, e.g. \"hide\" for `fn hide(arg) { ... }`.");
+                return None;
+            }
+        }
+        let mut timeout_path = path.to_vec();
+        timeout_path.push("timeoutSeconds");
+        let timeout = self.seconds(object, "timeoutSeconds", &timeout_path, 1..=super::script::MAX_TIMEOUT, default_timeout);
+        Some(ScriptSpec { file, function, timeout: Duration::from_secs(timeout) })
+    }
+
+    fn source(&mut self, value: Option<&Value>, secrets: &[SecretDecl]) -> Source {
         let Some(value) = value else {
             return Source::None;
         };
@@ -457,15 +707,69 @@ impl Reader<'_> {
             return Source::None;
         }
         let Some(object) = value.as_object() else {
-            self.error("manifest.source", &["source"], "\"source\" must be an object", "Use { \"command\": \"powershell\", \"args\": [...] } or { \"file\": \"data.json\" }, or leave \"source\" out for a widget with no data.");
+            self.error(
+                "manifest.source",
+                &["source"],
+                "\"source\" must be an object",
+                "Use { \"url\": \"https://...\" }, { \"script\": \"data.rhai\" } or { \"file\": \"data.json\" }, or leave \"source\" out for a widget with no data.",
+            );
             return Source::None;
         };
         self.unknown_keys(object, SOURCE_KEYS, &["source"]);
-        match (object.get("command"), object.get("file")) {
-            (Some(_), Some(_)) => {
-                self.error("manifest.source", &["source"], "\"source\" has both \"command\" and \"file\"", "Keep one: a command that prints JSON, or a JSON file to read.");
-                Source::None
+        let command_key = ["command", "windows", "linux", "macos"].into_iter().find(|key| object.contains_key(*key));
+        let kinds: Vec<&str> = ["url", "script", "file"].into_iter().filter(|key| object.contains_key(*key)).chain(command_key).collect();
+        if kinds.len() > 1 {
+            self.error(
+                "manifest.source",
+                &["source"],
+                format!("\"source\" has both \"{}\" and \"{}\"", kinds[0], kinds[1]),
+                "Keep one: a URL Dwell fetches, a script Dwell runs, a JSON file to read, or a command.",
+            );
+            return Source::None;
+        }
+        if object.contains_key("script") {
+            for key in ["args", "method", "query", "headers", "body"] {
+                if object.contains_key(key) {
+                    self.warn("manifest.unused", &["source", key], format!("\"source.{key}\" doesn't apply to a script"), "Remove it; a script makes its own requests (http_get, http_post).");
+                }
             }
+            let run = self.script(object, &["source"], None, 20);
+            let refresh = self.seconds(object, "refreshSeconds", &["source", "refreshSeconds"], MIN_SCRIPT_REFRESH..=86_400, 300);
+            return match run {
+                Some(run) => {
+                    if run.function.is_some() {
+                        self.warn("manifest.unused", &["source", "function"], "\"source.function\" only applies to actions", "Remove it; the data script runs from the top and its last value is the data.");
+                    }
+                    Source::Script { run: ScriptSpec { function: None, ..run }, refresh: Duration::from_secs(refresh) }
+                }
+                None => Source::None,
+            };
+        }
+        if object.contains_key("url") {
+            for key in ["command", "args"] {
+                if object.contains_key(key) {
+                    self.warn("manifest.unused", &["source", key], format!("\"source.{key}\" only applies to commands"), "Remove it.");
+                }
+            }
+            let declared: Vec<String> = secrets.iter().map(|secret| secret.name.clone()).collect();
+            let refresh = self.seconds(object, "refreshSeconds", &["source", "refreshSeconds"], MIN_URL_REFRESH..=86_400, 300);
+            return match super::http::parse_spec(object, &declared) {
+                Ok(request) => Source::Url { request, refresh: Duration::from_secs(refresh) },
+                Err(errors) => {
+                    for (path, message, fix) in errors {
+                        self.error("manifest.url", &path, message, fix);
+                    }
+                    Source::None
+                }
+            };
+        }
+        for key in ["method", "query", "headers", "body"] {
+            if object.contains_key(key) {
+                self.warn("manifest.unused", &["source", key], format!("\"source.{key}\" only applies to a \"url\" source"), "Remove it.");
+            }
+        }
+        match (command_key, object.get("file")) {
+            (Some(_), Some(_)) => Source::None,
             (None, Some(_)) => {
                 let path = self.string(object, "file", &["source", "file"], true).unwrap_or_default();
                 if path.trim().is_empty() || !path.to_ascii_lowercase().ends_with(".json") {
@@ -480,15 +784,20 @@ impl Reader<'_> {
                 Source::File { path, refresh: Duration::from_secs(refresh) }
             }
             (Some(_), None) => {
-                let run = self.command(object, &["source"], 20);
+                let runs = self.commands(object, &["source"], 20);
                 let refresh = self.seconds(object, "refreshSeconds", &["source", "refreshSeconds"], MIN_COMMAND_REFRESH..=86_400, 300);
-                match run {
-                    Some(run) => Source::Command { run, refresh: Duration::from_secs(refresh) },
+                match runs {
+                    Some(runs) => Source::Command { runs, refresh: Duration::from_secs(refresh) },
                     None => Source::None,
                 }
             }
             (None, None) => {
-                self.error("manifest.source", &["source"], "\"source\" has neither \"command\" nor \"file\"", "Add \"command\" (a program that prints JSON) or \"file\" (a JSON file), or remove \"source\" for a widget with no data.");
+                self.error(
+                    "manifest.source",
+                    &["source"],
+                    "\"source\" has none of \"url\", \"script\", \"file\" or \"command\"",
+                    "Add \"url\" (an https API Dwell fetches), \"script\" (a .rhai script Dwell runs) or \"file\" (a JSON file), or remove \"source\" for a widget with no data.",
+                );
                 Source::None
             }
         }
@@ -548,12 +857,12 @@ impl Reader<'_> {
         }
     }
 
-    fn actions(&mut self, value: Option<&Value>) -> Vec<Action> {
+    fn actions(&mut self, value: Option<&Value>, source_script: Option<&str>) -> Vec<Action> {
         let Some(value) = value else {
             return Vec::new();
         };
         let Some(object) = value.as_object() else {
-            self.error("manifest.actions", &["actions"], "\"actions\" must be an object of named actions", "Write \"actions\": { \"mark-read\": { \"command\": \"powershell\", \"args\": [...] } }.");
+            self.error("manifest.actions", &["actions"], "\"actions\" must be an object of named actions", "Write \"actions\": { \"hide\": { \"function\": \"hide\" } } (a function of the data script).");
             return Vec::new();
         };
         let mut actions = Vec::new();
@@ -563,12 +872,32 @@ impl Reader<'_> {
                 continue;
             }
             let Some(spec) = entry.as_object() else {
-                self.error("manifest.actions", &["actions", name], format!("action \"{name}\" must be an object with a \"command\""), "Write { \"command\": \"powershell\", \"args\": [\"-File\", \"act.ps1\"] }.");
+                self.error("manifest.actions", &["actions", name], format!("action \"{name}\" must be an object"), "Write { \"function\": \"hide\" } (a function of the data script) or { \"script\": \"act.rhai\" }.");
                 continue;
             };
             self.unknown_keys(spec, ACTION_KEYS, &["actions", name]);
             let refresh = spec.get("refresh").and_then(Value::as_bool).unwrap_or(true);
-            if let Some(run) = self.command(spec, &["actions", name], 30) {
+            let path = ["actions", name.as_str()];
+            let scripted = spec.contains_key("script") || spec.contains_key("function");
+            let commanded = ["command", "windows", "linux", "macos"].iter().any(|key| spec.contains_key(*key));
+            let run = match (scripted, commanded) {
+                (true, true) => {
+                    self.error("manifest.actions", &path, format!("action \"{name}\" has both a script and a command"), "Keep the script; it runs on every system.");
+                    None
+                }
+                (true, false) => self.script(spec, &path, source_script, 10).map(Run::Script),
+                (false, true) => self.commands(spec, &path, 30).map(Run::Command),
+                (false, false) => {
+                    self.error(
+                        "manifest.actions",
+                        &path,
+                        format!("action \"{name}\" runs nothing"),
+                        "Add \"function\": \"name\" (a function of the data script, called with the argument) or \"script\": \"act.rhai\".",
+                    );
+                    None
+                }
+            };
+            if let Some(run) = run {
                 actions.push(Action { name: name.clone(), run, refresh });
             }
         }
@@ -597,7 +926,7 @@ pub fn is_inside_relative(path: &str) -> bool {
 }
 
 /// The known key nearest to a typo, if one is close.
-fn closest<'a>(key: &str, known: &[&'a str]) -> Option<&'a str> {
+pub(super) fn closest<'a>(key: &str, known: &[&'a str]) -> Option<&'a str> {
     let lower = key.to_ascii_lowercase();
     known
         .iter()
@@ -666,13 +995,59 @@ mod tests {
         let manifest = manifest.unwrap();
         assert_eq!(manifest.ui, "widget.slint");
         assert_eq!(manifest.variants, vec![Variant { id: "list".into(), min_cols: 7, min_rows: 6 }]);
-        let Source::Command { run, refresh } = &manifest.source else { panic!() };
-        assert_eq!((run.command.as_str(), run.timeout, *refresh), ("powershell", Duration::from_secs(20), Duration::from_secs(600)));
+        let Source::Command { runs, refresh } = &manifest.source else { panic!() };
+        assert_eq!((runs[0].command.as_str(), runs[0].timeout, *refresh), ("powershell", Duration::from_secs(20), Duration::from_secs(600)));
+        // Windows PowerShell exists only on Windows.
+        assert_eq!(runs[0].os, Os::Windows);
+        assert_eq!(manifest.unsupported_here(), !cfg!(windows));
         assert_eq!(manifest.secrets[0].name, "GITHUB_TOKEN");
         assert!(manifest.secrets[0].required);
         assert_eq!(manifest.actions[0].name, "mark-read");
         assert!(!manifest.actions[0].refresh);
         assert!(manifest.runs_commands());
+    }
+
+    #[test]
+    fn scripts_and_script_actions_read() {
+        let text = r#"{ "apiVersion": 1, "id": "hn", "name": "HN", "variants": [ { "id": "list", "minCols": 8, "minRows": 6 } ],
+            "source": { "script": "data.rhai", "refreshSeconds": 900, "timeoutSeconds": 15 },
+            "network": ["hn.algolia.com"],
+            "actions": { "hide": { "function": "hide" }, "clear": { "script": "clear.rhai", "refresh": false } } }"#;
+        let (manifest, problems) = parse(text, "hn");
+        assert!(problems.is_empty(), "{problems:?}");
+        let manifest = manifest.unwrap();
+        let Source::Script { run, refresh } = &manifest.source else { panic!() };
+        assert_eq!((run.file.as_str(), run.timeout, *refresh), ("data.rhai", Duration::from_secs(15), Duration::from_secs(900)));
+        // A function alone is looked up in the data script.
+        let Run::Script(hide) = &manifest.actions[0].run else { panic!() };
+        assert_eq!((hide.file.as_str(), hide.function.as_deref(), hide.timeout), ("data.rhai", Some("hide"), Duration::from_secs(10)));
+        assert!(manifest.uses_scripts() && !manifest.runs_commands() && !manifest.needs_approval());
+        assert_eq!(manifest.scripts().len(), 3);
+        // A secret makes it need approval: the script may send it to its hosts.
+        let secret = text.replace("\"network\"", "\"secrets\": [ { \"name\": \"TOKEN\" } ], \"network\"");
+        assert!(parse(&secret, "hn").0.unwrap().needs_approval());
+        let bad = text.replace("data.rhai", "../data.rhai").replace("\"hide\" }", "\"hide me\" }");
+        let codes: Vec<&str> = parse(&bad, "hn").1.iter().map(|problem| problem.code).collect();
+        assert!(codes.len() >= 2 && codes.iter().all(|code| *code == "manifest.script"), "{codes:?}");
+        let orphan = r#"{ "apiVersion": 1, "id": "hn", "name": "HN", "variants": [ { "id": "list", "minCols": 8, "minRows": 6 } ], "actions": { "hide": { "function": "hide" } } }"#;
+        assert!(parse(orphan, "hn").1[0].message.contains("names a function but no script"));
+    }
+
+    #[test]
+    fn commands_can_differ_per_system() {
+        let text = r#"{ "apiVersion": 1, "id": "up", "name": "Up", "variants": [ { "id": "default", "minCols": 6, "minRows": 4 } ],
+            "source": { "windows": { "command": "powershell", "args": ["-File", "up.ps1"] }, "linux": { "command": "sh", "args": ["up.sh"] }, "timeoutSeconds": 9 } }"#;
+        let (manifest, problems) = parse(text, "up");
+        assert!(problems.is_empty(), "{problems:?}");
+        let manifest = manifest.unwrap();
+        let Source::Command { runs, .. } = &manifest.source else { panic!() };
+        assert_eq!(runs.iter().map(|run| (run.os, run.command.as_str(), run.timeout.as_secs())).collect::<Vec<_>>(), [(Os::Windows, "powershell", 9), (Os::Linux, "sh", 9)]);
+        assert_eq!(systems(runs), "Windows and Linux");
+        assert_eq!(for_this_os(runs).map(|run| run.os), Os::current().filter(|os| *os != Os::Macos));
+        let mixed = text.replace("\"timeoutSeconds\": 9", "\"command\": \"x\"");
+        assert!(parse(&mixed, "up").1.iter().any(|problem| problem.message.contains("both \"command\" and \"windows\"")));
+        let macos_only = r#"{ "apiVersion": 1, "id": "up", "name": "Up", "variants": [ { "id": "default", "minCols": 6, "minRows": 4 } ], "source": { "macos": { "command": "osascript" } } }"#;
+        assert_eq!(parse(macos_only, "up").0.unwrap().unsupported_here(), !cfg!(target_os = "macos"));
     }
 
     #[test]
@@ -726,6 +1101,44 @@ mod tests {
         let manifest = manifest.unwrap();
         assert!(matches!(manifest.source, Source::File { .. }));
         assert!(!manifest.runs_commands());
+    }
+
+    #[test]
+    fn url_sources_need_approval_only_when_they_send_a_secret() {
+        let open = r#"{ "apiVersion": 1, "id": "hn", "name": "HN", "variants": [ { "id": "list", "minCols": 8, "minRows": 6 } ],
+            "source": { "url": "https://hn.algolia.com/api/v1/search", "query": { "tags": "front_page" }, "refreshSeconds": 900 },
+            "map": { "stories": { "each": "/hits", "fields": { "title": "/title" } } } }"#;
+        let (manifest, problems) = parse(open, "hn");
+        assert!(problems.is_empty(), "{problems:?}");
+        let manifest = manifest.unwrap();
+        assert!(!manifest.runs_commands() && !manifest.sends_secrets() && !manifest.needs_approval());
+        assert_eq!(manifest.url().unwrap().host, "hn.algolia.com");
+        assert_eq!(manifest.map.as_ref().unwrap().entries[0].0, "stories");
+
+        let secret = r#"{ "apiVersion": 1, "id": "prs", "name": "PRs", "variants": [ { "id": "list", "minCols": 8, "minRows": 6 } ],
+            "source": { "url": "https://api.github.com/graphql", "method": "POST", "headers": { "Authorization": "Bearer {{secret.GITHUB_TOKEN}}" }, "body": { "query": "{ viewer { login } }" } },
+            "secrets": [ { "name": "GITHUB_TOKEN" }, { "name": "SPARE" } ] }"#;
+        let (manifest, problems) = parse(secret, "prs");
+        let manifest = manifest.unwrap();
+        assert!(manifest.sends_secrets() && manifest.needs_approval());
+        // A declared secret nothing uses is worth a warning.
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].code == "manifest.unused-secrets" && problems[0].message.contains("SPARE"));
+    }
+
+    #[test]
+    fn url_and_map_mistakes_are_located() {
+        let text = "{\n  \"apiVersion\": 1,\n  \"id\": \"ww\",\n  \"name\": \"W\",\n  \"variants\": [ { \"id\": \"list\", \"minCols\": 6, \"minRows\": 4 } ],\n  \"source\": { \"url\": \"http://example.org/x\", \"refreshSeconds\": 5 },\n  \"map\": {\n    \"items\": { \"each\": \"/x\", \"fields\": { \"when\": { \"path\": \"/t\", \"format\": \"relative\" } } }\n  }\n}";
+        let (manifest, problems) = parse(text, "ww");
+        assert!(manifest.is_none());
+        let rendered: Vec<String> = problems.iter().map(Problem::render).collect();
+        assert!(rendered.iter().any(|text| text.starts_with("widget.json:6:") && text.contains("only fetches https")), "{rendered:#?}");
+        assert!(rendered.iter().any(|text| text.contains("\"source.refreshSeconds\" is 5")), "{rendered:#?}");
+        assert!(rendered.iter().any(|text| text.starts_with("widget.json:8:") && text.contains("\"relative\" is not a format")), "{rendered:#?}");
+        let (_, problems) = parse(&text.replace("http://", "https://"), "ww");
+        assert!(problems.iter().all(|problem| !problem.message.contains("https")), "{problems:?}");
+        let both = r#"{ "apiVersion": 1, "id": "ww", "name": "W", "variants": [ { "id": "d", "minCols": 6, "minRows": 4 } ], "source": { "url": "https://a.org", "file": "x.json" } }"#;
+        assert!(parse(both, "ww").1.iter().any(|problem| problem.message.contains("both \"url\" and \"file\"")));
     }
 
     #[test]

@@ -1,9 +1,9 @@
 {
-  "subtitle": "my-pc",
+  "subtitle": "windows",
   "cells": [
     { "label": "UPTIME", "value": "3d 4h", "tone": 0 },
     { "label": "FREE RAM", "value": "6.2 GB", "tone": 1 },
-    { "label": "PROCESSES", "value": "241", "tone": 0 },
-    { "label": "USERS", "value": "1", "tone": 4 }
+    { "label": "CPU", "value": "12%", "tone": 0 },
+    { "label": "CORES", "value": "8", "tone": 4 }
   ]
 }

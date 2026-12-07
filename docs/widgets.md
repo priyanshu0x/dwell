@@ -30,7 +30,7 @@ implementations:
 | Static facts (`WidgetSpec`) + behaviour (`impl Widget`) | `src/widgets/<name>.rs` or `src/widgets/<name>/mod.rs` |
 | Registration | `SPECS` and `create_all()` in `src/widgets/mod.rs` |
 | Slint tile + its global | `ui/widgets/<name>.slint` |
-| Host hook | one `if tile.widget == "<id>": <Name>Tile { ... }` line in the stage of `ui/app.slint`, plus re-exporting the widget's global (and its structs) there so Rust can reach them |
+| Host hook | one `if tile.widget == "<id>": <Name>Tile { ... pulse-group: Math.mod(floor(i / 3), 6); }` line in the stage of `ui/app.slint`, plus re-exporting the widget's global (and its structs) there so Rust can reach them |
 | Sheet hook (optional) | one `if <Name>View.sheet-open: <Name>Sheet { width: root.width; height: root.height; }` line after the stage in `ui/app.slint`, for a widget with a modal sheet (see [Sheets](#sheets)) |
 
 A widget that is not ported yet can have a `WidgetSpec` with
@@ -247,6 +247,12 @@ rectangle. The contract:
 - Wrap your tile in `Panel` and start it with `Topbar` so every tile shares
   the same chrome. ⋮ calls `HostApi.menu()`, which switches to the next
   layout.
+- Give the tile `in property <int> pulse-group;`, pass it to its `Topbar`
+  (`pulse-group: root.pulse-group;`) and to any `PulseDot` (`group:`), and
+  set it in the stage line in `ui/app.slint` like the other tiles do. The
+  header dots breathe one group of at most three tiles per step: more dots
+  changing in one frame make Slint repaint large strips of the dashboard
+  12.5 times a second.
 - Publish data through one global named `<Name>View`, filled by `render`.
   For data that differs per tile, publish arrays and index them with the
   tile's `slot` (0, 1, ... among tiles of the same widget), which the host

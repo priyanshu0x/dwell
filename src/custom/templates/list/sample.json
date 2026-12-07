@@ -1,8 +1,0 @@
-{
-  "subtitle": "3 items",
-  "items": [
-    { "lead": "09:30", "text": "Replace data.ps1 with your own data", "meta": "demo", "tone": 1, "url": "" },
-    { "lead": "11:00", "text": "Each item is one row", "meta": "", "tone": 0, "url": "" },
-    { "lead": "14:15", "text": "Rows with a url open it when clicked", "meta": "link", "tone": 4, "url": "https://slint.dev" }
-  ]
-}

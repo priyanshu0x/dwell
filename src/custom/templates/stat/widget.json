@@ -2,16 +2,14 @@
   "apiVersion": 1,
   "id": "{{id}}",
   "name": "{{name}}",
-  "description": "One big number with a label, a caption and an optional gauge.",
+  "description": "One big number with a label, a caption and a gauge; here, how much memory is in use. Replace data.rhai's measurement with yours.",
   "variants": [
     { "id": "stat", "minCols": 6, "minRows": 5 }
   ],
   "source": {
-    "command": "powershell",
-    "args": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "data.ps1"],
-    "timeoutSeconds": 20,
-    "refreshSeconds": 60
+    "script": "data.rhai",
+    "refreshSeconds": 30,
+    "timeoutSeconds": 10
   },
-  "network": [],
   "sample": "sample.json"
 }
