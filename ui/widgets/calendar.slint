@@ -1,0 +1,555 @@
+// Calendar widget. Fluid: agenda, month and split lay out inside the tile
+// they are given. The agenda leads with one large "what is next, and when"
+// card so it reads from across the room. Filled by src/widgets/calendar.
+
+import { T, HostApi, Mono, Panel, Topbar, PillButton } from "../widget_api.slint";
+
+export struct CalHero {
+    // "NOW · 25 MIN LEFT", "IN 12 MIN", "TOMORROW · 09:00"
+    label: string,
+    // 0 calm · 1 now · 2 starts soon
+    tone: int,
+    title: string,
+    // "09:00 – 09:30 · Room 4"
+    detail: string,
+}
+
+export struct CalRow {
+    // 0 event · 1 day header
+    kind: int,
+    // Start, "NOW" or "ALL DAY"; the day label for headers.
+    time: string,
+    title: string,
+    // Length, countdown or end; the event count for headers.
+    meta: string,
+    // 0 calm · 1 now (or today's header) · 2 starts soon
+    tone: int,
+    // Events listed after this row, for "+N more".
+    rest: int,
+}
+
+export struct CalDay {
+    day: string,
+    in-month: bool,
+    today: bool,
+    past: bool,
+    // 0..1, how much of the day is booked.
+    heat: float,
+    dots: int,
+}
+
+export struct CalNotice {
+    title: string,
+    body: string,
+    // Button labels ("" for none) and what they do: 1 retry · 2 open settings.json
+    action: string,
+    action-id: int,
+    second: string,
+    second-id: int,
+}
+
+// One instance serves every calendar tile; tiles differ only by variant.
+export global CalendarView {
+    // 0 events · 1 loading · 2 notice · 3 nothing coming up
+    in property <int> state;
+    in property <string> subtitle;
+    in property <string> month-title;
+    // 0 live · 1 showing an older copy · 2 needs attention
+    in property <int> dot;
+    in property <bool> has-hero;
+    in property <CalHero> hero;
+    // The month's one line: the hero, or else the next all-day event.
+    in property <bool> has-next;
+    in property <CalHero> next;
+    in property <[CalRow]> rows;
+    // Event rows in `rows` plus any past the row cap.
+    in property <int> events;
+    in property <[string]> weekdays;
+    in property <[CalDay]> days;
+    // No feed by choice ("provider": "none"): the month still draws.
+    in property <bool> grid-only;
+    in property <CalNotice> notice;
+    in property <string> empty-title;
+    in property <string> empty-body;
+    // Amber footer: an older copy is on screen. Empty when all is well.
+    in property <string> status;
+    // 0 none · 1 retry · 2 open settings.json
+    in property <int> status-action;
+    // Faint footer: what Dwell couldn't show exactly.
+    in property <string> caveat;
+    callback act(int);
+}
+
+global Tones {
+    public pure function of(tone: int) -> color {
+        return tone == 1 ? T.mint : (tone == 2 ? T.amber : T.blue);
+    }
+}
+
+// ── the hero card ───────────────────────────────────────────────────
+
+component Hero inherits Rectangle {
+    in property <CalHero> hero;
+    border-radius: 16px;
+    if hero.tone == 1: Rectangle {
+        border-radius: 16px;
+        background: @linear-gradient(180deg, #a9dfad14 0%, #ffffff04 100%);
+        Rectangle {
+            border-radius: 16px;
+            background: @radial-gradient(circle 240px at parent.width * 0.9 0px, #a9dfad1f 0%, #a9dfad00 70%);
+        }
+    }
+    if hero.tone == 2: Rectangle {
+        border-radius: 16px;
+        background: @linear-gradient(180deg, #f7b35d12 0%, #ffffff04 100%);
+        Rectangle {
+            border-radius: 16px;
+            background: @radial-gradient(circle 240px at parent.width * 0.9 0px, #f7b35d1a 0%, #f7b35d00 70%);
+        }
+    }
+    if hero.tone == 0: Rectangle {
+        border-radius: 16px;
+        background: @linear-gradient(180deg, #8db5ff0c 0%, #ffffff03 100%);
+    }
+    Rectangle {
+        border-radius: 16px;
+        border-width: 1px;
+        border-color: hero.tone == 1 ? #a9dfad40 : (hero.tone == 2 ? #f7b35d47 : T.stroke-line);
+    }
+    Rectangle {
+        x: 18px;
+        y: 19px;
+        width: 6px;
+        height: 6px;
+        border-radius: 3px;
+        background: Tones.of(hero.tone);
+        visible: hero.tone != 0;
+    }
+    Mono {
+        x: hero.tone != 0 ? 32px : 18px;
+        y: 15px;
+        width: parent.width - self.x - 18px;
+        text: hero.label;
+        color: Tones.of(hero.tone);
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 2px;
+        overflow: elide;
+    }
+    Text {
+        x: 18px;
+        y: 36px;
+        width: parent.width - 36px;
+        height: parent.height - 36px - 36px;
+        text: hero.title;
+        font-family: T.sans;
+        font-size: root.height >= 120px ? 28px : 24px;
+        font-weight: 500;
+        color: T.text-strong;
+        // Two lines when the card is tall enough, else one.
+        wrap: root.height >= 120px ? word-wrap : no-wrap;
+        overflow: elide;
+        vertical-alignment: top;
+    }
+    Mono {
+        x: 18px;
+        y: parent.height - 14px - self.height;
+        width: parent.width - 36px;
+        text: hero.detail;
+        color: T.muted;
+        font-size: 12px;
+        overflow: elide;
+    }
+}
+
+// ── AGENDA ──────────────────────────────────────────────────────────
+
+component HeaderLine inherits Rectangle {
+    in property <string> label;
+    in property <string> count;
+    in property <int> tone;
+    label := Mono {
+        x: 0px;
+        y: parent.height - self.height - 6px;
+        text: root.label;
+        color: root.tone == 1 ? T.mint : T.faint;
+        font-size: 10px;
+        letter-spacing: 2.2px;
+    }
+    count := Mono {
+        x: label.preferred-width + 8px;
+        y: label.y;
+        text: root.count;
+        color: T.faint;
+        font-size: 10px;
+    }
+    Rectangle {
+        x: count.x + count.preferred-width + 12px;
+        y: label.y + label.height / 2;
+        width: max(0px, parent.width - self.x);
+        height: 1px;
+        background: T.stroke-line;
+    }
+}
+
+component AgendaLine inherits Rectangle {
+    in property <CalRow> item;
+    height: 32px;
+    if item.kind == 1: HeaderLine {
+        label: item.time;
+        count: item.meta;
+        tone: item.tone;
+    }
+    if item.kind == 0: Rectangle {
+        time := Mono {
+            x: 0px;
+            width: 64px;
+            text: item.time;
+            color: item.tone == 0 ? T.muted : Tones.of(item.tone);
+            font-size: 12px;
+            font-weight: item.tone == 0 ? 400 : 700;
+            vertical-alignment: center;
+        }
+        meta := Mono {
+            x: parent.width - self.preferred-width;
+            text: item.meta;
+            color: item.tone == 0 ? T.faint : Tones.of(item.tone);
+            font-size: 11.5px;
+            vertical-alignment: center;
+        }
+        Text {
+            x: 72px;
+            width: parent.width - self.x - (item.meta == "" ? 0px : meta.preferred-width + 12px);
+            text: item.title;
+            font-family: T.sans;
+            font-size: 15px;
+            color: T.text;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// Hero, then whole rows only; the last line says how many more there are.
+component AgendaBody inherits Rectangle {
+    property <length> step: 32px;
+    property <length> hero-height: !CalendarView.has-hero ? 0px : (root.height >= 380px ? 124px : 104px);
+    property <length> top: CalendarView.has-hero ? root.hero-height + 8px : 0px;
+    property <int> fits: max(0, floor((root.height - root.top) / root.step));
+    property <int> total: CalendarView.rows.length;
+    // When not everything fits, the last line says "+N more"...
+    property <int> cut: root.total > root.fits ? max(0, root.fits - 1) : root.total;
+    // ...unless that would leave a day header with nothing under it: then
+    // the line goes to that day's first event instead (the header's count
+    // still says how many the day has).
+    property <bool> orphan: root.total > root.fits && root.cut > 0 && CalendarView.rows[root.cut - 1].kind == 1;
+    property <int> shown: root.orphan ? root.fits : root.cut;
+    property <int> more: root.total <= root.shown || root.orphan ? 0 : (root.shown > 0 ? CalendarView.rows[root.shown - 1].rest : CalendarView.events);
+    if CalendarView.has-hero: Hero {
+        y: 0px;
+        height: root.hero-height;
+        hero: CalendarView.hero;
+    }
+    for row[index] in CalendarView.rows: AgendaLine {
+        y: root.top + index * root.step;
+        item: row;
+        visible: index < root.shown;
+    }
+    if root.more > 0 && root.fits > 0: Mono {
+        x: 72px;
+        y: root.top + root.shown * root.step + (root.step - self.height) / 2;
+        text: "+" + root.more + " more";
+        color: T.faint;
+        font-size: 11px;
+    }
+}
+
+// ── MONTH ───────────────────────────────────────────────────────────
+
+component DayCell inherits Rectangle {
+    in property <CalDay> day;
+    // Short rows (small tiles, six-week months): smaller dots tucked under
+    // the number so they never overlap it.
+    property <bool> compact: root.height < 36px;
+    property <length> dot: root.compact ? 3px : 4px;
+    border-radius: min(10px, self.height / 4);
+    background: day.today ? #a9dfad1c : (day.heat > 0 ? rgba(141, 181, 255, 0.05 + day.heat * 0.32) : #ffffff03);
+    border-width: day.today ? 1.5px : 1px;
+    border-color: day.today ? #a9dfad99 : (day.in-month ? T.stroke-line : transparent);
+    opacity: day.in-month ? 1 : 0.4;
+    Text {
+        y: root.compact ? (root.height - 5px - self.height) / 2 : (root.height - self.height) / 2 - 4px;
+        width: root.width;
+        horizontal-alignment: center;
+        text: day.day;
+        font-family: T.mono;
+        font-size: root.compact ? 11.5px : (root.height >= 44px ? 14px : 12.5px);
+        font-weight: day.today ? 700 : 400;
+        color: day.today ? T.mint : (day.past || !day.in-month ? T.faint : T.text);
+    }
+    for i in 3: Rectangle {
+        x: (root.width - (day.dots * (root.dot + 3px) - 3px)) / 2 + i * (root.dot + 3px);
+        y: root.height - (root.compact ? 6px : 10px);
+        width: root.dot;
+        height: root.dot;
+        border-radius: root.dot / 2;
+        visible: i < day.dots;
+        background: day.today ? T.mint : (day.past ? T.faint : T.muted);
+    }
+}
+
+component MonthGrid inherits Rectangle {
+    property <int> weeks: CalendarView.days.length / 7;
+    property <length> gap: 4px;
+    property <length> head: 20px;
+    property <length> cell-width: (root.width - 6 * root.gap) / 7;
+    property <length> cell-height: root.weeks > 0 ? (root.height - root.head - (root.weeks - 1) * root.gap) / root.weeks : 0px;
+    for label[i] in CalendarView.weekdays: Mono {
+        x: i * (root.cell-width + root.gap);
+        y: 0px;
+        width: root.cell-width;
+        text: label;
+        horizontal-alignment: center;
+        color: T.faint;
+        font-size: 10px;
+        letter-spacing: 1.5px;
+    }
+    for day[i] in CalendarView.days: DayCell {
+        x: Math.mod(i, 7) * (root.cell-width + root.gap);
+        y: root.head + floor(i / 7) * (root.cell-height + root.gap);
+        width: root.cell-width;
+        height: root.cell-height;
+        day: day;
+    }
+}
+
+// The month's answer to "what's next": one line under the grid.
+component NextLine inherits Rectangle {
+    height: 44px;
+    border-radius: 12px;
+    background: #ffffff04;
+    border-width: 1px;
+    border-color: CalendarView.has-next && CalendarView.next.tone == 1 ? #a9dfad40 : (CalendarView.has-next && CalendarView.next.tone == 2 ? #f7b35d47 : T.stroke-line);
+    if CalendarView.has-next: HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 12px;
+        Mono {
+            text: CalendarView.next.label;
+            color: Tones.of(CalendarView.next.tone);
+            font-size: 10.5px;
+            font-weight: 700;
+            letter-spacing: 1.6px;
+            vertical-alignment: center;
+            horizontal-stretch: 0;
+        }
+        Text {
+            text: CalendarView.next.title;
+            font-family: T.sans;
+            font-size: 15px;
+            color: T.text-strong;
+            overflow: elide;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+    }
+    if !CalendarView.has-next: Text {
+        x: 14px;
+        width: parent.width - 28px;
+        text: CalendarView.state == 1 ? "Loading events…" : (CalendarView.grid-only ? "No calendar connected" : CalendarView.empty-title);
+        font-family: T.sans;
+        font-size: 13.5px;
+        color: T.faint;
+        overflow: elide;
+        vertical-alignment: center;
+    }
+}
+
+component MonthBody inherits VerticalLayout {
+    spacing: 12px;
+    MonthGrid { vertical-stretch: 1; }
+    NextLine { }
+}
+
+// ── states ──────────────────────────────────────────────────────────
+
+component NoticeBody inherits VerticalLayout {
+    alignment: center;
+    spacing: 10px;
+    Text {
+        text: CalendarView.notice.title;
+        font-family: T.sans;
+        font-size: 19px;
+        font-weight: 600;
+        color: T.text-strong;
+        wrap: word-wrap;
+    }
+    Text {
+        text: CalendarView.notice.body;
+        font-family: T.sans;
+        font-size: 13.5px;
+        color: T.muted;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        padding-top: 6px;
+        spacing: 10px;
+        alignment: start;
+        if CalendarView.notice.action != "": PillButton {
+            text: CalendarView.notice.action.to-uppercase();
+            primary: true;
+            clicked => { root.run(CalendarView.notice.action-id); }
+        }
+        if CalendarView.notice.second != "": PillButton {
+            text: CalendarView.notice.second.to-uppercase();
+            clicked => { root.run(CalendarView.notice.second-id); }
+        }
+    }
+    function run(action: int) {
+        if (action == 2) {
+            HostApi.open-settings();
+        } else {
+            CalendarView.act(action);
+        }
+    }
+}
+
+component LoadingBody inherits Rectangle {
+    Rectangle {
+        y: 0px;
+        height: 104px;
+        border-radius: 16px;
+        border-width: 1px;
+        border-color: T.stroke-line;
+        background: #ffffff04;
+        Rectangle { x: 18px; y: 18px; width: 90px; height: 10px; border-radius: 5px; background: #ffffff0a; }
+        Rectangle { x: 18px; y: 42px; width: (parent.width - 36px) * 0.6; height: 18px; border-radius: 9px; background: #ffffff0a; }
+        Rectangle { x: 18px; y: 76px; width: 120px; height: 10px; border-radius: 5px; background: #ffffff08; }
+    }
+    for line[index] in [0.5, 0.64, 0.42, 0.58, 0.46, 0.6]: Rectangle {
+        x: 72px;
+        y: 104px + 8px + index * 32px + 10px;
+        width: (parent.width - 72px) * line;
+        height: 12px;
+        visible: 104px + 8px + (index + 1) * 32px <= parent.height - 24px;
+        border-radius: 6px;
+        background: #ffffff09;
+    }
+    for line[index] in [0, 1, 2, 3, 4, 5]: Rectangle {
+        x: 0px;
+        y: 104px + 8px + index * 32px + 10px;
+        width: 40px;
+        height: 12px;
+        visible: 104px + 8px + (index + 1) * 32px <= parent.height - 24px;
+        border-radius: 6px;
+        background: #ffffff07;
+    }
+    Text {
+        y: parent.height - self.height;
+        x: 0px;
+        text: "Loading your calendar…";
+        font-family: T.sans;
+        font-size: 13px;
+        color: T.faint;
+    }
+}
+
+component EmptyBody inherits VerticalLayout {
+    alignment: center;
+    spacing: 8px;
+    Text {
+        text: CalendarView.empty-title;
+        font-family: T.sans;
+        font-size: 24px;
+        font-weight: 500;
+        color: T.text-strong;
+        horizontal-alignment: center;
+    }
+    Text {
+        text: CalendarView.empty-body;
+        font-family: T.sans;
+        font-size: 13.5px;
+        color: T.muted;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+}
+
+component AgendaArea inherits Rectangle {
+    if CalendarView.state == 0: AgendaBody { }
+    if CalendarView.state == 1: LoadingBody { }
+    if CalendarView.state == 3: EmptyBody { }
+}
+
+component FooterLine inherits Rectangle {
+    height: 18px;
+    property <bool> warning: CalendarView.status != "";
+    property <int> action: root.warning ? CalendarView.status-action : 0;
+    Text {
+        x: 0px;
+        width: parent.width - (root.action != 0 ? button.width + 14px : 0px);
+        text: root.warning ? CalendarView.status : CalendarView.caveat;
+        font-family: T.sans;
+        font-size: 11px;
+        color: root.warning ? T.amber : T.faint;
+        overflow: elide;
+        vertical-alignment: center;
+    }
+    button := Rectangle {
+        x: parent.width - self.width;
+        width: label.preferred-width;
+        visible: root.action != 0;
+        label := Mono {
+            text: root.action == 2 ? "SETTINGS" : "RETRY";
+            color: ta.has-hover ? T.text-strong : T.mint;
+            font-size: 10.5px;
+            font-weight: 700;
+            letter-spacing: 1.4px;
+        }
+        ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                if (root.action == 2) {
+                    HostApi.open-settings();
+                } else {
+                    CalendarView.act(1);
+                }
+            }
+        }
+    }
+}
+
+// The tile. variant: 0 agenda · 1 month · 2 split (SPEC order).
+export component CalendarTile inherits Rectangle {
+    in property <int> variant;
+    in property <int> slot;
+    property <bool> month-anyway: root.variant == 1 && CalendarView.grid-only;
+    property <bool> notice: CalendarView.state == 2 && !root.month-anyway;
+    Panel {
+        VerticalLayout {
+            padding-top: 24px;
+            padding-left: 22px;
+            padding-right: 22px;
+            padding-bottom: 22px;
+            spacing: 14px;
+            Topbar {
+                eyebrow: "CALENDAR";
+                place: root.variant == 1 && !root.notice ? CalendarView.month-title : CalendarView.subtitle;
+                tint: CalendarView.dot == 0 ? T.mint : (CalendarView.dot == 1 ? T.amber : T.faint);
+                glow: CalendarView.dot == 0 ? T.mint-glow : (CalendarView.dot == 1 ? #f7b35d55 : transparent);
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                if root.notice: NoticeBody { }
+                if !root.notice && root.variant == 0: AgendaArea { }
+                if !root.notice && root.variant == 1: MonthBody { }
+                if !root.notice && root.variant == 2: HorizontalLayout {
+                    spacing: 20px;
+                    AgendaArea { horizontal-stretch: 6; }
+                    MonthGrid { horizontal-stretch: 5; }
+                }
+            }
+            if CalendarView.status != "" || (CalendarView.caveat != "" && !root.notice): FooterLine { }
+        }
+    }
+}

@@ -16,10 +16,12 @@ import "fonts/InterTight-Bold.ttf";
 import { T, HostApi, Mono } from "widget_api.slint";
 import { TimeWeatherTile, TimeWeatherView, WeatherData, ForecastDay } from "widgets/time_weather.slint";
 import { TodosTile, TodosView, TodoRow, TodoCell, TodoNotice } from "widgets/todos.slint";
+import { CalendarTile, CalendarView, CalHero, CalRow, CalDay, CalNotice } from "widgets/calendar.slint";
 import { PlaceholderTile } from "widgets/placeholder.slint";
 
 // Re-exported so Rust can reach them.
 export { HostApi, TimeWeatherView, WeatherData, ForecastDay, TodosView, TodoRow, TodoCell, TodoNotice }
+export { CalendarView, CalHero, CalRow, CalDay, CalNotice }
 
 // One tile of the active layout, already in design pixels.
 export struct TileData {
@@ -216,6 +218,12 @@ export component Dashboard inherits Window {
                     variant: tile.variant;
                 }
                 if tile.widget == "todos": TodosTile {
+                    width: tile.width;
+                    height: tile.height;
+                    variant: tile.variant;
+                    slot: tile.slot;
+                }
+                if tile.widget == "calendar": CalendarTile {
                     width: tile.width;
                     height: tile.height;
                     variant: tile.variant;

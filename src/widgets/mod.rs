@@ -3,6 +3,7 @@
 //! view-model, and knows nothing about the window or the other tiles.
 //! See docs/widgets.md.
 
+pub mod calendar;
 pub mod time_weather;
 pub mod todos;
 
@@ -56,16 +57,8 @@ pub const POMODORO: WidgetSpec = WidgetSpec {
     secret_fields: &[],
 };
 
-pub const CALENDAR: WidgetSpec = WidgetSpec {
-    id: "calendar",
-    name: "Calendar",
-    available: false,
-    variants: ONE_VARIANT,
-    secret_fields: &["icsUrl"],
-};
-
 /// Every built-in widget, in the order they are listed to the user.
-pub const SPECS: [&WidgetSpec; 4] = [&time_weather::SPEC, &todos::SPEC, &POMODORO, &CALENDAR];
+pub const SPECS: [&WidgetSpec; 4] = [&time_weather::SPEC, &todos::SPEC, &POMODORO, &calendar::SPEC];
 
 pub fn spec(id: &str) -> Option<&'static WidgetSpec> {
     SPECS.iter().copied().find(|spec| spec.id == id)
@@ -75,7 +68,7 @@ pub fn spec(id: &str) -> Option<&'static WidgetSpec> {
 /// the process, so state (a fetched forecast, a running timer) survives
 /// layout switches.
 pub fn create_all() -> Vec<Box<dyn Widget>> {
-    vec![Box::new(time_weather::TimeWeather::new()), Box::new(todos::Todos::new())]
+    vec![Box::new(time_weather::TimeWeather::new()), Box::new(todos::Todos::new()), Box::new(calendar::Calendar::new())]
 }
 
 /// Asks the host to call `update` and `render` again soon, from any thread.
