@@ -18,6 +18,10 @@ implementations:
   leaving (`Presence`, sleep), raises alerts, adds tray items, validates its
   settings slice, and survives a restart. Start from this one for anything
   that has to work while nobody looks at the dashboard.
+- **calendar** (`src/widgets/calendar/`, `ui/widgets/calendar.slint`):
+  read-only and fluid; a secret URL kept out of every message and file,
+  parsing done off the UI thread, an on-disk cache keyed by a fingerprint
+  of the secret, and time zones without a bundled tz database.
 
 ## Where a widget lives
 
@@ -29,12 +33,12 @@ implementations:
 | Host hook | one `if tile.widget == "<id>": <Name>Tile { ... }` line in the stage of `ui/app.slint`, plus re-exporting the widget's global (and its structs) there so Rust can reach them |
 | Sheet hook (optional) | one `if <Name>View.sheet-open: <Name>Sheet { width: root.width; height: root.height; }` line after the stage in `ui/app.slint`, for a widget with a modal sheet (see [Sheets](#sheets)) |
 
-Calendar already has a `WidgetSpec` with `available: false`, and the
-built-in layouts (`src/builtin_layouts.json`) already contain tiles for it,
-drawn as placeholders. Porting it means: move its spec next to the
-implementation, set `available: true`, give it real variants and minimum
-sizes, add it to `create_all()`, and add the tile line in `ui/app.slint`.
-Then adjust the built-in tiles if the minimums changed (the
+A widget that is not ported yet can have a `WidgetSpec` with
+`available: false`: layouts may place it, and its tiles are drawn as
+placeholders. Porting it means: move its spec next to the implementation,
+set `available: true`, give it real variants and minimum sizes, add it to
+`create_all()`, and add the tile line in `ui/app.slint`. Then adjust the
+built-in tiles if the minimums changed (the
 `builtins_are_valid_and_unique` and `every_builtin_layout_fits_every_display`
 tests will tell you).
 
@@ -171,6 +175,19 @@ view: there is no Undo in a menu.
 - A secret that can't be resolved is a state of the tile, not an error in
   settings.json: explain where it goes (`--dev` runs have an empty secret
   store, so say that too) and offer `HostApi.open-settings()`.
+- A secret URL (the calendar's ICS link) is a secret in every message too:
+  describe failures in fixed words, never with the URL or an HTTP library's
+  error text (which may quote it), and key caches by a one-way fingerprint.
+
+## HTTPS
+
+Use ureq with `TlsProvider::NativeTls` (SChannel) and
+`RootCerts::PlatformVerifier`, so the Windows certificate store decides.
+ureq's default root list (`RootCerts::WebPki`) is handed to SChannel as the
+*only* trusted roots and refuses some major hosts: Google Calendar fails with
+"unable to find any user-specified roots in the final cert chain". The
+calendar widget does this; time + weather and todos still use the default
+(Open-Meteo is fine with it).
 
 ## Your own files
 

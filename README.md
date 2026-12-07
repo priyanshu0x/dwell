@@ -8,7 +8,7 @@ This repository holds two implementations:
 
 | Path | What | Status |
 |---|---|---|
-| `/` (this directory) | Rust + [Slint](https://slint.dev) | Active. Three widgets so far (time + weather, todos, pomodoro), layouts ready for more; Windows only. |
+| `/` (this directory) | Rust + [Slint](https://slint.dev) | Active. Four widgets so far (time + weather, todos, pomodoro, calendar), layouts ready for more; Windows only. |
 | [`dwell-kt/`](dwell-kt/) | Kotlin / Compose Multiplatform (JVM) | The original, feature-complete app. Kept as the reference until the Rust version catches up. |
 
 ## Why the port
@@ -56,7 +56,8 @@ What made the difference:
 - The dashboard shows a **layout**: a grid of widget tiles (see
   [Layouts](#layouts)). Three widgets are ported: time + weather, in four
   variants (Sidecar, Console, Clock, Weather) following
-  `mockups/combined-widget-v2`, [todos](#todos) and [pomodoro](#pomodoro);
+  `mockups/combined-widget-v2`, [todos](#todos), [pomodoro](#pomodoro) and
+  [calendar](#calendar);
   tiles for widgets not ported yet draw as tidy placeholders.
 - Layouts switch by hand (tray, `V`, the ⋮ button) or by a weekly
   [schedule](#schedule), also while the dashboard is on screen.
@@ -207,11 +208,56 @@ decimals, `0.5` is 30 s):
 
 Values out of range are reported like any other settings mistake.
 
+## Calendar
+
+"What is next, and when", readable from across the room, from any ICS feed
+(Google Calendar's "Secret address in iCal format", an Outlook published
+calendar, `webcal://` links).
+
+- **Variants** (tile option `variant`): `agenda` (default; min 7 x 6): a
+  large card for the event running now (or the next one) with "NOW · 25 MIN
+  LEFT" / "IN 12 MIN" / "TOMORROW · 09:00", then the rest grouped TODAY,
+  TOMORROW and by day, whole rows only and "+N more"; `month` (min 7 x 8): the
+  month with today ringed, dots per event and busy days tinted by booked
+  hours, plus one line for what's next; `split` (min 14 x 7): both side by
+  side. All fluid.
+- Amber marks an event starting within 15 minutes; mint what is running.
+  Today's timed events come before its all-day ones, so a short tile shows
+  the meeting, not the holiday. The week starts on the day Windows is set to.
+- The feed is read when the dashboard opens and every `refreshInterval`
+  (15 minutes by default) while it is open, never while hidden.
+  `calendar-cache.json` keeps the last good copy, so events show at once on
+  the next launch and stay up offline with an amber "showing events from
+  2 h ago" footer and Retry.
+- Every state says what to do: connect a calendar, link refused (HTTP 401,
+  403, 404, 410, or a page that isn't a calendar), can't reach the server,
+  nothing coming up in the next 60 days.
+- Times are right across time zones: UTC, floating and `TZID` times
+  (resolved through the feed's own `VTIMEZONE`, then Windows' zone rules by
+  IANA, Windows or display name), DST changes, events crossing midnight,
+  all-day and multi-day events. Repeating events support `FREQ`
+  DAILY/WEEKLY/MONTHLY/YEARLY with `INTERVAL`, `COUNT`, `UNTIL`, `BYDAY`
+  (with ordinals like `2TU` or `-1FR` for monthly and yearly-by-month),
+  `BYMONTHDAY`, `BYMONTH`, `BYSETPOS` and `WKST`, plus `RDATE`, `EXDATE`,
+  moved or cancelled single instances (`RECURRENCE-ID`) and cancelled events.
+  A rule using anything else (hourly repeats, `BYWEEKNO`, `BYYEARDAY`, ...) is
+  shown on its first date only and the tile's footer says so; so are time
+  zones Dwell can't place (shown as local time).
+
+`widgets.calendar` in settings.json:
+
+| Field | Meaning |
+|---|---|
+| `icsUrl` | The feed's address; it contains a private token, so Dwell moves it into Credential Manager on save and never writes it to logs, caches or messages |
+| `provider` | `"ics"` (default) or `"none"` (no feed: the month variant draws a plain calendar) |
+| `refreshInterval` | `"5m"`, `"15m"` (default), `"1h"`, or minutes as a number; at least 5 minutes |
+| `heatmap` | Tint month days by booked hours (default `true`) |
+| `weekStart` | `"monday"`, `"sunday"` or `"saturday"`; the Windows setting when absent |
+
 ## Not ported yet
 
-Settings UI, calendar (next), expenses and the idle counter
-(not planned), the WeatherAPI.com provider, external widgets, light theme,
-Linux and macOS.
+Settings UI, expenses and the idle counter (not planned), the
+WeatherAPI.com provider, external widgets, light theme, Linux and macOS.
 
 ## Settings
 
@@ -230,6 +276,7 @@ from `%LOCALAPPDATA%\Dwell`, where the Kotlin installer puts its program).
 | `todos-todoist.json` | The last Todoist list and its sync token, shown at once on the next launch and while offline. |
 | `pomodoro.json` | The pomodoro timer, so a restart picks it up (written by the daemon only). |
 | `pomodoro-log.json` | Completed focus rounds, kept 30 days. |
+| `calendar-cache.json` | The last good calendar feed, keyed by a fingerprint of its URL (never the URL). |
 | `migration.txt` | What the first-run import took from the Kotlin app and what it left. |
 
 ```jsonc
@@ -285,8 +332,7 @@ A layout is a name and a list of tiles. Built-ins (in
 `src/builtin_layouts.json`): **Sidecar, Console, Clock, Weather** (the time +
 weather widget alone, in that variant) and **Everyday** (+ calendar, todos),
 **Focus** (clock + pomodoro, todos in its focus variant) and **Developer**
-(console + todos, calendar). Calendar tiles show placeholders until that
-widget is ported.
+(console + todos, calendar). Both calendar tiles use the agenda variant.
 
 ```json
 { "id": "night", "name": "Night", "tiles": [
@@ -401,6 +447,8 @@ src/widgets/todos/          the todos widget: local list, Todoist, ordering
                             rules, view-model
 src/widgets/pomodoro/       the pomodoro widget: timer rules (engine), the
                             session log, wording
+src/widgets/calendar/       the calendar widget: ICS parser, RRULE engine,
+                            time zones, feed + cache, view-model
 src/win.rs                  Win32: idle time, hotkey, fullscreen check, Run
                             key, display scale, single instance, open file,
                             lock state, sleep-aware clocks, sound, tray

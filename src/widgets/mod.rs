@@ -4,6 +4,7 @@
 //! See docs/widgets.md.
 
 pub mod pomodoro;
+pub mod calendar;
 pub mod time_weather;
 pub mod todos;
 
@@ -57,17 +58,8 @@ impl WidgetSpec {
     }
 }
 
-pub const CALENDAR: WidgetSpec = WidgetSpec {
-    id: "calendar",
-    name: "Calendar",
-    available: false,
-    variants: &[VariantSpec { id: "default", min_cols: 6, min_rows: 5 }],
-    secret_fields: &["icsUrl"],
-    validate: accept_any,
-};
-
 /// Every built-in widget, in the order they are listed to the user.
-pub const SPECS: [&WidgetSpec; 4] = [&time_weather::SPEC, &todos::SPEC, &pomodoro::SPEC, &CALENDAR];
+pub const SPECS: [&WidgetSpec; 4] = [&time_weather::SPEC, &todos::SPEC, &pomodoro::SPEC, &calendar::SPEC];
 
 pub fn spec(id: &str) -> Option<&'static WidgetSpec> {
     SPECS.iter().copied().find(|spec| spec.id == id)
@@ -81,6 +73,7 @@ pub fn create_all() -> Vec<Box<dyn Widget>> {
         Box::new(time_weather::TimeWeather::new()),
         Box::new(todos::Todos::new()),
         Box::new(pomodoro::Pomodoro::new()),
+        Box::new(calendar::Calendar::new()),
     ]
 }
 

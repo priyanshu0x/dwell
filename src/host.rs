@@ -512,7 +512,7 @@ mod tests {
     fn unported_widgets_become_named_placeholders() {
         let tiles = placements(&builtin("everyday"));
         let kinds: Vec<(&str, &str)> = tiles.iter().map(|tile| (tile.widget.as_str(), tile.title.as_str())).collect();
-        assert_eq!(kinds, [("time-weather", "Time + weather"), ("placeholder", "Calendar"), ("todos", "Todos")]);
+        assert_eq!(kinds, [("time-weather", "Time + weather"), ("calendar", "Calendar"), ("todos", "Todos")]);
         assert_eq!((tiles[1].x, tiles[1].width), (624.0, 508.0));
     }
 

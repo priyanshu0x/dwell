@@ -17,10 +17,12 @@ import { T, HostApi, Mono } from "widget_api.slint";
 import { TimeWeatherTile, TimeWeatherView, WeatherData, ForecastDay } from "widgets/time_weather.slint";
 import { TodosTile, TodosView, TodoRow, TodoCell, TodoNotice, TodoSheet } from "widgets/todos.slint";
 import { PomodoroTile, PomodoroView } from "widgets/pomodoro.slint";
+import { CalendarTile, CalendarView, CalHero, CalRow, CalDay, CalNotice } from "widgets/calendar.slint";
 import { PlaceholderTile } from "widgets/placeholder.slint";
 
 // Re-exported so Rust can reach them.
 export { HostApi, TimeWeatherView, WeatherData, ForecastDay, TodosView, TodoRow, TodoCell, TodoNotice, PomodoroView }
+export { CalendarView, CalHero, CalRow, CalDay, CalNotice }
 
 // One tile of the active layout, already in design pixels.
 export struct TileData {
@@ -228,6 +230,12 @@ export component Dashboard inherits Window {
                     width: tile.width;
                     height: tile.height;
                     variant: tile.variant;
+                }
+                if tile.widget == "calendar": CalendarTile {
+                    width: tile.width;
+                    height: tile.height;
+                    variant: tile.variant;
+                    slot: tile.slot;
                 }
                 if tile.widget == "placeholder": PlaceholderTile {
                     width: tile.width;
