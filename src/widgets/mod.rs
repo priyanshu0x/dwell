@@ -4,6 +4,7 @@
 //! See docs/widgets.md.
 
 pub mod time_weather;
+pub mod todos;
 
 use crate::secrets::SecretStore;
 use crate::settings::Settings;
@@ -47,14 +48,6 @@ impl WidgetSpec {
 
 const ONE_VARIANT: &[VariantSpec] = &[VariantSpec { id: "default", min_cols: 6, min_rows: 5 }];
 
-pub const TODOS: WidgetSpec = WidgetSpec {
-    id: "todos",
-    name: "Todos",
-    available: false,
-    variants: ONE_VARIANT,
-    secret_fields: &["apiToken"],
-};
-
 pub const POMODORO: WidgetSpec = WidgetSpec {
     id: "pomodoro",
     name: "Pomodoro",
@@ -72,7 +65,7 @@ pub const CALENDAR: WidgetSpec = WidgetSpec {
 };
 
 /// Every built-in widget, in the order they are listed to the user.
-pub const SPECS: [&WidgetSpec; 4] = [&time_weather::SPEC, &TODOS, &POMODORO, &CALENDAR];
+pub const SPECS: [&WidgetSpec; 4] = [&time_weather::SPEC, &todos::SPEC, &POMODORO, &CALENDAR];
 
 pub fn spec(id: &str) -> Option<&'static WidgetSpec> {
     SPECS.iter().copied().find(|spec| spec.id == id)
@@ -82,7 +75,7 @@ pub fn spec(id: &str) -> Option<&'static WidgetSpec> {
 /// the process, so state (a fetched forecast, a running timer) survives
 /// layout switches.
 pub fn create_all() -> Vec<Box<dyn Widget>> {
-    vec![Box::new(time_weather::TimeWeather::new())]
+    vec![Box::new(time_weather::TimeWeather::new()), Box::new(todos::Todos::new())]
 }
 
 /// Asks the host to call `update` and `render` again soon, from any thread.
@@ -102,7 +95,6 @@ impl Wake {
 }
 
 /// What a widget may see of the app.
-#[allow(dead_code, reason = "options and secrets are first read by the todos and calendar widgets")]
 pub struct Env<'a> {
     pub settings: &'a Settings,
     /// This widget's `widgets.<id>` slice; an empty object when absent.
@@ -126,6 +118,13 @@ pub struct TileUse<'a> {
 
 pub trait Widget {
     fn spec(&self) -> &'static WidgetSpec;
+
+    /// Connects the callbacks of this widget's Slint global. Runs once per
+    /// dashboard window (it is created on first show and then kept). A
+    /// handler must not touch the widget directly: it queues what happened
+    /// (`Rc<RefCell<Vec<..>>>` the widget owns) and calls `wake.wake()`, and
+    /// the next `update` acts on it. Widgets without interaction skip this.
+    fn attach(&mut self, _ui: &crate::Dashboard, _wake: &Wake) {}
 
     /// Runs on the UI thread every second while the dashboard is visible and
     /// the active layout has at least one tile of this widget, and again

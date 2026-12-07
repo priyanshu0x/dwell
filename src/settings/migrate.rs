@@ -10,7 +10,7 @@
 use super::{secret_id, Settings, DEFAULT_LAYOUT, FALLBACK_CITY};
 use crate::secrets::{self, SecretStore};
 use serde_json::{Map, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const KOTLIN_PREFIX: &str = "com.droidslife.screensaver.";
 const KOTLIN_SECRET_REF: &str = "widget.";
@@ -18,6 +18,34 @@ const KOTLIN_SECRET_REF: &str = "widget.";
 pub fn kotlin_settings_path() -> PathBuf {
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default();
     home.join(".screensaver").join("settings.json")
+}
+
+/// The Kotlin app's per-widget storage (`~/.screensaver/widget-data`).
+pub fn kotlin_widget_data_path() -> PathBuf {
+    kotlin_settings_path().with_file_name("widget-data")
+}
+
+/// Copies the Kotlin app's local todo list into Dwell's own file. Part of
+/// the first-run import only; returns the note for migration.txt.
+pub fn import_local_todos(widget_data: &Path, data_dir: &Path) -> String {
+    use crate::widgets::todos::local;
+    let target = data_dir.join(local::FILE);
+    if target.exists() {
+        return format!("Local todos: {} already exists; nothing imported.", local::FILE);
+    }
+    match local::read_kotlin(widget_data) {
+        Ok(None) => "Local todos: the Kotlin app had no local list.".to_string(),
+        Ok(Some(tasks)) => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |age| age.as_millis() as i64);
+            match local::save(&target, &tasks, now) {
+                Ok(()) => format!("Local todos: imported {} task(s) into {}.", tasks.len(), local::FILE),
+                Err(error) => format!("Local todos: couldn't write {}: {error}", local::FILE),
+            }
+        }
+        Err(problem) => format!("Local todos: not imported, {problem}."),
+    }
 }
 
 pub struct Outcome {
@@ -141,7 +169,8 @@ pub fn from_kotlin(root: &Value, kotlin: &dyn SecretStore, dwell: &dyn SecretSto
     notes.push(
         "Not imported: profiles (replaced by layouts), dashboard modes, variants and border styles, the console grid \
          and widget order, the expenses and idle-counter widgets and their keys, backend sync settings, \
-         start-with-system (Dwell keeps its own login entry), and widget data under ~/.screensaver/widget-data."
+         start-with-system (Dwell keeps its own login entry), and widget data under ~/.screensaver/widget-data \
+         other than the local todo list (caches are rebuilt; the Todoist list comes from Todoist)."
             .to_string(),
     );
     Outcome { settings, notes }
@@ -337,6 +366,27 @@ mod tests {
         let empty = from_kotlin(&json!({}), &MemoryStore::default(), &MemoryStore::default());
         assert_eq!(empty.settings.location.city, FALLBACK_CITY);
         assert_eq!(empty.settings.active_layout, DEFAULT_LAYOUT);
+    }
+
+    #[test]
+    fn local_todos_are_imported_once_and_never_overwrite() {
+        use crate::widgets::todos::local;
+        let root = std::env::temp_dir().join(format!("dwell-migrate-todos-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (kotlin, dwell) = (root.join("widget-data"), root.join("dwell"));
+        assert!(import_local_todos(&kotlin, &dwell).contains("no local list"));
+
+        let folder = kotlin.join(local::KOTLIN_DIR);
+        std::fs::create_dir_all(&folder).unwrap();
+        let list = r#"[{"id":"todo-1","text":"Made-up chore","done":false,"createdAt":1,"updatedAt":1}]"#;
+        std::fs::write(folder.join(format!("{}.json", local::KOTLIN_KEY_HASH)), serde_json::to_string(list).unwrap()).unwrap();
+        let note = import_local_todos(&kotlin, &dwell);
+        assert!(note.contains("imported 1 task"), "{note}");
+        assert!(!note.contains("Made-up chore"), "task titles stay out of migration.txt");
+        assert_eq!(local::load(&dwell.join(local::FILE)).unwrap().unwrap()[0].title, "Made-up chore");
+
+        assert!(import_local_todos(&kotlin, &dwell).contains("already exists"));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

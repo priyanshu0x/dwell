@@ -2,9 +2,15 @@
 
 A widget is **a tile that is given a rectangle and data**. It owns its data
 refresh, its slice of settings and its view-model. It knows nothing about the
-window, the tray, the layout it sits in or the other tiles. The time + weather
-widget (`src/widgets/time_weather/`, `ui/widgets/time_weather.slint`) is the
-reference implementation.
+window, the tray, the layout it sits in or the other tiles. Two reference
+implementations:
+
+- **time + weather** (`src/widgets/time_weather/`, `ui/widgets/time_weather.slint`):
+  display only, fixed natural size, a network fetch with an on-disk cache.
+- **todos** (`src/widgets/todos/`, `ui/widgets/todos.slint`): fluid in its
+  tile, interactive (clicks, a text field), per-widget data files, a secret,
+  providers behind a testable HTTP seam, and every loading / empty / error
+  state. Start from this one for anything the user acts on.
 
 ## Where a widget lives
 
@@ -13,11 +19,11 @@ reference implementation.
 | Static facts (`WidgetSpec`) + behaviour (`impl Widget`) | `src/widgets/<name>.rs` or `src/widgets/<name>/mod.rs` |
 | Registration | `SPECS` and `create_all()` in `src/widgets/mod.rs` |
 | Slint tile + its global | `ui/widgets/<name>.slint` |
-| Host hook | one `if tile.widget == "<id>": <Name>Tile { ... }` line in the stage of `ui/app.slint`, plus re-exporting the widget's global there so Rust can reach it |
+| Host hook | one `if tile.widget == "<id>": <Name>Tile { ... }` line in the stage of `ui/app.slint`, plus re-exporting the widget's global (and its structs) there so Rust can reach them |
 
-Todos, Pomodoro and Calendar already have a `WidgetSpec` with
-`available: false`, and the built-in layouts (`src/builtin_layouts.json`)
-already contain tiles for them, drawn as placeholders. Porting one means:
+Pomodoro and Calendar already have a `WidgetSpec` with `available: false`,
+and the built-in layouts (`src/builtin_layouts.json`) already contain tiles
+for them, drawn as placeholders. Porting one means:
 move its spec next to the implementation, set `available: true`, give it real
 variants and minimum sizes, add it to `create_all()`, and add the tile line in
 `ui/app.slint`. Then adjust the built-in tiles if the minimums changed (the
@@ -29,11 +35,16 @@ tests will tell you).
 ```rust
 pub trait Widget {
     fn spec(&self) -> &'static WidgetSpec;
+    fn attach(&mut self, ui: &Dashboard, wake: &Wake) {}   // optional
     fn update(&mut self, env: &Env, tiles: &[TileUse], force: bool);
     fn render(&mut self, ui: &Dashboard, env: &Env, tiles: &[TileUse], full: bool);
 }
 ```
 
+- `attach` runs once per dashboard window (the window is created on first
+  show and then kept), before the first `update`. Connect your global's
+  callbacks here; see [Interaction](#interaction). Display-only widgets
+  leave it out.
 - `update` runs on the UI thread once a second while the dashboard is visible
   **and** the active layout has at least one tile of this widget, and again
   after the widget calls `env.wake.wake()`. Start background work here and
@@ -41,7 +52,7 @@ pub trait Widget {
 - `render` runs right after `update`. Push strings and models into the
   widget's Slint global. Setting an unchanged value is free; replacing a model
   is not, so only replace models when their data changed or when `full` is
-  set (new window or new layout).
+  set (new window, new layout, and every time the dashboard is shown).
 - Background threads must not touch Slint or the widget. Put the result in an
   `Arc<Mutex<..>>` inbox the widget owns, then call `env.wake.wake()`; the
   host calls `update` (drain the inbox there) and `render`.
@@ -58,7 +69,7 @@ pub trait Widget {
 | `options` | This widget's global slice, `widgets.<id>` in settings.json (things that are not per-tile, e.g. the todo provider). Empty object when absent. |
 | `secrets` | The secret store. Read a secret field with `secrets::resolve(env.secrets, value)`. |
 | `data_dir` | Dwell's data directory for caches and widget data; name files after your widget (`todos-*.json`). |
-| `persist` | False in `--dev` runs: write nothing to disk or the secret store. |
+| `persist` | False in `--dev` runs: write nothing to disk or the secret store (reading is fine). |
 | `wake` | `Send + Clone`; ask for another `update` + `render` from any thread. |
 
 ## Settings and secrets
@@ -78,8 +89,24 @@ pub trait Widget {
   `widgets.todos` (`provider`, `hideDone`, `sort`, `apiToken`),
   `widgets.calendar` (`provider`, `refreshInterval`, `heatmap`, `icsUrl`) and
   `widgets.pomodoro` (copied as-is) with the Kotlin names. Keep reading those
-  names or migrate them in your module. Kotlin widget *data*
-  (`~/.screensaver/widget-data/...`, e.g. local todos) was not imported.
+  names or migrate them in your module. Of the Kotlin widget *data*
+  (`~/.screensaver/widget-data/...`) only the local todo list is imported
+  (`migrate::import_local_todos`). If your widget needs Kotlin data, add a
+  function like it, called from `host::first_run`; never read
+  `~/.screensaver` anywhere else.
+- A secret that can't be resolved is a state of the tile, not an error in
+  settings.json: explain where it goes (`--dev` runs have an empty secret
+  store, so say that too) and offer `HostApi.open-settings()`.
+
+## Your own files
+
+- Name them after the widget (`todos-local.json`, `todos-todoist.json`) in
+  `env.data_dir`, and write them with `settings::store::write_atomic` so a
+  crash never leaves half a file.
+- Write nothing when `env.persist` is false; keep changes in memory.
+- A file you can't parse is the user's data: report it in the tile and never
+  write over it until it reads again (the todos widget drops its write
+  target entirely while its list file is broken).
 
 ## Size: the tile rectangle
 
@@ -97,7 +124,11 @@ rectangle. The contract:
    you never have to render into a too-small box.
 2. **Lay out inside the rectangle you are given.** Either:
    - **fluid** (recommended for lists, grids and calendars): use Slint layouts
-     and `width`/`height`; show more rows or columns when bigger; or
+     and `width`/`height`; show more rows or columns when bigger. Show whole
+     rows only: the todos list gives every line one height and snaps its
+     scroll viewport to a whole number of them; its quadrants show the rows
+     that fit plus "+N more". Fades over the panel don't work (the panel is
+     a gradient); or
    - **fixed natural size**: draw at one designed size and centre it in the
      tile, as time + weather does (604 x 748 / 670 / 580 / 640). Pick this
      only when the design is pixel-exact; the min size must cover it.
@@ -110,8 +141,11 @@ rectangle. The contract:
 
 - Import only `ui/widget_api.slint`: theme tokens `T`, `Mono`, `PulseDot`,
   `Panel` (the standard card with outline and scope corner), `Topbar`
-  (eyebrow, subtitle and the ⋮ button), `MenuButton`, and the `HostApi`
-  global. Don't import from `app.slint`.
+  (eyebrow, subtitle and the ⋮ button), `MenuButton`, `ToolButton` (a ⋮-sized
+  `+` / `×` button for the widget's own action, placed at
+  `x: parent.width - 68px` in the Topbar row), `PillButton` (text button),
+  `Field` (one-line text input, see below), and the `HostApi` global. Don't
+  import from `app.slint`.
 - Wrap your tile in `Panel` and start it with `Topbar` so every tile shares
   the same chrome. ⋮ calls `HostApi.menu()`, which switches to the next
   layout.
@@ -120,7 +154,50 @@ rectangle. The contract:
   tile's `slot` (0, 1, ... among tiles of the same widget), which the host
   passes in `TileData`.
 - The variant reaches the tile as an `int`: the index in your `variants`.
-- Colours come from `T` so a future light theme changes one place.
+- Colours come from `T` so a future light theme changes one place. `T.rose`
+  marks lateness and top priority; `T.amber` warnings; `T.mint` live/OK.
+
+## Interaction
+
+Mouse first: every action must work with clicks alone; keys are extras.
+
+- **Callbacks.** Declare them on your `<Name>View` global
+  (`callback complete(string);`). In `attach`, connect each to a closure that
+  only pushes an action onto a queue the widget owns
+  (`Rc<RefCell<Vec<Action>>>`) and calls `wake.wake()`. The next `update`
+  drains the queue and acts. Never borrow the widget from a callback: the
+  host may be inside `update`/`render` of another widget.
+- **Per-tile UI state** (which tile has a form open) lives in the widget and
+  is published as a value the tiles compare with their `slot`
+  (`TodosView.adding-slot == root.slot`).
+- **Network writes** go to a background thread like reads; show the change at
+  once, and roll it back with a message if the request fails. A list fetched
+  before a write must not undo it (the todos widget numbers writes and drops
+  older fetches).
+- **Destructive or real-account actions** get a short undo instead of a
+  confirmation dialog (todos: a completed task stays struck through with
+  UNDO for six seconds).
+- **Text input.** Use `Field`. While it has focus, keys go to the field, so
+  the window keys (Esc, V, F1, Ctrl+R) stand down by themselves. Esc in the
+  field calls `cancelled`: remove the field and call `HostApi.return-focus()`
+  so Esc hides the dashboard again. Focus it on appear
+  (`init => { field.focus-input(); }`). Close open fields on a `full`
+  render, so each show starts calm.
+- **Form UX.** Never disable a submit button because the input is invalid.
+  Let the press through, then show what's wrong and the fix next to the
+  field; keep the typed text when a submit fails.
+- **"Fix it in settings".** `HostApi.open-settings()` hides the dashboard and
+  opens settings.json in the user's editor (the `--dev` window stays). Hot
+  reload brings the change back into the widget.
+
+## States
+
+Every tile that loads data needs these, each with words that say what to do:
+loading (skeleton, no fake data), empty ("All clear"), unconfigured (what to
+add, where), credentials rejected, offline with nothing cached (Retry), and
+offline with an older copy (keep showing it, amber footer with its age and
+Retry). Problems that block the tile replace its body; problems with an
+older copy go in the footer.
 
 ## External widgets (later)
 

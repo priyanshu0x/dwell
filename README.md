@@ -8,7 +8,7 @@ This repository holds two implementations:
 
 | Path | What | Status |
 |---|---|---|
-| `/` (this directory) | Rust + [Slint](https://slint.dev) | Active. One widget so far, layouts ready for more; Windows only. |
+| `/` (this directory) | Rust + [Slint](https://slint.dev) | Active. Two widgets so far (time + weather, todos), layouts ready for more; Windows only. |
 | [`dwell-kt/`](dwell-kt/) | Kotlin / Compose Multiplatform (JVM) | The original, feature-complete app. Kept as the reference until the Rust version catches up. |
 
 ## Why the port
@@ -26,8 +26,8 @@ the same Windows 11 laptop (1920x1200, release builds):
 | Shipped size | bundled JVM runtime image | one 10.8 MB exe |
 
 The Kotlin column measures the full app with every widget; the Rust column
-measures the port with one widget, so the gap will narrow somewhat as
-widgets are added. The Kotlin CPU and paint times were not measured.
+was measured with the time + weather widget only, so the gap will narrow
+somewhat as widgets are added. The Kotlin CPU and paint times were not measured.
 
 What made the difference:
 
@@ -54,10 +54,10 @@ What made the difference:
 - Sized for the screen it is on, from 10" tablets to 32" monitors (see
   [Screen sizes](#screen-sizes)).
 - The dashboard shows a **layout**: a grid of widget tiles (see
-  [Layouts](#layouts)). One widget is ported, time + weather, in four
+  [Layouts](#layouts)). Two widgets are ported: time + weather, in four
   variants (Sidecar, Console, Clock, Weather) following
-  `mockups/combined-widget-v2`; tiles for widgets not ported yet draw as tidy
-  placeholders.
+  `mockups/combined-widget-v2`, and [todos](#todos); tiles for widgets not
+  ported yet draw as tidy placeholders.
 - Layouts switch by hand (tray, `V`, the ⋮ button) or by a weekly
   [schedule](#schedule), also while the dashboard is on screen.
 - Its own settings file, `%APPDATA%\Dwell\settings.json`, hot-reloaded when
@@ -80,13 +80,51 @@ What made the difference:
 
 Keys while the dashboard is open: `Esc` hide, `V` next layout, `Ctrl+R`
 refresh widgets, `F1` or `?` help. Right-click also hides it. The ⋮ button
-on a tile does the same as `V`.
+on a tile does the same as `V`. While a text field has focus (adding a
+task) keys go to the field; `Esc` closes the field, the next `Esc` hides the
+dashboard.
+
+## Todos
+
+A task list from a local file or Todoist, glanceable first: due dates group
+the list (overdue, today, upcoming, no date), Todoist's priority colours mark
+p1-p3, and the subtitle counts what's open and late.
+
+- **Variants** (tile option `variant`): `list` (default; min 7 x 6), `focus`
+  (the one task to do next, large, then a few more; min 7 x 6) and `matrix`
+  (Eisenhower: important = p1/p2, urgent = due today or earlier; min 10 x 8).
+  All are fluid: bigger tiles show more.
+- **Complete** a task with its circle (or MARK DONE in focus). It stays struck
+  through with UNDO for six seconds; in Todoist that is a close, and Undo a
+  reopen.
+- **Add** with `+`: type and press Enter or ADD. Todoist parses dates and
+  `p1`..`p4` itself ("Call Sam tomorrow p2"); the local list understands
+  `p1`..`p4` and a trailing `today` or `tomorrow`.
+- Todoist tasks whose text starts with `* ` are notes in Todoist: shown
+  without a circle, never counted or suggested. Subtasks roll up into a
+  count on their parent.
+- Every state says what to do: connect Todoist (where the token goes), token
+  rejected, filter rejected, can't reach Todoist (Retry), a list file that
+  doesn't read (left untouched until fixed), all clear. When Todoist is
+  unreachable the last list stays up with its age in an amber footer.
+- Todoist is read when the dashboard opens and every two minutes while it
+  is open; nothing is fetched while it is hidden.
+
+`widgets.todos` in settings.json:
+
+| Field | Meaning |
+|---|---|
+| `provider` | `"local"` (default) or `"todoist"` |
+| `apiToken` | Todoist token (Todoist > Settings > Integrations > Developer); moved into Credential Manager on save |
+| `filter` | Optional Todoist filter query, e.g. `"today \| overdue \| p1"`; all active tasks when absent |
+| `hideDone` | Hide completed local tasks (default `false`) |
+| `sort` | Order of undated tasks: `"manual"` (default: your Todoist order), `"newest"`, `"oldest"`, `"alphabetical"` |
 
 ## Not ported yet
 
-Settings UI, every widget but time + weather (todos, calendar and pomodoro
-are next; expenses and the idle counter are not planned), the WeatherAPI.com
-provider, external widgets, light theme, Linux and macOS.
+Settings UI, calendar and pomodoro (next), expenses and the idle counter
+(not planned), the WeatherAPI.com provider, editing or deleting tasks from
+the dashboard, external widgets, light theme, Linux and macOS.
 
 ## Settings
 
@@ -101,6 +139,8 @@ from `%LOCALAPPDATA%\Dwell`, where the Kotlin installer puts its program).
 |---|---|
 | `settings.json` | Settings, written atomically (temp file + rename). |
 | `weather-cache.json` | Last good weather reading. |
+| `todos-local.json` | The local task list (completed tasks are kept a week). |
+| `todos-todoist.json` | The last Todoist list, shown at once on the next launch and while offline. |
 | `migration.txt` | What the first-run import took from the Kotlin app and what it left. |
 
 ```jsonc
@@ -141,7 +181,8 @@ right-click preferences; the time + weather variant becomes the active
 layout; the todos, calendar and pomodoro options become `widgets.*` slices;
 the Todoist token and WeatherAPI.com key (from the Kotlin app's Credential
 Manager entries) and the calendar ICS URL (plain text in the Kotlin file) go
-into Credential Manager. It drops profiles, modes, variants, border styles,
+into Credential Manager; the Kotlin app's local todo list (from
+`~/.screensaver/widget-data`) becomes `todos-local.json`. It drops profiles, modes, variants, border styles,
 the console grid, the expenses and idle-counter widgets and their keys,
 backend sync settings and start-with-system. `migration.txt` lists exactly
 what happened. `--dev` runs import into memory only and touch no secret
@@ -152,8 +193,9 @@ store.
 A layout is a name and a list of tiles. Built-ins (in
 `src/builtin_layouts.json`): **Sidecar, Console, Clock, Weather** (the time +
 weather widget alone, in that variant) and **Everyday** (+ calendar, todos),
-**Focus** (clock + pomodoro, todos) and **Developer** (console + todos,
-calendar). The last three show placeholders until those widgets are ported.
+**Focus** (clock + pomodoro, todos in its focus variant) and **Developer**
+(console + todos, calendar). Calendar and pomodoro tiles show placeholders
+until those widgets are ported.
 
 ```json
 { "id": "night", "name": "Night", "tiles": [
@@ -247,6 +289,8 @@ src/stage.rs                how large the stage is drawn on a given screen
 src/widgets/mod.rs          the widget contract and registry
 src/widgets/time_weather/   the time + weather widget: weather providers,
                             cache, formatting
+src/widgets/todos/          the todos widget: local list, Todoist, ordering
+                            rules, view-model
 src/win.rs                  Win32: idle time, hotkey, fullscreen check, Run
                             key, display scale, single instance, open file
 ui/app.slint                the host: window, stage, tray

@@ -33,7 +33,7 @@
     "tiles": [
       { "widget": "time-weather", "col": 0, "row": 0, "cols": 13, "rows": 16, "options": { "variant": "sidecar" } },
       { "widget": "calendar", "col": 13, "row": 0, "cols": 11, "rows": 9 },
-      { "widget": "todos", "col": 13, "row": 9, "cols": 11, "rows": 7 }
+      { "widget": "todos", "col": 13, "row": 9, "cols": 11, "rows": 7, "options": { "variant": "list" } }
     ]
   },
   {
@@ -42,7 +42,7 @@
     "tiles": [
       { "widget": "time-weather", "col": 0, "row": 0, "cols": 13, "rows": 16, "options": { "variant": "clock" } },
       { "widget": "pomodoro", "col": 13, "row": 0, "cols": 11, "rows": 8 },
-      { "widget": "todos", "col": 13, "row": 8, "cols": 11, "rows": 8 }
+      { "widget": "todos", "col": 13, "row": 8, "cols": 11, "rows": 8, "options": { "variant": "focus" } }
     ]
   },
   {
@@ -50,7 +50,7 @@
     "name": "Developer",
     "tiles": [
       { "widget": "time-weather", "col": 0, "row": 0, "cols": 13, "rows": 16, "options": { "variant": "console" } },
-      { "widget": "todos", "col": 13, "row": 0, "cols": 11, "rows": 9 },
+      { "widget": "todos", "col": 13, "row": 0, "cols": 11, "rows": 9, "options": { "variant": "list" } },
       { "widget": "calendar", "col": 13, "row": 9, "cols": 11, "rows": 7 }
     ]
   }

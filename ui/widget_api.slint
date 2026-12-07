@@ -20,6 +20,8 @@ export global T {
     out property <color> mint-glow: #a9dfad6b;
     out property <color> blue: #8db5ff;
     out property <color> amber: #f7b35d;
+    // Lateness and top priority: warm, never alarm-red.
+    out property <color> rose: #f08a80;
     out property <color> rain: #777cff;
     out property <color> rain2: #bd79df;
     out property <string> mono: "JetBrains Mono";
@@ -31,6 +33,12 @@ export global T {
 export global HostApi {
     // The ⋮ button: the host switches to the next layout.
     callback menu();
+    // Hands the keyboard back to the dashboard's window keys (Esc hides,
+    // V, F1, Ctrl+R). Call it when a widget closes a focused Field.
+    callback return-focus();
+    // Hides the dashboard and opens settings.json in the user's editor, for
+    // "fix it in settings" buttons.
+    callback open-settings();
 }
 
 export component Mono inherits Text {
@@ -66,6 +74,115 @@ export component MenuButton inherits Rectangle {
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { HostApi.menu(); }
+    }
+}
+
+// A header button the size of ⋮, for a widget's own action. Place it at
+// `x: parent.width - 68px` in a Topbar-high row, left of ⋮.
+// glyph: 0 plus · 1 close.
+export component ToolButton inherits Rectangle {
+    in property <int> glyph: 0;
+    in property <bool> active: false;
+    callback clicked();
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: root.active ? #a9dfad66 : (ta.has-hover ? #969dad52 : #969dad38);
+    background: root.active ? #a9dfad14 : (ta.has-hover ? #ffffff0b : #ffffff05);
+    animate background, border-color { duration: 180ms; }
+    Path {
+        width: 12px;
+        height: 12px;
+        viewbox-width: 12;
+        viewbox-height: 12;
+        commands: root.glyph == 1 ? "M 2 2 L 10 10 M 10 2 L 2 10" : "M 6 1 L 6 11 M 1 6 L 11 6";
+        stroke: root.active ? T.mint : T.muted;
+        stroke-width: 1.8px;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A rounded text button for actions inside a tile ("Retry", "Add").
+// Never disable it for invalid input: let it run and show the error.
+export component PillButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    callback clicked();
+    height: 32px;
+    width: label.preferred-width + 28px;
+    border-radius: 16px;
+    border-width: 1px;
+    border-color: root.primary ? (ta.has-hover ? #a9dfad99 : #a9dfad5c) : (ta.has-hover ? #969dad5c : #969dad38);
+    background: root.primary ? (ta.has-hover ? #a9dfad2b : #a9dfad17) : (ta.has-hover ? #ffffff0d : #ffffff05);
+    animate background, border-color { duration: 160ms; }
+    label := Text {
+        text: root.text;
+        font-family: T.mono;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 1.1px;
+        color: root.primary ? T.mint : T.text;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// One-line text entry. While it has focus, keys go to the field and the
+// dashboard's window keys (Esc, V, F1, Ctrl+R) stand down. Esc calls
+// `cancelled`; the widget then removes the field and calls
+// HostApi.return-focus(). Enter calls `accepted`.
+export component Field inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    out property <bool> has-focus: input.has-focus;
+    callback accepted(string);
+    callback cancelled();
+    public function focus-input() {
+        input.focus();
+    }
+    height: 40px;
+    border-radius: 10px;
+    background: #ffffff08;
+    border-width: 1px;
+    border-color: input.has-focus ? #a9dfad80 : T.stroke-line;
+    animate border-color { duration: 160ms; }
+    if root.text == "": Text {
+        x: 14px;
+        width: parent.width - 28px;
+        height: parent.height;
+        vertical-alignment: center;
+        text: root.placeholder;
+        font-family: T.sans;
+        font-size: 14px;
+        color: T.faint;
+        overflow: elide;
+    }
+    input := TextInput {
+        x: 14px;
+        width: parent.width - 28px;
+        height: parent.height;
+        vertical-alignment: center;
+        single-line: true;
+        text <=> root.text;
+        font-family: T.sans;
+        font-size: 15px;
+        color: T.text-strong;
+        selection-background-color: #a9dfad59;
+        selection-foreground-color: T.text-strong;
+        accepted => { root.accepted(self.text); }
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.cancelled();
+                return accept;
+            }
+            reject
+        }
     }
 }
 

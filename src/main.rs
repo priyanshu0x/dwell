@@ -356,6 +356,25 @@ fn wire_dashboard(app: &Rc<App>, ui: &Dashboard) {
     };
     ui.global::<Host>().on_cycle_layout(cycle.clone());
     ui.global::<HostApi>().on_menu(cycle);
+    ui.global::<HostApi>().on_return_focus({
+        let ui = ui.as_weak();
+        move || {
+            if let Some(ui) = ui.upgrade() {
+                ui.invoke_focus_keys();
+            }
+        }
+    });
+    ui.global::<HostApi>().on_open_settings({
+        let app = Rc::downgrade(app);
+        move || {
+            if let Some(app) = app.upgrade() {
+                open_settings_from_dashboard(&app);
+            }
+        }
+    });
+    for widget in app.widgets.borrow_mut().iter_mut() {
+        widget.attach(ui, &app.wake);
+    }
     ui.global::<Host>().on_refresh({
         let app = Rc::downgrade(app);
         move || {
@@ -388,6 +407,21 @@ fn wire_dashboard(app: &Rc<App>, ui: &Dashboard) {
             CloseRequestResponse::KeepWindowShown
         }
     });
+}
+
+/// A widget's "Open settings.json": the dashboard is fullscreen and always
+/// on top, so it fades out first or the editor would open behind it. The
+/// `--dev` window is an ordinary one and stays.
+fn open_settings_from_dashboard(app: &Rc<App>) {
+    if app.launch.mode != LaunchMode::Dev {
+        if let Some(ui) = app.dashboard() {
+            ui.invoke_dismiss();
+        }
+    }
+    // `--dev` never creates the file; there is nothing to open then.
+    if app.settings_path.exists() {
+        win::open_in_editor(&app.settings_path);
+    }
 }
 
 fn finish_hide(app: &Rc<App>) {

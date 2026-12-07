@@ -15,10 +15,11 @@ import "fonts/InterTight-Bold.ttf";
 
 import { T, HostApi, Mono } from "widget_api.slint";
 import { TimeWeatherTile, TimeWeatherView, WeatherData, ForecastDay } from "widgets/time_weather.slint";
+import { TodosTile, TodosView, TodoRow, TodoCell, TodoNotice } from "widgets/todos.slint";
 import { PlaceholderTile } from "widgets/placeholder.slint";
 
 // Re-exported so Rust can reach them.
-export { HostApi, TimeWeatherView, WeatherData, ForecastDay }
+export { HostApi, TimeWeatherView, WeatherData, ForecastDay, TodosView, TodoRow, TodoCell, TodoNotice }
 
 // One tile of the active layout, already in design pixels.
 export struct TileData {
@@ -111,6 +112,12 @@ export component Dashboard inherits Window {
         close-timer.running = false;
         root.help = false;
         root.shown = true;
+        keys.focus();
+    }
+
+    // Window keys work again after a widget's text field closes.
+    public function focus-keys() {
+        keys.focus();
     }
 
     init => { root.shown = true; }
@@ -208,6 +215,12 @@ export component Dashboard inherits Window {
                     height: tile.height;
                     variant: tile.variant;
                 }
+                if tile.widget == "todos": TodosTile {
+                    width: tile.width;
+                    height: tile.height;
+                    variant: tile.variant;
+                    slot: tile.slot;
+                }
                 if tile.widget == "placeholder": PlaceholderTile {
                     width: tile.width;
                     height: tile.height;
@@ -241,7 +254,7 @@ export component Dashboard inherits Window {
             TouchArea { clicked => { root.help = false; } }
             Rectangle {
                 width: 420px;
-                height: 250px;
+                height: 278px;
                 border-radius: 16px;
                 border-width: 1px;
                 border-color: T.stroke-soft;
@@ -256,6 +269,7 @@ export component Dashboard inherits Window {
                     HelpRow { keys: "Ctrl+R"; what: "Refresh widgets"; }
                     HelpRow { keys: "Ctrl+X / Ctrl+Q"; what: "Hide the dashboard"; }
                     HelpRow { keys: "F1 / ?"; what: "Toggle this help"; }
+                    HelpRow { keys: "Esc (in a field)"; what: "Close the field; keys work again"; }
                     HelpRow { keys: "Ctrl+Alt+Space"; what: "Show from anywhere"; }
                 }
             }

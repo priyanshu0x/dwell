@@ -29,7 +29,6 @@ pub fn referenced_id(value: &Value) -> Option<&str> {
 
 /// Reads a secret named by a reference. Plain strings are returned as-is so
 /// a value typed into settings.json by hand works before it is sealed.
-#[allow(dead_code, reason = "how widgets read their secrets; first used by todos and calendar")]
 pub fn resolve(store: &dyn SecretStore, value: &Value) -> Result<Option<String>, String> {
     match value {
         Value::String(text) => Ok(Some(text.clone())),

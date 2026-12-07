@@ -1,0 +1,697 @@
+// Todos widget. Fluid: every variant lays out inside the tile it is given
+// and shows as many rows as fit. Filled by src/widgets/todos.
+
+import { T, HostApi, Mono, Panel, Topbar, ToolButton, PillButton, Field } from "../widget_api.slint";
+
+export struct TodoRow {
+    // 0 task · 1 section header
+    kind: int,
+    id: string,
+    title: string,
+    // Due label for tasks; the count for headers.
+    meta: string,
+    // 0 calm · 1 today · 2 late
+    tone: int,
+    // Todoist scale: 4 = p1 (urgent) ... 1 = p4 (normal)
+    priority: int,
+    subtasks: int,
+    done: bool,
+    // Just completed: struck through, with Undo.
+    undoable: bool,
+    // A request for this task is in flight.
+    busy: bool,
+    // A note that can't be completed (Todoist's "* " tasks): no check box.
+    note: bool,
+}
+
+export struct TodoCell {
+    label: string,
+    // 0 do · 1 schedule · 2 delegate · 3 drop
+    tone: int,
+    count: int,
+    rows: [TodoRow],
+}
+
+export struct TodoNotice {
+    title: string,
+    body: string,
+    // Button labels ("" for none) and what they do: 1 retry · 2 open settings.json
+    action: string,
+    action-id: int,
+    second: string,
+    second-id: int,
+}
+
+// One instance serves every todos tile: tiles differ only by variant, and
+// by `slot` for the add field (one tile at a time).
+export global TodosView {
+    // 0 tasks · 1 loading · 2 notice · 3 all clear
+    in property <int> state;
+    in property <string> eyebrow: "TODOS";
+    in property <string> subtitle;
+    // 0 live · 1 showing an older list · 2 needs attention
+    in property <int> dot;
+    in property <[TodoRow]> rows;
+    in property <bool> has-next;
+    in property <TodoRow> next;
+    in property <[TodoRow]> then;
+    in property <[TodoCell]> cells;
+    in property <TodoNotice> notice;
+    in property <string> empty-title;
+    in property <string> empty-body;
+    // Footer line: an older list or a failed write. Empty when all is well.
+    in property <string> status;
+    // 0 none · 1 retry
+    in property <int> status-action;
+    in property <int> adding-slot: -1;
+    in-out property <string> draft;
+    in property <string> draft-error;
+    in property <bool> draft-busy;
+    in property <string> draft-hint;
+    callback complete(string);
+    callback undo(string);
+    callback open-add(int);
+    callback cancel-add();
+    callback submit-add(string);
+    callback act(int);
+}
+
+global Tones {
+    public pure function due(tone: int) -> color {
+        return tone == 2 ? T.rose : (tone == 1 ? T.mint : T.muted);
+    }
+    // p1 rose · p2 amber · p3 blue · p4 unmarked, as in Todoist.
+    public pure function priority(priority: int) -> color {
+        return priority == 4 ? T.rose : (priority == 3 ? T.amber : (priority == 2 ? T.blue : transparent));
+    }
+    public pure function quadrant(tone: int) -> color {
+        return tone == 0 ? T.rose : (tone == 1 ? T.blue : (tone == 2 ? T.amber : T.faint));
+    }
+}
+
+// The round completion box. Hovering shows the tick it will set.
+component Check inherits Rectangle {
+    in property <bool> done;
+    in property <bool> hover;
+    in property <length> size: 18px;
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    background: root.done ? T.mint : (root.hover ? #a9dfad14 : transparent);
+    border-width: root.done ? 0px : 1.5px;
+    border-color: root.hover ? T.mint : #969dad8c;
+    animate background, border-color { duration: 140ms; }
+    if root.done || root.hover: Path {
+        width: root.size * 0.62;
+        height: root.size * 0.62;
+        viewbox-width: 12;
+        viewbox-height: 12;
+        commands: "M 1.5 6.5 L 4.8 9.6 L 10.5 2.6";
+        stroke: root.done ? T.panel : T.mint;
+        stroke-width: 2px;
+    }
+}
+
+// A struck-through look for completed rows (Slint text has no decoration).
+component Strike inherits Rectangle {
+    in property <length> length;
+    height: 1.5px;
+    width: root.length;
+    background: #969dadaa;
+}
+
+component UndoChip inherits Rectangle {
+    in property <string> id;
+    width: label.preferred-width + 20px;
+    height: 24px;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: ta.has-hover ? #a9dfad99 : #a9dfad59;
+    background: ta.has-hover ? #a9dfad29 : #a9dfad14;
+    label := Mono {
+        text: "UNDO";
+        color: T.mint;
+        font-size: 10.5px;
+        font-weight: 700;
+        letter-spacing: 1.5px;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { TodosView.undo(root.id); }
+    }
+}
+
+// One task: priority mark, check, title, and the due label (or Undo).
+component TaskLine inherits Rectangle {
+    in property <TodoRow> item;
+    in property <length> text-size: 15px;
+    in property <length> check-size: 18px;
+    // Narrow quadrants drop the due label: the title matters more.
+    in property <bool> show-meta: true;
+    height: 36px;
+    property <length> right-width: item.undoable ? undo.width : (meta.text == "" || !root.show-meta ? 0px : meta.preferred-width);
+    Rectangle {
+        x: -6px;
+        width: parent.width + 12px;
+        border-radius: 8px;
+        background: hover.has-hover ? #ffffff07 : transparent;
+        animate background { duration: 140ms; }
+    }
+    hover := TouchArea { }
+    Rectangle {
+        x: 0px;
+        width: 3px;
+        height: 16px;
+        border-radius: 1.5px;
+        background: item.done ? transparent : Tones.priority(item.priority);
+    }
+    if item.note: Rectangle {
+        x: 12px + root.check-size / 2 - 4px;
+        width: 8px;
+        height: 1.5px;
+        background: T.faint;
+    }
+    if !item.note: Check {
+        x: 12px;
+        size: root.check-size;
+        done: item.done;
+        hover: tick.has-hover && !item.done;
+        opacity: item.busy ? 0.55 : 1;
+    }
+    tick := TouchArea {
+        x: 4px;
+        width: root.check-size + 18px;
+        enabled: !item.note;
+        mouse-cursor: item.note ? MouseCursor.default : MouseCursor.pointer;
+        clicked => {
+            if (item.undoable) {
+                TodosView.undo(item.id);
+            } else if (!item.done) {
+                TodosView.complete(item.id);
+            }
+        }
+    }
+    title := Text {
+        x: 12px + root.check-size + 12px;
+        width: parent.width - self.x - root.right-width - (root.right-width > 0 ? 12px : 0px);
+        text: item.title;
+        font-family: T.sans;
+        font-size: root.text-size;
+        color: item.done ? T.faint : (item.note ? T.muted : T.text);
+        overflow: elide;
+        vertical-alignment: center;
+    }
+    if item.done: Strike {
+        x: title.x;
+        length: min(title.preferred-width, title.width);
+    }
+    if item.subtasks > 0 && !item.undoable: Mono {
+        x: title.x + min(title.preferred-width, title.width) + 8px;
+        visible: self.x + self.preferred-width < parent.width - root.right-width - 12px;
+        text: item.subtasks + " sub";
+        color: T.faint;
+        font-size: 10.5px;
+        vertical-alignment: center;
+    }
+    meta := Mono {
+        x: parent.width - self.preferred-width;
+        visible: !item.undoable && root.show-meta;
+        text: item.meta;
+        color: Tones.due(item.tone);
+        font-size: 11.5px;
+        vertical-alignment: center;
+    }
+    undo := UndoChip {
+        x: parent.width - self.width;
+        visible: item.undoable;
+        id: item.id;
+    }
+}
+
+component HeaderLine inherits Rectangle {
+    in property <string> label;
+    in property <string> count;
+    in property <int> tone;
+    height: 36px;
+    label := Mono {
+        x: 0px;
+        y: parent.height - self.height - 6px;
+        text: root.label;
+        color: root.tone == 2 ? T.rose : (root.tone == 1 ? T.mint : T.faint);
+        font-size: 10px;
+        letter-spacing: 2.2px;
+    }
+    count := Mono {
+        x: label.preferred-width + 8px;
+        y: label.y;
+        text: root.count;
+        color: T.faint;
+        font-size: 10px;
+    }
+    Rectangle {
+        x: count.x + count.preferred-width + 12px;
+        y: label.y + label.height / 2;
+        width: max(0px, parent.width - self.x);
+        height: 1px;
+        background: T.stroke-line;
+    }
+}
+
+component ListLine inherits Rectangle {
+    in property <TodoRow> item;
+    // A header with nothing visible under it is left blank.
+    in property <bool> orphan;
+    height: 36px;
+    if item.kind == 1 && !root.orphan: HeaderLine {
+        label: root.item.title;
+        count: root.item.meta;
+        tone: root.item.tone;
+    }
+    if item.kind == 0: TaskLine { item: root.item; }
+}
+
+// ── LIST ────────────────────────────────────────────────────────────
+
+// Every line is one step high, and the viewport is a whole number of steps,
+// so at rest no row is ever cut in half. The wheel scrolls the rest.
+component ListBody inherits Rectangle {
+    property <length> step: 36px;
+    flick := Flickable {
+        y: 0px;
+        height: max(root.step, floor(root.height / root.step) * root.step);
+        content-height: TodosView.rows.length * root.step;
+        VerticalLayout {
+            width: flick.width;
+            alignment: start;
+            for row[index] in TodosView.rows: ListLine {
+                item: row;
+                orphan: abs((index + 1) * root.step + flick.content-y - flick.height) < 1px;
+            }
+        }
+    }
+    // A slim thumb in the panel's padding says there is more, and where.
+    if flick.content-height > flick.height: Rectangle {
+        x: root.width + 9px;
+        width: 3px;
+        height: max(18px, flick.height * flick.height / flick.content-height);
+        y: flick.y + (0px - flick.content-y) / (flick.content-height - flick.height) * (flick.height - self.height);
+        border-radius: 1.5px;
+        background: #969dad47;
+    }
+}
+
+// ── FOCUS ───────────────────────────────────────────────────────────
+
+component FocusBody inherits Rectangle {
+    property <TodoRow> next: TodosView.next;
+    // The hero takes the whole body when no "then" row would fit below it.
+    property <bool> room-for-then: TodosView.then.length > 0 && root.height - 152px - 6px >= 36px + 36px;
+    property <length> hero-height: root.room-for-then ? 152px : root.height;
+    hero := Rectangle {
+        y: 0px;
+        height: root.hero-height;
+        border-radius: 16px;
+        background: @linear-gradient(180deg, #a9dfad12 0%, #ffffff04 100%);
+        Rectangle {
+            border-radius: 16px;
+            background: @radial-gradient(circle 240px at parent.width * 0.9 0px, #a9dfad1f 0%, #a9dfad00 70%);
+        }
+        Rectangle {
+            border-radius: 16px;
+            border-width: 1px;
+            border-color: #a9dfad38;
+        }
+        Mono {
+            x: 18px;
+            y: 16px;
+            text: "UP NEXT";
+            color: T.mint;
+            font-size: 10px;
+            letter-spacing: 2.2px;
+        }
+        Mono {
+            x: parent.width - 18px - self.preferred-width;
+            y: 15px;
+            text: next.undoable ? "" : next.meta;
+            color: Tones.due(next.tone);
+            font-size: 11.5px;
+        }
+        Rectangle {
+            x: 18px;
+            y: 38px;
+            width: 3px;
+            height: 22px;
+            border-radius: 1.5px;
+            background: next.done ? transparent : Tones.priority(next.priority);
+        }
+        hero-title := Text {
+            x: next.priority > 1 ? 30px : 18px;
+            y: 34px;
+            width: parent.width - self.x - 18px;
+            height: parent.height - 34px - 50px;
+            text: next.title;
+            font-family: T.sans;
+            font-size: root.hero-height > 200px ? 30px : 24px;
+            font-weight: 500;
+            color: next.done ? T.faint : T.text-strong;
+            wrap: word-wrap;
+            overflow: elide;
+        }
+        if next.done: Strike {
+            x: hero-title.x;
+            y: hero-title.y + hero-title.font-size * 0.62;
+            length: min(hero-title.preferred-width, hero-title.width);
+        }
+        HorizontalLayout {
+            x: 18px;
+            y: parent.height - 14px - 32px;
+            height: 32px;
+            spacing: 12px;
+            alignment: start;
+            if !next.undoable: PillButton {
+                text: "MARK DONE";
+                primary: true;
+                clicked => { TodosView.complete(next.id); }
+            }
+            if next.undoable: PillButton {
+                text: "UNDO";
+                clicked => { TodosView.undo(next.id); }
+            }
+            if next.subtasks > 0: Mono {
+                text: next.subtasks == 1 ? "1 subtask" : next.subtasks + " subtasks";
+                color: T.faint;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+        }
+    }
+    if root.room-for-then: Rectangle {
+        y: root.hero-height + 6px;
+        height: root.height - self.y;
+        HeaderLine {
+            y: 0px;
+            label: "THEN";
+        }
+        for row[index] in TodosView.then: TaskLine {
+            y: 36px + index * 36px;
+            item: row;
+            visible: 36px + (index + 1) * 36px <= parent.height;
+        }
+    }
+}
+
+// ── MATRIX ──────────────────────────────────────────────────────────
+
+component CompactLine inherits Rectangle {
+    in property <TodoRow> item;
+    height: 28px;
+    TaskLine {
+        height: 28px;
+        item: root.item;
+        text-size: 13.5px;
+        check-size: 15px;
+        show-meta: root.width >= 300px;
+    }
+}
+
+component Quadrant inherits Rectangle {
+    in property <TodoCell> cell;
+    property <int> fits: max(0, floor((root.height - 44px) / 28px));
+    property <int> shown: cell.count > root.fits ? max(0, root.fits - 1) : min(root.fits, cell.rows.length);
+    border-radius: 12px;
+    background: #ffffff04;
+    border-width: 1px;
+    border-color: T.stroke-line;
+    clip: true;
+    Rectangle {
+        x: 14px;
+        y: 17px;
+        width: 6px;
+        height: 6px;
+        border-radius: 3px;
+        background: Tones.quadrant(cell.tone);
+    }
+    Mono {
+        x: 27px;
+        y: 13px;
+        text: cell.label;
+        color: cell.tone == 3 ? T.muted : Tones.quadrant(cell.tone);
+        font-size: 10px;
+        letter-spacing: 2px;
+    }
+    Mono {
+        x: parent.width - 14px - self.preferred-width;
+        y: 13px;
+        text: cell.count;
+        color: T.faint;
+        font-size: 10.5px;
+    }
+    if cell.count == 0: Mono {
+        x: 14px;
+        y: 40px;
+        text: "—";
+        color: T.faint;
+        font-size: 13px;
+    }
+    for row[index] in cell.rows: CompactLine {
+        x: 14px;
+        y: 38px + index * 28px;
+        width: parent.width - 28px;
+        item: row;
+        visible: index < root.shown;
+    }
+    if cell.count > root.shown && root.fits > 0: Mono {
+        x: 14px + 12px + 15px + 12px;
+        y: 38px + root.shown * 28px + 7px;
+        text: "+" + (cell.count - root.shown) + " more";
+        color: T.faint;
+        font-size: 10.5px;
+    }
+}
+
+component MatrixBody inherits GridLayout {
+    spacing: 10px;
+    Row {
+        Quadrant { cell: TodosView.cells[0]; }
+        Quadrant { cell: TodosView.cells[1]; }
+    }
+    Row {
+        Quadrant { cell: TodosView.cells[2]; }
+        Quadrant { cell: TodosView.cells[3]; }
+    }
+}
+
+// ── states ──────────────────────────────────────────────────────────
+
+component NoticeBody inherits VerticalLayout {
+    alignment: center;
+    spacing: 10px;
+    Text {
+        text: TodosView.notice.title;
+        font-family: T.sans;
+        font-size: 19px;
+        font-weight: 600;
+        color: T.text-strong;
+        wrap: word-wrap;
+    }
+    Text {
+        text: TodosView.notice.body;
+        font-family: T.sans;
+        font-size: 13.5px;
+        color: T.muted;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        padding-top: 6px;
+        spacing: 10px;
+        alignment: start;
+        if TodosView.notice.action != "": PillButton {
+            text: TodosView.notice.action.to-uppercase();
+            primary: true;
+            clicked => { root.run(TodosView.notice.action-id); }
+        }
+        if TodosView.notice.second != "": PillButton {
+            text: TodosView.notice.second.to-uppercase();
+            clicked => { root.run(TodosView.notice.second-id); }
+        }
+    }
+    function run(action: int) {
+        if (action == 2) {
+            HostApi.open-settings();
+        } else {
+            TodosView.act(action);
+        }
+    }
+}
+
+component LoadingBody inherits Rectangle {
+    for line[index] in [0.72, 0.5, 0.64, 0.4, 0.58, 0.46]: Rectangle {
+        x: 30px;
+        y: 12px + index * 38px;
+        width: (parent.width - 30px) * line;
+        height: 12px;
+        visible: (index + 1) * 38px <= parent.height - 24px;
+        border-radius: 6px;
+        background: #ffffff09;
+    }
+    for line[index] in [0, 1, 2, 3, 4, 5]: Rectangle {
+        x: 0px;
+        y: 9px + index * 38px;
+        width: 18px;
+        height: 18px;
+        visible: (index + 1) * 38px <= parent.height - 24px;
+        border-radius: 9px;
+        border-width: 1.5px;
+        border-color: #969dad2e;
+    }
+    Mono {
+        y: parent.height - self.height;
+        x: 0px;
+        text: "Loading tasks…";
+        font-family: T.sans;
+        font-size: 13px;
+        color: T.faint;
+    }
+}
+
+component ClearBody inherits VerticalLayout {
+    alignment: center;
+    spacing: 8px;
+    HorizontalLayout {
+        alignment: center;
+        Check {
+            size: 34px;
+            done: true;
+        }
+    }
+    Text {
+        text: TodosView.empty-title;
+        font-family: T.sans;
+        font-size: 24px;
+        font-weight: 500;
+        color: T.text-strong;
+        horizontal-alignment: center;
+    }
+    Text {
+        text: TodosView.empty-body;
+        font-family: T.sans;
+        font-size: 13.5px;
+        color: T.muted;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+}
+
+component AddRow inherits VerticalLayout {
+    spacing: 6px;
+    HorizontalLayout {
+        spacing: 8px;
+        field := Field {
+            horizontal-stretch: 1;
+            text <=> TodosView.draft;
+            placeholder: TodosView.draft-busy ? "Adding…" : TodosView.draft-hint;
+            accepted(text) => { TodosView.submit-add(text); }
+            cancelled => {
+                TodosView.cancel-add();
+                HostApi.return-focus();
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            PillButton {
+                text: TodosView.draft-busy ? "ADDING…" : "ADD";
+                primary: true;
+                clicked => { TodosView.submit-add(TodosView.draft); }
+            }
+        }
+    }
+    if TodosView.draft-error != "": Text {
+        text: TodosView.draft-error;
+        font-family: T.sans;
+        font-size: 12.5px;
+        color: T.amber;
+        wrap: word-wrap;
+    }
+    init => { field.focus-input(); }
+}
+
+component StatusLine inherits Rectangle {
+    height: 18px;
+    Text {
+        x: 0px;
+        width: parent.width - (TodosView.status-action == 1 ? retry.preferred-width + 14px : 0px);
+        text: TodosView.status;
+        font-family: T.sans;
+        font-size: 11px;
+        color: T.amber;
+        overflow: elide;
+        vertical-alignment: center;
+    }
+    retry := Rectangle {
+        x: parent.width - self.width;
+        width: retry-label.preferred-width;
+        visible: TodosView.status-action == 1;
+        retry-label := Mono {
+            text: "RETRY";
+            color: ta.has-hover ? T.text-strong : T.mint;
+            font-size: 10.5px;
+            font-weight: 700;
+            letter-spacing: 1.4px;
+        }
+        ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { TodosView.act(1); }
+        }
+    }
+}
+
+// The tile. variant: 0 list · 1 focus · 2 matrix (SPEC order).
+export component TodosTile inherits Rectangle {
+    in property <int> variant;
+    in property <int> slot;
+    property <bool> adding: TodosView.adding-slot == root.slot;
+    Panel {
+        VerticalLayout {
+            padding-top: 24px;
+            padding-left: 22px;
+            padding-right: 22px;
+            padding-bottom: 22px;
+            spacing: 14px;
+            Rectangle {
+                height: 36px;
+                Topbar {
+                    eyebrow: TodosView.eyebrow;
+                    place: TodosView.subtitle;
+                    tint: TodosView.dot == 0 ? T.mint : (TodosView.dot == 1 ? T.amber : T.faint);
+                    glow: TodosView.dot == 0 ? T.mint-glow : (TodosView.dot == 1 ? #f7b35d55 : transparent);
+                }
+                if TodosView.state != 2: ToolButton {
+                    x: parent.width - 68px;
+                    y: 0px;
+                    glyph: root.adding ? 1 : 0;
+                    active: root.adding;
+                    clicked => {
+                        if (root.adding) {
+                            TodosView.cancel-add();
+                            HostApi.return-focus();
+                        } else {
+                            TodosView.open-add(root.slot);
+                        }
+                    }
+                }
+            }
+            if root.adding && TodosView.state != 2: AddRow { }
+            Rectangle {
+                vertical-stretch: 1;
+                if TodosView.state == 0 && root.variant == 0: ListBody { }
+                if TodosView.state == 0 && root.variant == 1 && TodosView.has-next: FocusBody { }
+                if TodosView.state == 0 && root.variant == 1 && !TodosView.has-next: ClearBody { }
+                if TodosView.state == 0 && root.variant == 2: MatrixBody { }
+                if TodosView.state == 1: LoadingBody { }
+                if TodosView.state == 2: NoticeBody { }
+                if TodosView.state == 3: ClearBody { }
+            }
+            if TodosView.status != "": StatusLine { }
+        }
+    }
+}

@@ -66,6 +66,7 @@ fn first_run(app: &Rc<App>) -> (Settings, Option<String>) {
     let outcome = migrate::from_kotlin(&root, &crate::secrets::CredentialStore::kotlin(), app.secrets.as_ref());
     let mut notes = vec![format!("Imported once from {}.", kotlin_path.display())];
     notes.extend(outcome.notes);
+    notes.push(migrate::import_local_todos(&migrate::kotlin_widget_data_path(), &app.data_dir));
     let problem = write_first(app, &outcome.settings, &notes);
     (outcome.settings, problem)
 }
@@ -400,7 +401,7 @@ mod tests {
     fn unported_widgets_become_named_placeholders() {
         let tiles = placements(&builtin("everyday"));
         let kinds: Vec<(&str, &str)> = tiles.iter().map(|tile| (tile.widget.as_str(), tile.title.as_str())).collect();
-        assert_eq!(kinds, [("time-weather", "Time + weather"), ("placeholder", "Calendar"), ("placeholder", "Todos")]);
+        assert_eq!(kinds, [("time-weather", "Time + weather"), ("placeholder", "Calendar"), ("todos", "Todos")]);
         assert_eq!((tiles[1].x, tiles[1].width), (624.0, 508.0));
     }
 
