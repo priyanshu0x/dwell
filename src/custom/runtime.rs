@@ -5,10 +5,10 @@
 //! visible, and fills its tiles. Runs on the UI thread from the host's
 //! pump; background work reports back through `Wake`.
 
-use super::manifest::{Manifest, Source};
+use super::manifest::{self, Manifest, Run, Source};
 use super::problem::Problem;
 use super::slint_rt::{self, Compiled, Hooks};
-use super::{mapping, runner, Installed, RunContext, Signature};
+use super::{mapping, runner, script, Installed, RunContext, Signature};
 use crate::secrets::SecretStore;
 use crate::widgets::Wake;
 use crate::{CustomLine, CustomSecretAsk, CustomTileState};
@@ -179,9 +179,17 @@ struct WidgetRt {
     failure: Option<(String, String)>,
     failures: u32,
     next_run: Option<Instant>,
-    running: Option<Pending<RunResult>>,
-    action: Option<(String, Pending<Result<(), String>>, bool)>,
+    /// The data run in progress, and whether it is a script.
+    running: Option<(Pending<RunResult>, bool)>,
+    /// The action in progress: name, result, refresh afterwards, whether it is a script.
+    action: Option<(String, Pending<Result<(), String>>, bool, bool)>,
     note: Option<String>,
+    /// Whether the crash breadcrumb was looked for (once per process).
+    looked_for_crash: bool,
+    /// A script of it was running when Dwell last stopped: wait for RETRY.
+    paused: bool,
+    /// Scripts of it are running (data, action): the breadcrumb stays while any is.
+    scripts_running: u32,
 }
 
 impl WidgetRt {
@@ -202,6 +210,9 @@ impl WidgetRt {
             running: None,
             action: None,
             note: None,
+            looked_for_crash: false,
+            paused: false,
+            scripts_running: 0,
         }
     }
 
@@ -240,7 +251,7 @@ impl WidgetRt {
     fn refresh_interval(&self) -> Option<Duration> {
         match &self.manifest()?.source {
             Source::None => None,
-            Source::File { refresh, .. } | Source::Command { refresh, .. } | Source::Url { refresh, .. } => Some(*refresh),
+            Source::File { refresh, .. } | Source::Command { refresh, .. } | Source::Url { refresh, .. } | Source::Script { refresh, .. } => Some(*refresh),
         }
     }
 
@@ -439,6 +450,11 @@ impl CustomHost {
                 }
                 // Retry: look at the files again and start over where it failed.
                 let widget = &mut self.widgets[index];
+                if widget.paused {
+                    widget.paused = false;
+                    widget.failure = None;
+                    super::mark_running(&super::cache_dir(context.data_dir, context.persist, widget.id()), false);
+                }
                 widget.reload();
                 if matches!(widget.preflight, Preflight::Failed(_)) {
                     widget.preflight = Preflight::NotStarted;
@@ -526,6 +542,18 @@ impl CustomHost {
         let Some(compiled) = widget.compiled() else {
             return loading_state(&name, &format!("Loading {name}…"));
         };
+        if manifest.unsupported_here() {
+            return unsupported_state(widget, manifest);
+        }
+        if widget.paused {
+            return problem_state(
+                &name,
+                &format!("{name} is paused"),
+                "Dwell stopped while this widget's script was running, the last time it ran. To be safe it wasn't started again.\n\nPress RETRY to run it. If Dwell stops again, remove the widget from the layout and report the problem with its files.",
+                ("Retry", 1),
+                ("Open folder", 2),
+            );
+        }
         if manifest.needs_approval() && !self.is_approved(index, context) {
             return approval_state(widget, manifest, context);
         }
@@ -533,10 +561,15 @@ impl CustomHost {
         if !missing.is_empty() {
             let mut state = base_state(&name, 4, 1);
             state.title = format!("{name} needs {}", if missing.len() == 1 { "a secret" } else { "secrets" }).into();
+            let only_to = match &manifest.source {
+                Source::Url { request, .. } => format!(" (sent only to {})", request.host),
+                _ if manifest.uses_scripts() && !manifest.runs_commands() => format!(" (sent only to {})", manifest.network.join(", ")),
+                _ => String::new(),
+            };
             state.body = format!(
                 "Saved in Windows Credential Manager (as Dwell:widget.{}.NAME), never in the widget folder or settings.json, and used only by this widget{}.{}{}",
                 widget.id(),
-                manifest.url().map(|request| format!(" (sent only to {})", request.host)).unwrap_or_default(),
+                only_to,
                 if context.persist { "" } else { " This --dev window keeps it in memory only." },
                 widget.note.as_ref().map(|note| format!("\n{note}")).unwrap_or_default()
             )
@@ -605,6 +638,11 @@ fn advance(widget: &mut WidgetRt, context: &Context, approved: bool, preflight: 
     if widget.manifest().is_none() || widget.fingerprint.is_err() {
         return;
     }
+    let cache = super::cache_dir(context.data_dir, context.persist, widget.id());
+    if !widget.looked_for_crash {
+        widget.looked_for_crash = true;
+        widget.paused = widget.manifest().is_some_and(Manifest::uses_scripts) && super::was_running(&cache);
+    }
     // A child process compiles and renders the widget first: if that
     // crashes, only the child goes.
     if let Preflight::NotStarted = widget.preflight {
@@ -643,6 +681,9 @@ fn advance(widget: &mut WidgetRt, context: &Context, approved: bool, preflight: 
     if !missing_secrets(widget.id(), &manifest, context.secrets).is_empty() {
         return;
     }
+    if widget.paused || manifest.unsupported_here() {
+        return;
+    }
     let now = Instant::now();
     for request in widget.shared.take_requests() {
         match request {
@@ -653,9 +694,12 @@ fn advance(widget: &mut WidgetRt, context: &Context, approved: bool, preflight: 
         }
     }
     // An action finished: say so if it failed, then refresh if it asked to.
-    let finished = widget.action.as_ref().and_then(|(_, pending, _)| pending.lock().ok().and_then(|mut slot| slot.take()));
+    let finished = widget.action.as_ref().and_then(|(_, pending, _, _)| pending.lock().ok().and_then(|mut slot| slot.take()));
     if let Some(result) = finished {
-        let (name, _, refresh) = widget.action.take().unwrap_or_default();
+        let (name, _, refresh, scripted) = widget.action.take().unwrap_or_default();
+        if scripted {
+            script_finished(widget, &cache);
+        }
         match result {
             Ok(()) => {
                 widget.note = None;
@@ -666,9 +710,11 @@ fn advance(widget: &mut WidgetRt, context: &Context, approved: bool, preflight: 
             Err(why) => widget.note = Some(format!("Action \"{name}\" failed: {why}")),
         }
     }
-    let finished = widget.running.as_ref().and_then(|pending| pending.lock().ok().and_then(|mut slot| slot.take()));
+    let finished = widget.running.as_ref().and_then(|(pending, _)| pending.lock().ok().and_then(|mut slot| slot.take()));
     if let Some(result) = finished {
-        widget.running = None;
+        if widget.running.take().is_some_and(|(_, scripted)| scripted) {
+            script_finished(widget, &cache);
+        }
         let outcome = result.and_then(|json| {
             let json = super::reshape(&manifest, json, context.hour24).map_err(|errors| {
                 let first = &errors[0];
@@ -766,7 +812,24 @@ fn start_run(widget: &mut WidgetRt, manifest: &Manifest, context: &Context) {
                 wake.wake();
             });
         }
-        Source::Command { run, .. } => {
+        Source::Script { run, .. } => {
+            let job = super::script_job(&widget.installed.dir, manifest, run, run_context(widget, manifest, context, None), context.hour24);
+            script_started(widget, context);
+            std::thread::spawn(move || {
+                let outcome = script::run(job);
+                let result = outcome.result.map_err(|failure| (failure.short(), failure.fix));
+                if let Ok(mut slot) = slot.lock() {
+                    *slot = Some(result);
+                }
+                wake.wake();
+            });
+            widget.running = Some((pending, true));
+            return;
+        }
+        Source::Command { runs, .. } => {
+            let Some(run) = manifest::for_this_os(runs) else {
+                return;
+            };
             let job = super::prepare_job(&widget.installed.dir, manifest, run, run_context(widget, manifest, context, None));
             std::thread::spawn(move || {
                 let result = match job {
@@ -786,7 +849,19 @@ fn start_run(widget: &mut WidgetRt, manifest: &Manifest, context: &Context) {
             });
         }
     }
-    widget.running = Some(pending);
+    widget.running = Some((pending, false));
+}
+
+fn script_started(widget: &mut WidgetRt, context: &Context) {
+    widget.scripts_running += 1;
+    super::mark_running(&super::cache_dir(context.data_dir, context.persist, widget.id()), true);
+}
+
+fn script_finished(widget: &mut WidgetRt, cache: &Path) {
+    widget.scripts_running = widget.scripts_running.saturating_sub(1);
+    if widget.scripts_running == 0 {
+        super::mark_running(cache, false);
+    }
 }
 
 fn start_action(widget: &mut WidgetRt, manifest: &Manifest, context: &Context, name: &str, arg: String) {
@@ -801,24 +876,46 @@ fn start_action(widget: &mut WidgetRt, manifest: &Manifest, context: &Context, n
         widget.note = Some(format!("Action \"{name}\" got an argument longer than {MAX_ACTION_ARG} characters; not run."));
         return;
     }
-    let job = super::prepare_job(&widget.installed.dir, manifest, &action.run, run_context(widget, manifest, context, Some((name.to_string(), arg))));
     let pending: Pending<Result<(), String>> = Arc::new(Mutex::new(None));
     let slot = pending.clone();
     let wake = widget.shared.wake.clone();
-    std::thread::spawn(move || {
-        let result = match job {
-            Ok(job) => {
-                let outcome = runner::run(&job);
-                outcome.result.map(|_| ()).map_err(|failure| failure.describe(&outcome.stderr_tail))
-            }
-            Err(why) => Err(why),
-        };
-        if let Ok(mut slot) = slot.lock() {
-            *slot = Some(result);
+    let run_context = run_context(widget, manifest, context, Some((name.to_string(), arg)));
+    let scripted = match &action.run {
+        Run::Script(spec) => {
+            let job = super::script_job(&widget.installed.dir, manifest, spec, run_context, context.hour24);
+            script_started(widget, context);
+            std::thread::spawn(move || {
+                let outcome = script::run(job);
+                if let Ok(mut slot) = slot.lock() {
+                    *slot = Some(outcome.result.map(|_| ()).map_err(|failure| failure.short()));
+                }
+                wake.wake();
+            });
+            true
         }
-        wake.wake();
-    });
-    widget.action = Some((name.to_string(), pending, action.refresh));
+        Run::Command(runs) => {
+            let Some(run) = manifest::for_this_os(runs) else {
+                widget.note = Some(format!("Action \"{name}\" runs a command for {} only; it doesn't support this system.", manifest::systems(runs)));
+                return;
+            };
+            let job = super::prepare_job(&widget.installed.dir, manifest, run, run_context);
+            std::thread::spawn(move || {
+                let result = match job {
+                    Ok(job) => {
+                        let outcome = runner::run(&job);
+                        outcome.result.map(|_| ()).map_err(|failure| failure.describe(&outcome.stderr_tail))
+                    }
+                    Err(why) => Err(why),
+                };
+                if let Ok(mut slot) = slot.lock() {
+                    *slot = Some(result);
+                }
+                wake.wake();
+            });
+            false
+        }
+    };
+    widget.action = Some((name.to_string(), pending, action.refresh, scripted));
 }
 
 /// Runs `dwell widget check --preflight` on the folder in a child process.
@@ -938,6 +1035,8 @@ fn approval_state(widget: &WidgetRt, manifest: &Manifest, context: &Context) -> 
     .into();
     state.body = if runs {
         "These commands run with your Windows account's permissions: they can read and change your files and use the network. Dwell can't sandbox them. Allow only widgets you trust; any edit to the folder asks again."
+    } else if manifest.uses_scripts() {
+        "Its script runs inside Dwell's sandbox: it can't read your files or start programs, and it can reach only the hosts shown, over https. It may send the secret to those hosts. Allow only if you trust this widget with that secret; any edit to the folder asks again."
     } else {
         "Nothing runs on your PC: Dwell itself fetches the data, and sends the secret only to the host shown, over https. Allow only if you trust this widget with that secret; any edit to the folder asks again."
     }
@@ -953,25 +1052,45 @@ fn approval_state(widget: &WidgetRt, manifest: &Manifest, context: &Context) -> 
             lines.push(CustomLine { label: "SENDS".into(), value: format!("{} in {}, only to {}", used.name, used.place, request.host).into() });
         }
     }
-    if let Source::Command { run, refresh } = &manifest.source {
-        let program = runner::resolve_program(&run.command, dir);
-        state.command = match &program {
-            Ok(program) => runner::command_line(program, &run.args),
-            Err(why) => format!("{} ({why})", run.command),
+    if let Source::Script { run, refresh } = &manifest.source {
+        lines.push(CustomLine {
+            label: "RUNS".into(),
+            value: format!("{} in Dwell's sandbox when the dashboard opens and every {} while it is open; stopped after {} s", run.file, every(*refresh), run.timeout.as_secs()).into(),
+        });
+    }
+    if let Source::Command { runs, refresh } = &manifest.source {
+        if let Some(run) = manifest::for_this_os(runs) {
+            let program = runner::resolve_program(&run.command, dir);
+            state.command = match &program {
+                Ok(program) => runner::command_line(program, &run.args),
+                Err(why) => format!("{} ({why})", run.command),
+            }
+            .into();
+            lines.push(CustomLine { label: "WHEN".into(), value: format!("When the dashboard opens and every {} while it is open; stopped after {} s", every(*refresh), run.timeout.as_secs()).into() });
         }
-        .into();
-        lines.push(CustomLine { label: "WHEN".into(), value: format!("When the dashboard opens and every {} while it is open; stopped after {} s", every(*refresh), run.timeout.as_secs()).into() });
     }
     for action in &manifest.actions {
-        let program = runner::resolve_program(&action.run.command, dir).map(|program| runner::command_line(&program, &action.run.args)).unwrap_or_else(|why| format!("{} ({why})", action.run.command));
-        lines.push(CustomLine { label: format!("ACTION \"{}\" RUNS", action.name.to_uppercase()).into(), value: format!("{program} (when you use it in the tile)").into() });
+        let runs = match &action.run {
+            Run::Script(spec) => format!("{} in Dwell's sandbox", spec.function.as_ref().map_or(spec.file.clone(), |function| format!("{function}() of {}", spec.file))),
+            Run::Command(runs) => match manifest::for_this_os(runs) {
+                Some(run) => runner::resolve_program(&run.command, dir).map(|program| runner::command_line(&program, &run.args)).unwrap_or_else(|why| format!("{} ({why})", run.command)),
+                None => format!("nothing here (a command for {} only)", manifest::systems(runs)),
+            },
+        };
+        lines.push(CustomLine { label: format!("ACTION \"{}\" RUNS", action.name.to_uppercase()).into(), value: format!("{runs} (when you use it in the tile)").into() });
     }
     if !manifest.secrets.is_empty() {
         let names: Vec<&str> = manifest.secrets.iter().map(|secret| secret.name.as_str()).collect();
+        if manifest.uses_scripts() && !runs {
+            for name in &names {
+                lines.push(CustomLine { label: "SENDS".into(), value: format!("{name}, in requests its script makes, only to {}", manifest.network.join(", ")).into() });
+            }
+        }
         lines.push(CustomLine { label: "SECRETS".into(), value: format!("{} (you enter them next; kept in Credential Manager)", names.join(", ")).into() });
     }
     let network = match (&manifest.source, runs) {
         (Source::Url { request, .. }, false) => format!("{} only (enforced: Dwell refuses any other host, and plain http)", request.allowed_hosts(&manifest.network).join(", ")),
+        (_, false) if manifest.uses_scripts() => format!("{} only (enforced: Dwell refuses any other host, and plain http)", manifest.network.join(", ")),
         _ if manifest.network.is_empty() => "None declared (declarations are not enforced)".to_string(),
         _ => format!("{} (declared by the widget, not enforced)", manifest.network.join(", ")),
     };
@@ -983,6 +1102,26 @@ fn approval_state(widget: &WidgetRt, manifest: &Manifest, context: &Context) -> 
     state.second = "Open folder".into();
     state.second_id = 2;
     state
+}
+
+/// The widget's data comes from a command written for other systems: say
+/// so plainly instead of failing.
+fn unsupported_state(widget: &WidgetRt, manifest: &Manifest) -> CustomTileState {
+    let (program, systems) = match &manifest.source {
+        Source::Command { runs, .. } => (runs.first().map(|run| run.command.clone()).unwrap_or_default(), manifest::systems(runs)),
+        _ => (String::new(), String::new()),
+    };
+    let here = manifest::Os::current().map_or("this system", manifest::Os::label);
+    problem_state(
+        &manifest.name,
+        &format!("{} doesn't support {here}", manifest.name),
+        &format!(
+            "It gets its data by running a program written for {systems} ({program}), and has no version for {here}. Widgets whose logic is a script (\"script\": \"data.rhai\") run everywhere Dwell does: ask its author for one.\n\nFolder: {}",
+            widget.installed.dir.display()
+        ),
+        ("Open folder", 2),
+        ("", 0),
+    )
 }
 
 fn every(duration: Duration) -> String {
@@ -1021,5 +1160,51 @@ mod tests {
     #[test]
     fn stderr_tails_keep_the_last_lines() {
         assert_eq!(tail("a\n\nb\nc\n", 2), "b\nc");
+    }
+
+    /// The UI's Dwell.run("hide", id) on the Hacker News example: the
+    /// script action runs its function, which updates the store, and the
+    /// crash breadcrumb is there only while it runs.
+    #[test]
+    fn a_script_action_runs_its_function_and_updates_the_store() {
+        let data = std::env::temp_dir().join(format!("dwell-rt-action-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples").join("widgets").join("hn-front-page");
+        let installed = Installed::read(&example);
+        let manifest = installed.manifest.clone().unwrap();
+        let mut widget = WidgetRt::new(installed, Wake::new(|| {}));
+        let approved = BTreeMap::new();
+        let store = crate::secrets::MemoryStore::default();
+        let options = Map::new();
+        let context = Context { widgets_dir: data.clone(), approved: &approved, secrets: &store, options: &options, data_dir: &data, persist: true, hour24: true };
+        start_action(&mut widget, &manifest, &context, "hide", "4242".into());
+        let cache = super::super::cache_dir(&data, true, "hn-front-page");
+        assert!(super::super::was_running(&cache));
+        let (_, pending, refresh, scripted) = widget.action.take().unwrap();
+        assert!(refresh && scripted);
+        let started = Instant::now();
+        let result = loop {
+            if let Some(result) = pending.lock().unwrap().take() {
+                break result;
+            }
+            assert!(started.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(result, Ok(()));
+        script_finished(&mut widget, &cache);
+        assert!(!super::super::was_running(&cache));
+        let stored: Json = serde_json::from_slice(&std::fs::read(cache.join("store.json")).unwrap()).unwrap();
+        assert_eq!(stored["hidden"], serde_json::json!(["4242"]));
+        // A bad argument is the action's error, for the tile's footer.
+        start_action(&mut widget, &manifest, &context, "hide", "x".repeat(30));
+        let (_, pending, _, _) = widget.action.take().unwrap();
+        let result = loop {
+            if let Some(result) = pending.lock().unwrap().take() {
+                break result;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(result.unwrap_err().contains("not a story id"));
+        let _ = std::fs::remove_dir_all(data);
     }
 }

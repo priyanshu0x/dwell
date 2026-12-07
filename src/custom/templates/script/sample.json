@@ -1,0 +1,8 @@
+{
+  "subtitle": "example-org/example-app · 3 releases",
+  "items": [
+    { "lead": "v2.4.0", "text": "Faster startup, new settings page", "meta": "2d ago", "tone": 1, "url": "https://example.org/releases/v2.4.0" },
+    { "lead": "v2.3.1", "text": "v2.3.1", "meta": "3w ago", "tone": 0, "url": "https://example.org/releases/v2.3.1" },
+    { "lead": "v2.3.0", "text": "Dark mode everywhere", "meta": "2mo ago", "tone": 0, "url": "https://example.org/releases/v2.3.0" }
+  ]
+}

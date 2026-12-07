@@ -73,7 +73,7 @@ export component Widget inherits Rectangle {
 
     if root.drives.length == 0: EmptyState {
         title: "No drives";
-        body: "Windows reported no fixed drives.";
+        body: "The system reported no fixed or removable drives.";
     }
     for drive[i] in root.drives: DriveRow {
         y: i * root.row-height;

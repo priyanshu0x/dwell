@@ -54,6 +54,11 @@ native-tls = "0.2"
 # Slint's SVG support; tar is small and new.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tar = { version = "0.4", default-features = false }
+# Custom widgets' portable logic (src/custom/script.rs): pure Rust, about
+# +1.1 MB of exe. no_module is a safety switch, not just size: without it
+# `import` loads .rhai files from anywhere on disk. Limits are set in
+# script.rs; never enable `unchecked`.
+rhai = { version = "=1.27.0", default-features = false, features = ["std", "only_i64", "no_time", "no_module", "no_custom_syntax"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

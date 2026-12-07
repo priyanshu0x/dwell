@@ -23,7 +23,7 @@ the same Windows 11 laptop (1920x1200, release builds):
 | Memory, dashboard visible | ~550 MB | 33 MB |
 | CPU, hidden | — | under 1% of one core |
 | Hotkey to first paint | — | ~0.2-0.3 s |
-| Shipped size | bundled JVM runtime image | one exe (18.5 MB with the runtime Slint compiler for custom widgets; 12.4 MB without) |
+| Shipped size | bundled JVM runtime image | one exe (19.8 MB with the runtime Slint compiler and the Rhai script engine for custom widgets; 12.4 MB without either) |
 
 The Kotlin column measures the full app with every widget; the Rust column
 was measured with the time + weather widget only, so the gap will narrow
@@ -264,12 +264,15 @@ Widgets anyone can add without rebuilding Dwell: a folder in
 `%APPDATA%\Dwell\widgets` (or a folder you choose, such as a git checkout or
 OneDrive) with a `widget.json` manifest and a Slint UI file compiled at run
 time. Data usually comes from a URL that Dwell fetches itself (only from the
-hosts in the manifest), reshaped by a declarative `map` in the manifest; a
-PowerShell script that prints JSON covers the rest. They use the built-in
-widgets' design tokens and controls and sit in layout tiles as
-`"custom:<id>"`. A widget that runs a script or sends a secret does nothing
-until you press ALLOW on its tile (again after any edit). Secrets go to
-Credential Manager, never the folder.
+hosts in the manifest), reshaped by a declarative `map` in the manifest;
+anything with logic (combining requests, filtering, state, facts about the
+machine) is a small [Rhai](https://rhai.rs) script that Dwell runs in a
+sandbox, the same on every system. A command (such as a PowerShell script)
+remains as a Windows-only escape hatch. They use the built-in widgets'
+design tokens and controls and sit in layout tiles as `"custom:<id>"`. A
+widget that runs a command or sends a secret does nothing until you press
+ALLOW on its tile (again after any edit). Secrets go to Credential Manager,
+never the folder, and scripts never see them.
 
 `dwell widget new | check | preview --shot | list | install | update | secret`
 is the toolchain (`install` also takes a GitHub or GitLab repository
@@ -483,7 +486,9 @@ src/win.rs                  Win32: idle time, hotkey, fullscreen check, Run
 ui/app.slint                the host: window, stage, tray
 src/custom/                 custom widgets: manifest, fingerprint, runner (job
                             objects, limits), URL source (http.rs), the
-                            manifest's map (extract.rs), JSON mapping, the
+                            manifest's map (extract.rs), widget scripts
+                            (script.rs: Rhai sandbox and host API;
+                            sysinfo.rs), JSON mapping, the
                             runtime Slint compiler (slint_rt.rs: all
                             experimental API), tiles on the dashboard,
                             repository installs (repo.rs), `dwell widget` CLI

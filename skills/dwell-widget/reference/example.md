@@ -1,10 +1,70 @@
 # Complete widgets, annotated
 
-## A public API: Hacker News (URL source, no script)
+## Logic and state: Hacker News with HIDE (script + action + store)
 
-In Dwell's repository at `examples/widgets/hn-front-page/`. Dwell fetches
-the API itself; the `map` turns the response into the widget's data; Slint
-handles presentation. No script, no secret, so no approval is needed.
+In Dwell's repository at `examples/widgets/hn-front-page/`. A script
+fetches the front page and leaves out the stories the user hid; HIDE runs
+an action that remembers the id in the widget's store. No secret, so no
+approval; it can reach only hn.algolia.com.
+
+### widget.json
+
+```json
+{
+  "apiVersion": 1,
+  "id": "hn-front-page",
+  "name": "Hacker News",
+  "variants": [ { "id": "list", "minCols": 8, "minRows": 6 } ],
+  "source": { "script": "data.rhai", "refreshSeconds": 900, "timeoutSeconds": 15 },
+  "network": ["hn.algolia.com"],
+  "actions": { "hide": { "function": "hide" } },
+  "sample": "sample.json"
+}
+```
+
+### data.rhai
+
+```rhai
+// Functions first: the last value of the file is the data.
+fn hide(id) {                                    // Dwell.run("hide", story.id) calls this
+    if id == "" || id.len() > 12 { throw `not a story id: ${id}`; }   // validate what the UI sent
+    let hidden = store_get("hidden", []);
+    if !hidden.contains(id) {
+        hidden.push(id);
+        if hidden.len() > 500 { hidden = hidden.extract(hidden.len() - 500); }   // keep it small
+        store_set("hidden", hidden);
+    }
+}
+
+let reply = http_get("https://hn.algolia.com/api/v1/search", #{ query: #{ tags: "front_page", hitsPerPage: 30 } });
+let hidden = store_get("hidden", []);
+
+let stories = [];
+for hit in reply.hits {
+    if hidden.contains(hit.objectID) { continue; }           // the logic a map can't do
+    stories.push(#{
+        id: hit.objectID,
+        title: hit.title,
+        points: hit.points ?? 0,                             // null in JSON is (): give a default
+        comments: hit.num_comments ?? 0,
+        age: format_age(hit.created_at_i),                   // unix seconds -> "3h"
+        url: hit.url ?? "",
+    });
+}
+
+#{ subtitle: `front page · ${stories.len()} stories`, stories: take(stories, 20) }
+```
+
+`sample.json` is that result map with invented stories. In widget.slint
+the row has a HIDE text over a `TouchArea` whose `clicked` is
+`Dwell.run("hide", root.story.id);`; the rest is as in the next example.
+
+## No code: the same front page as URL + map
+
+This is the pattern to start from when the data needs no logic (and it is
+how `hn-front-page` looked before it had HIDE). Dwell fetches the API
+itself; the `map` turns the response into the widget's data; Slint handles
+presentation. No script, no secret, so no approval is needed.
 
 ### widget.json
 
@@ -143,17 +203,37 @@ and in the Slint file `tone: pr.draft ? 0 : 2;`. Without the token,
 `check` can still check everything with the sample:
 `dwell widget check github-prs --sample`.
 
-## Local data: disk space (script)
+## Facts about the machine: disk space (script)
 
-`examples/widgets/disk-space/`: free space per drive comes from Windows
-(`Get-CimInstance Win32_LogicalDisk`), which no URL can give, so it is a
-PowerShell script that prints the data (see [data.md](data.md)). Being a
-command, it needs the user's approval.
+`examples/widgets/disk-space/`: free space per drive, which no URL can
+give, from the host API's `system_disks()`. It works the same on every
+system Dwell reads drives on, needs no approval and contacts no host.
+
+```rhai
+let disks = system_disks();
+if disks == () { throw "Dwell can't read the drives on this system yet."; }   // () = not available here
+
+let drives = [];
+let free_total = 0;
+for disk in sorted_by(disks, "mount") {
+    let used = disk.used.to_float() / disk.total.to_float();
+    free_total += disk.free;
+    drives.push(#{
+        letter: disk.mount,
+        label: if disk.label == "" { "Local disk" } else { disk.label },
+        free: `${format_bytes(disk.free)} free`,
+        total: `of ${format_bytes(disk.total)}`,
+        used: used,
+        tone: if used >= 0.95 { 3 } else if used >= 0.85 { 2 } else { 1 },
+    });
+}
+#{ subtitle: `${drives.len()} drives · ${format_bytes(free_total)} free`, drives: drives }
+```
 
 ## Checking
 
 ```powershell
-& $dwell widget check "<folder>" --json | Out-String                      # fetches once
+& $dwell widget check "<folder>" --json | Out-String                      # fetches or runs the script once
 & $dwell widget check "<folder>" --save "$env:TEMP\response.json" | Out-String
 & $dwell widget preview "<folder>" --shot "$env:TEMP\hn.png" | Out-String
 ```

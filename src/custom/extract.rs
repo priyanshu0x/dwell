@@ -706,10 +706,18 @@ impl Run<'_> {
     }
 
     fn format(&self, format: Format, value: &Json, decimals: u32, at: &str) -> Result<String, (String, String)> {
+        format_value(format, value, decimals, self.context, at)
+    }
+}
+
+/// One of the map's formats, also offered to widget scripts. `at` names
+/// the value in errors.
+pub fn format_value(format: Format, value: &Json, decimals: u32, context: &Context, at: &str) -> Result<String, (String, String)> {
+    {
         let number = || as_number(value).ok_or_else(|| (format!("format: {at} is {}, not a number", describe(value)), "Point at a number.".to_string()));
         let time = || as_time(value).ok_or_else(|| date_error("format", at, value));
-        let now = self.context.now;
-        let clock = if self.context.hour24 { "%H:%M" } else { "%-I:%M %p" };
+        let now = context.now;
+        let clock = if context.hour24 { "%H:%M" } else { "%-I:%M %p" };
         Ok(match format {
             Format::Number => group(number()?, decimals),
             Format::Bytes => bytes(number()?),
@@ -802,7 +810,7 @@ fn date_error(step: &str, at: &str, value: &Json) -> (String, String) {
 /// ISO-8601 text (with an offset, or UTC when it has none; a date alone is
 /// local midnight) or a unix time (seconds, or milliseconds when larger
 /// than any plausible seconds value).
-fn as_time(value: &Json) -> Option<DateTime<Local>> {
+pub fn as_time(value: &Json) -> Option<DateTime<Local>> {
     let from_number = |number: f64| {
         let millis = if number.abs() > 1e11 { number } else { number * 1000.0 };
         Utc.timestamp_millis_opt(millis as i64).single().map(|time| time.with_timezone(&Local))

@@ -12,7 +12,7 @@ use super::manifest::{self, Manifest, Source};
 use super::mapping;
 use super::problem::{Problem, Severity};
 use super::runtime::Shared;
-use super::{runner, slint_rt, templates, Installed};
+use super::{runner, script, slint_rt, templates, Installed};
 use crate::secrets::SecretStore;
 use crate::widgets::Wake;
 use serde_json::{json, Value as Json};
@@ -25,13 +25,14 @@ use std::time::{Duration, Instant};
 const USAGE: &str = "\
 dwell widget - write and check custom widgets
 
-  dwell widget new <id> [--template url|list|stat|kv|blank] [--name \"Name\"] [--dir <parent>]
+  dwell widget new <id> [--template url|script|stat|kv|blank] [--name \"Name\"] [--dir <parent>]
       Create a widget folder from a template (in the widgets folder by default).
   dwell widget check <folder|id> [--json] [--no-run | --sample | --data <file.json>] [--save <file.json>]
-      Validate everything: manifest, Slint compile (file:line:col), fetches the
-      URL or runs the data command once, applies the map, maps the data onto
-      the properties, renders every variant off screen. --save writes what
-      the source returned (before the map) to a file.
+      Validate everything: manifest, Slint compile (file:line:col), script
+      compile (file:line:col), fetches the URL or runs the script (or
+      command) once, applies the map, maps the data onto the properties,
+      renders every variant off screen. --no-run only compiles the script.
+      --save writes what the source returned (before the map) to a file.
   dwell widget preview <folder|id> [--size COLSxROWS] [--variant <id>] [--scale <n>]
                        [--shot <file.png>] [--no-run | --sample | --data <file.json>]
       Show the widget alone at a tile size (reloads when files change), or
@@ -317,7 +318,7 @@ fn new(args: &Args, out: &mut Output) -> i32 {
     if !manifest::valid_id(id) {
         return usage_error(out, args.json, &format!("\"{id}\" is not a valid id: use 2-40 lowercase letters, digits and single dashes, starting with a letter"));
     }
-    let template_name = args.template.as_deref().unwrap_or("list");
+    let template_name = args.template.as_deref().unwrap_or("url");
     let Some(template) = templates::find(template_name) else {
         let names: Vec<&str> = templates::TEMPLATES.iter().map(|template| template.name).collect();
         return usage_error(out, args.json, &format!("there is no template \"{template_name}\"; use one of {}", names.join(", ")));
@@ -335,7 +336,7 @@ fn new(args: &Args, out: &mut Output) -> i32 {
                     let about = match file.as_str() {
                         "widget.json" => "manifest: name, sizes, data source, secrets",
                         "widget.slint" => "the UI; imports Dwell's look from \"@dwell\"",
-                        "data.ps1" => "prints the data as one JSON object",
+                        "data.rhai" => "the script: its last value (a map) is the data",
                         "sample.json" => "example data, for --sample",
                         _ => "",
                     };
@@ -380,6 +381,10 @@ struct DataInfo {
     status: Option<u16>,
     stderr_tail: String,
     secrets: Vec<Json>,
+    /// A script's `log(...)` lines, its requests and its step count.
+    log: Vec<String>,
+    requests: Vec<String>,
+    operations: Option<u64>,
 }
 
 struct Report {
@@ -460,6 +465,7 @@ fn examine(dir: &Path, mode: DataMode, data_file: Option<&Path>, render: bool) -
         Err(why) => report.problems.push(Problem::error("folder.fingerprint", "", why, "Keep only the widget's own files in its folder, without links.")),
     }
     check_commands(dir, &manifest, &mut report.problems);
+    check_scripts(dir, &manifest, &mut report.problems);
     check_script_encoding(dir, &mut report.problems);
     check_ui_patterns(dir, &mut report.problems);
     if let Some(sample) = &manifest.sample {
@@ -522,7 +528,7 @@ fn examine(dir: &Path, mode: DataMode, data_file: Option<&Path>, render: bool) -
                         "data.many-items",
                         &label,
                         format!("{name} has {} items; no tile shows more than about {MANY_ROWS}", model.row_count()),
-                        "Every item becomes elements that exist even when hidden, and the dashboard walks them all on each redraw (12.5 times a second): send only what a large tile shows (\"limit\": 20 in the map, a page size in the URL, Select-Object -First 20 in a script).",
+                        "Every item becomes elements that exist even when hidden, and the dashboard walks them all on each redraw (12.5 times a second): send only what a large tile shows (\"limit\": 20 in the map, a page size in the URL, take(list, 20) in a script).",
                     ));
                 }
             }
@@ -540,7 +546,11 @@ fn examine(dir: &Path, mode: DataMode, data_file: Option<&Path>, render: bool) -
 
 fn data_label(from: &str, manifest: &Manifest) -> String {
     match (from, &manifest.source) {
-        ("command", Source::Command { run, .. }) => format!("output of {}", run.args.iter().find(|arg| arg.contains('.')).cloned().unwrap_or_else(|| run.command.clone())),
+        ("command", Source::Command { runs, .. }) => match manifest::for_this_os(runs) {
+            Some(run) => format!("output of {}", run.args.iter().find(|arg| arg.contains('.')).cloned().unwrap_or_else(|| run.command.clone())),
+            None => "output of the command".into(),
+        },
+        ("script", Source::Script { run, .. }) => format!("returned by {}", run.file),
         ("url", Source::Url { request, .. }) => format!("response from {}", request.host),
         ("sample", _) => manifest.sample.clone().unwrap_or_else(|| "sample".into()),
         ("file", Source::File { path, .. }) => path.clone(),
@@ -548,15 +558,41 @@ fn data_label(from: &str, manifest: &Manifest) -> String {
     }
 }
 
-/// The program must resolve, scripts must exist, and PowerShell needs the
-/// switches that make it work on a stock Windows (execution policy).
+/// Commands are the non-portable escape hatch: each one gets a warning
+/// saying where it runs. The one for this system must resolve, its script
+/// must exist, and PowerShell needs the switches that make it work on a
+/// stock Windows (execution policy).
 fn check_commands(dir: &Path, manifest: &Manifest, problems: &mut Vec<Problem>) {
+    let text = std::fs::read_to_string(dir.join(manifest::MANIFEST_FILE)).unwrap_or_default();
     let mut specs: Vec<(String, &manifest::CommandSpec)> = Vec::new();
-    if let Source::Command { run, .. } = &manifest.source {
-        specs.push(("source".into(), run));
-    }
-    for action in &manifest.actions {
-        specs.push((format!("actions.{}", action.name), &action.run));
+    for (place, runs) in manifest.commands() {
+        let program = runs.first().map(|run| run.command.as_str()).unwrap_or_default();
+        let message = if runs.iter().all(|run| run.os == manifest::Os::Any) {
+            format!("{place} runs a program ({program}) that works only on PCs where it is installed")
+        } else {
+            format!("{place} runs a command, which works only on {}", manifest::systems(runs))
+        };
+        let path: Vec<&str> = place.split('.').collect();
+        let problem = Problem::warning(
+            "command.portability",
+            manifest::MANIFEST_FILE,
+            message,
+            "Prefer a script (\"script\": \"data.rhai\", or an action's \"function\"): it runs on every system Dwell supports, in a sandbox, and its host API covers web requests, facts about the machine and stored state. Keep a command only for what the host API can't do.",
+        );
+        problems.push(match manifest::locate(&text, &path) {
+            Some((line, column)) => problem.at(line, column),
+            None => problem,
+        });
+        match manifest::for_this_os(runs) {
+            Some(run) => specs.push((place, run)),
+            None if place == "source" => problems.push(Problem::warning(
+                "command.unsupported",
+                manifest::MANIFEST_FILE,
+                format!("the data command is for {} only, so this system shows \"doesn't support\" on the tile", manifest::systems(runs)),
+                "Write the logic as a script, or add a command for this system.",
+            )),
+            None => {}
+        }
     }
     for (place, spec) in specs {
         let program = match runner::resolve_program(&spec.command, dir) {
@@ -566,7 +602,7 @@ fn check_commands(dir: &Path, manifest: &Manifest, problems: &mut Vec<Problem>) 
                     "command.not-found",
                     manifest::MANIFEST_FILE,
                     format!("{place}.command: {why}"),
-                    "Use \"powershell\" (always present on Windows), a program on PATH, or a path inside the widget folder like \"bin/tool.exe\".",
+                    "Use a program every PC has (\"powershell\" on Windows), a program on PATH, or a path inside the widget folder like \"bin/tool.exe\". Better: a script.",
                 ));
                 continue;
             }
@@ -611,6 +647,70 @@ fn check_commands(dir: &Path, manifest: &Manifest, problems: &mut Vec<Problem>) 
                 problems.push(Problem::error("script.missing", manifest::MANIFEST_FILE, format!("{place}.args names {script}, which isn't in the widget folder"), "Create the script, or fix the name."));
             }
         }
+    }
+}
+
+/// Every script compiles (syntax and undeclared variables, with file:line:
+/// column), every action's function exists, and the manifest matches what
+/// the scripts use (secrets, hosts).
+fn check_scripts(dir: &Path, manifest: &Manifest, problems: &mut Vec<Problem>) {
+    let text = std::fs::read_to_string(dir.join(manifest::MANIFEST_FILE)).unwrap_or_default();
+    let mut reported: Vec<String> = Vec::new();
+    let mut sources = String::new();
+    for (place, spec) in manifest.scripts() {
+        let top_level_action = place != "source" && spec.function.is_none();
+        match script::compile_only(dir, &spec.file, top_level_action) {
+            Err(failure) => {
+                if !reported.contains(&spec.file) {
+                    reported.push(spec.file.clone());
+                    problems.push(failure.to_problem());
+                }
+            }
+            Ok(ast) => {
+                sources.push_str(&std::fs::read_to_string(dir.join(&spec.file)).unwrap_or_default());
+                let Some(function) = &spec.function else {
+                    continue;
+                };
+                let defined = script::functions(&ast);
+                if !defined.iter().any(|(name, params)| name == function && *params == 1) {
+                    let others: Vec<String> = defined.iter().map(|(name, params)| format!("{name}({params} parameter{})", if *params == 1 { "" } else { "s" })).collect();
+                    let has = if others.is_empty() { "defines no functions".to_string() } else { format!("defines {}", others.join(", ")) };
+                    let path: Vec<&str> = place.split('.').chain(std::iter::once("function")).collect();
+                    let problem = Problem::error(
+                        "script.function",
+                        manifest::MANIFEST_FILE,
+                        format!("{place} calls {function}(arg), which {} doesn't define ({has})", spec.file),
+                        format!("Add `fn {function}(arg) {{ ... }}` to {}: it is called with the text the UI passes to Dwell.run().", spec.file),
+                    );
+                    problems.push(match manifest::locate(&text, &path) {
+                        Some((line, column)) => problem.at(line, column),
+                        None => problem,
+                    });
+                }
+            }
+        }
+    }
+    if sources.is_empty() {
+        return;
+    }
+    // A command receives every secret, so only script-only widgets can tell.
+    for secret in manifest.secrets.iter().filter(|_| !manifest.runs_commands()) {
+        if !sources.contains(&format!("secret.{}", secret.name)) {
+            problems.push(Problem::warning(
+                "manifest.unused-secrets",
+                manifest::MANIFEST_FILE,
+                format!("secret {} is declared but no script uses it", secret.name),
+                format!("Use it in a request, e.g. http_get(url, #{{ headers: #{{ Authorization: \"Bearer {{{{secret.{}}}}}\" }} }}), or remove it from \"secrets\".", secret.name),
+            ));
+        }
+    }
+    if sources.contains("http_") && manifest.network.is_empty() {
+        problems.push(Problem::warning(
+            "script.no-network",
+            manifest::MANIFEST_FILE,
+            "the script makes web requests but \"network\" lists no hosts, so every request will be refused",
+            "List each host it contacts: \"network\": [\"api.example.org\"] (host names only; https only).",
+        ));
     }
 }
 
@@ -776,7 +876,7 @@ fn obtain_data(dir: &Path, manifest: &Manifest, mode: DataMode, data_file: Optio
     let sample = manifest.sample.as_ref().map(|sample| dir.join(sample)).filter(|path| path.is_file());
     let file_source = manifest.source_file(dir);
     match (mode, &manifest.source) {
-        (DataMode::Sample, _) | (DataMode::NoRun, Source::Command { .. } | Source::Url { .. }) => {
+        (DataMode::Sample, _) | (DataMode::NoRun, Source::Command { .. } | Source::Url { .. } | Source::Script { .. }) => {
             if let Some(sample) = sample {
                 info.from = "sample";
                 let label = manifest.sample.clone().unwrap_or_default();
@@ -836,8 +936,43 @@ fn obtain_data(dir: &Path, manifest: &Manifest, mode: DataMode, data_file: Optio
                 }
             }
         }
-        Source::Command { run, .. } => {
+        Source::Script { run, .. } => {
+            info.from = "script";
+            // A script that doesn't compile was reported already.
+            if problems.iter().any(|problem| problem.is_error() && matches!(problem.code, "script.compile" | "script.read")) {
+                return (None, info);
+            }
+            let Some(secrets) = gather_secrets(manifest, &mut info, problems, "the script was not run") else {
+                return (None, info);
+            };
+            let context = super::RunContext {
+                secrets,
+                options: settings().and_then(|settings| settings.widgets.get(&super::layout_id(&manifest.id)).cloned()).unwrap_or(json!({})).to_string(),
+                cache_dir: super::cache_dir(&data_dir(), true, &manifest.id),
+                action: None,
+            };
+            let outcome = script::run(super::script_job(dir, manifest, run, context, hour24()));
+            info.ran = true;
+            info.millis = Some(outcome.elapsed.as_millis());
+            info.log = outcome.log;
+            info.requests = outcome.requests;
+            info.operations = Some(outcome.operations);
+            match outcome.result {
+                Ok(json) => {
+                    info.bytes = json.to_string().len();
+                    (Some(json), info)
+                }
+                Err(failure) => {
+                    problems.push(failure.to_problem());
+                    (None, info)
+                }
+            }
+        }
+        Source::Command { runs, .. } => {
             info.from = "command";
+            let Some(run) = manifest::for_this_os(runs) else {
+                return (None, info);
+            };
             let Some(secrets) = gather_secrets(manifest, &mut info, problems, "the command was not run") else {
                 return (None, info);
             };
@@ -959,22 +1094,41 @@ fn live_state(name: &str, subtitle: &str) -> crate::CustomTileState {
 }
 
 fn runs_json(dir: &Path, manifest: &Manifest) -> Json {
-    let command = |spec: &manifest::CommandSpec| {
-        let resolved = runner::resolve_program(&spec.command, dir);
+    let command = |runs: &[manifest::CommandSpec]| {
+        let here = manifest::for_this_os(runs);
+        let spec = here.or(runs.first());
+        let resolved = here.map(|spec| runner::resolve_program(&spec.command, dir));
         json!({
-            "command": spec.command,
-            "args": spec.args,
-            "resolved": resolved.as_ref().map(|path| path.display().to_string()).ok(),
-            "commandLine": resolved.as_ref().map(|path| runner::command_line(path, &spec.args)).ok(),
+            "type": "command",
+            "command": spec.map(|spec| spec.command.clone()),
+            "args": spec.map(|spec| spec.args.clone()),
+            "systems": manifest::systems(runs),
+            "supportedHere": here.is_some(),
+            "resolved": resolved.as_ref().and_then(|resolved| resolved.as_ref().ok()).map(|path| path.display().to_string()),
+            "commandLine": resolved.as_ref().and_then(|resolved| resolved.as_ref().ok()).zip(here).map(|(path, spec)| runner::command_line(path, &spec.args)),
+            "timeoutSeconds": spec.map(|spec| spec.timeout.as_secs()),
+        })
+    };
+    let script = |spec: &manifest::ScriptSpec| {
+        json!({
+            "type": "script",
+            "script": spec.file,
+            "function": spec.function,
+            "hosts": manifest.network,
+            "sendsSecrets": if manifest.runs_commands() { Vec::new() } else { manifest.secrets.iter().map(|secret| json!({ "name": secret.name, "to": manifest.network })).collect::<Vec<_>>() },
             "timeoutSeconds": spec.timeout.as_secs(),
         })
     };
     let source = match &manifest.source {
         Source::None => json!({ "type": "none" }),
         Source::File { path, refresh } => json!({ "type": "file", "path": path, "refreshSeconds": refresh.as_secs() }),
-        Source::Command { run, refresh } => {
-            let mut value = command(run);
-            value["type"] = json!("command");
+        Source::Script { run, refresh } => {
+            let mut value = script(run);
+            value["refreshSeconds"] = json!(refresh.as_secs());
+            value
+        }
+        Source::Command { runs, refresh } => {
+            let mut value = command(runs);
             value["refreshSeconds"] = json!(refresh.as_secs());
             value
         }
@@ -989,7 +1143,17 @@ fn runs_json(dir: &Path, manifest: &Manifest) -> Json {
             "refreshSeconds": refresh.as_secs(),
         }),
     };
-    let actions: Vec<Json> = manifest.actions.iter().map(|action| json!({ "name": action.name, "run": command(&action.run), "refresh": action.refresh })).collect();
+    let actions: Vec<Json> = manifest
+        .actions
+        .iter()
+        .map(|action| {
+            let run = match &action.run {
+                manifest::Run::Command(runs) => command(runs),
+                manifest::Run::Script(spec) => script(spec),
+            };
+            json!({ "name": action.name, "run": run, "refresh": action.refresh })
+        })
+        .collect();
     json!({ "source": source, "actions": actions })
 }
 
@@ -1024,6 +1188,9 @@ fn report_json(report: &Report) -> Json {
             "httpStatus": report.data.status,
             "stderrTail": report.data.stderr_tail,
             "secrets": report.data.secrets,
+            "log": report.data.log,
+            "requests": report.data.requests,
+            "operations": report.data.operations,
         },
         "rendered": report.rendered,
         "problems": report.problems.iter().map(Problem::to_json).collect::<Vec<_>>(),
@@ -1069,11 +1236,28 @@ fn report_text(report: &Report, out: &mut Output) {
         match &manifest.source {
             Source::None => out.line("  data       none (UI only)"),
             Source::File { path, refresh } => out.line(format!("  data       file {path}, re-read every {} s", refresh.as_secs())),
-            Source::Command { run, refresh } => {
-                let line = runner::resolve_program(&run.command, &report.dir).map(|program| runner::command_line(&program, &run.args)).unwrap_or_else(|_| run.command.clone());
-                out.line(format!("  runs       {line}"));
+            Source::Script { run, refresh } => {
+                out.line(format!("  script     {} in Dwell's sandbox (no files, no programs)", run.file));
                 out.line(format!("             every {} s while the dashboard is open, stopped after {} s", refresh.as_secs(), run.timeout.as_secs()));
+                out.line(if manifest.network.is_empty() {
+                    "             may contact no host (\"network\" is empty)".to_string()
+                } else {
+                    format!("             may contact only {} (enforced, https only)", manifest.network.join(", "))
+                });
+                if !manifest.runs_commands() {
+                    for secret in &manifest.secrets {
+                        out.line(format!("  sends      {} only to {}, in requests the script makes", secret.name, manifest.network.join(", ")));
+                    }
+                }
             }
+            Source::Command { runs, refresh } => match manifest::for_this_os(runs) {
+                Some(run) => {
+                    let line = runner::resolve_program(&run.command, &report.dir).map(|program| runner::command_line(&program, &run.args)).unwrap_or_else(|_| run.command.clone());
+                    out.line(format!("  runs       {line}"));
+                    out.line(format!("             every {} s while the dashboard is open, stopped after {} s; a command for {} only", refresh.as_secs(), run.timeout.as_secs(), manifest::systems(runs)));
+                }
+                None => out.line(format!("  runs       nothing here: its command is for {} only", manifest::systems(runs))),
+            },
             Source::Url { request, refresh } => {
                 out.line(format!("  fetches    {} {}", request.method.as_str(), request.display_url()));
                 out.line(format!(
@@ -1092,7 +1276,16 @@ fn report_text(report: &Report, out: &mut Output) {
             out.line(format!("  map        {} (picked from the data by widget.json)", keys.join(", ")));
         }
         for action in &manifest.actions {
-            let line = runner::resolve_program(&action.run.command, &report.dir).map(|program| runner::command_line(&program, &action.run.args)).unwrap_or_else(|_| action.run.command.clone());
+            let line = match &action.run {
+                manifest::Run::Script(spec) => match &spec.function {
+                    Some(function) => format!("{function}(arg) of {} in the sandbox", spec.file),
+                    None => format!("{} in the sandbox", spec.file),
+                },
+                manifest::Run::Command(runs) => match manifest::for_this_os(runs) {
+                    Some(run) => runner::resolve_program(&run.command, &report.dir).map(|program| runner::command_line(&program, &run.args)).unwrap_or_else(|_| run.command.clone()),
+                    None => format!("nothing here (a command for {} only)", manifest::systems(runs)),
+                },
+            };
             out.line(format!("  action     {} runs {line}", action.name));
         }
         if !manifest.secrets.is_empty() && manifest.runs_commands() {
@@ -1123,8 +1316,20 @@ fn report_text(report: &Report, out: &mut Output) {
             if report.data.bytes > 0 {
                 line.push_str(&format!(", {} bytes", report.data.bytes));
             }
+            if let Some(operations) = report.data.operations {
+                line.push_str(&format!(", {operations} steps"));
+            }
             out.line(line);
         }
+    }
+    for (index, request) in report.data.requests.iter().enumerate() {
+        out.line(format!("  {}{request}", if index == 0 { "requests   " } else { "           " }));
+    }
+    if report.data.ran && report.data.from == "script" && report.data.requests.is_empty() {
+        out.line("  requests   none");
+    }
+    for (index, line) in report.data.log.iter().enumerate() {
+        out.line(format!("  {}{line}", if index == 0 { "log        " } else { "           " }));
     }
     for rendered in &report.rendered {
         out.line(format!(
@@ -1159,11 +1364,16 @@ fn report_text(report: &Report, out: &mut Output) {
                 "This exact version is allowed in Dwell.".to_string()
             } else if manifest.runs_commands() {
                 "Dwell runs nothing from this widget until the user presses ALLOW on its tile (any edit asks again).".to_string()
+            } else if manifest.uses_scripts() {
+                "Dwell doesn't run its script until the user presses ALLOW on its tile, because it may send a secret (any edit asks again).".to_string()
             } else {
                 "Dwell sends the secret nowhere until the user presses ALLOW on its tile (any edit asks again).".to_string()
             });
         } else if let Some(request) = manifest.url() {
             out.line(format!("No approval needed: it runs nothing, sends no secret, and can reach only {}.", request.allowed_hosts(&manifest.network).join(", ")));
+        } else if manifest.uses_scripts() {
+            let reach = if manifest.network.is_empty() { "no host".to_string() } else { format!("only {}", manifest.network.join(", ")) };
+            out.line(format!("No approval needed: its script runs in Dwell's sandbox (no files, no programs), sends no secret, and can reach {reach}."));
         }
     }
 }
@@ -1416,7 +1626,14 @@ fn list(args: &Args, out: &mut Output) -> i32 {
         for row in &rows {
             out.line(format!("  {:<22} {:<24} {}", row["layoutId"].as_str().unwrap_or(""), row["name"].as_str().unwrap_or("-"), row["state"].as_str().unwrap_or("")));
             if let Some(line) = row["runs"]["source"]["commandLine"].as_str() {
-                out.line(format!("      runs {line}"));
+                out.line(format!("      runs {line} (a command for {})", row["runs"]["source"]["systems"].as_str().unwrap_or("")));
+            } else if row["runs"]["source"]["supportedHere"] == false {
+                out.line(format!("      doesn't support this system: its command is for {} only", row["runs"]["source"]["systems"].as_str().unwrap_or("")));
+            }
+            if let Some(file) = row["runs"]["source"]["script"].as_str() {
+                let hosts: Vec<&str> = row["runs"]["source"]["hosts"].as_array().into_iter().flatten().filter_map(Json::as_str).collect();
+                let reach = if hosts.is_empty() { "no host".to_string() } else { hosts.join(", ") };
+                out.line(format!("      script {file} (sandboxed; reaches {reach})"));
             }
             if let (Some(method), Some(url)) = (row["runs"]["source"]["method"].as_str(), row["runs"]["source"]["url"].as_str()) {
                 out.line(format!("      fetches {method} {url}"));
@@ -1489,11 +1706,11 @@ fn install(args: &Args, out: &mut Output) -> i32 {
     // A local copy has no repository to update from.
     super::repo::Origin::remove(&widgets_root(), &manifest.id);
     if args.json {
-        out.json(&json!({ "ok": true, "dir": target.display().to_string(), "layoutId": super::layout_id(&manifest.id), "needsApproval": manifest.runs_commands() }));
+        out.json(&json!({ "ok": true, "dir": target.display().to_string(), "layoutId": super::layout_id(&manifest.id), "needsApproval": manifest.needs_approval() }));
     } else {
         out.line(format!("Installed {} into {}.", manifest.name, target.display()));
         out.line(format!("Place it in a layout as {{ \"widget\": \"{}\", ... }} in settings.json.", super::layout_id(&manifest.id)));
-        if manifest.runs_commands() {
+        if manifest.needs_approval() {
             out.line("It runs nothing until you press ALLOW on its tile in Dwell.");
         }
     }
@@ -1851,7 +2068,7 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::create_dir_all(&root).unwrap();
         let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples").join("widgets").join("hn-front-page");
-        for file in ["widget.json", "widget.slint", "sample.json"] {
+        for file in ["widget.json", "widget.slint", "data.rhai", "sample.json"] {
             std::fs::copy(example.join(file), folder.join(file)).unwrap();
         }
         let commit = |message: &str| {
@@ -1905,6 +2122,45 @@ mod tests {
         let leftovers: Vec<String> = std::fs::read_dir(&root).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().to_string()).collect();
         assert_eq!(leftovers.len(), 2, "{leftovers:?}");
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    /// A script widget runs in `check` (disk-space needs no network), and
+    /// script mistakes are located in the script and the manifest.
+    #[test]
+    fn script_widgets_run_in_check_and_their_mistakes_are_located() {
+        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples").join("widgets").join("disk-space");
+        let report = examine(&example, DataMode::Run, None, false);
+        assert_eq!(report.errors(), 0, "{:?}", report.problems);
+        assert!(report.data.ran && report.data.from == "script" && report.data.operations.is_some_and(|steps| steps > 0));
+        assert!(report.set_by_data.contains(&"drives".to_string()), "{:?}", report.set_by_data);
+        assert!(!report.manifest.as_ref().unwrap().needs_approval());
+
+        let dir = std::env::temp_dir().join(format!("dwell-scriptcheck-{}", std::process::id())).join("script-check");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("widget.json"),
+            "{\n  \"apiVersion\": 1,\n  \"id\": \"script-check\",\n  \"name\": \"S\",\n  \"variants\": [ { \"id\": \"list\", \"minCols\": 6, \"minRows\": 4 } ],\n  \"source\": { \"script\": \"data.rhai\" },\n  \"actions\": { \"go\": { \"function\": \"go\" }, \"old\": { \"command\": \"powershell\", \"args\": [\"-NoProfile\", \"-ExecutionPolicy\", \"Bypass\", \"-File\", \"old.ps1\"] } },\n  \"secrets\": [ { \"name\": \"SPARE\", \"required\": false } ]\n}",
+        )
+        .unwrap();
+        std::fs::write(dir.join("old.ps1"), "exit 0").unwrap();
+        std::fs::write(dir.join("widget.slint"), "import { Label } from \"@dwell\";\nexport component W inherits Rectangle {\n    in property <string> title;\n    Label { text: root.title; }\n}\n").unwrap();
+        std::fs::write(dir.join("data.rhai"), "let n = 1;\nlet title = `n is ${n}`;\nlog(title);\n#{ title: title, extra: http_get(\"https://example.org/\") }").unwrap();
+        let report = examine(&dir, DataMode::Run, None, false);
+        let rendered: Vec<String> = report.problems.iter().map(Problem::render).collect();
+        assert!(rendered.iter().any(|text| text.starts_with("widget.json:7:") && text.contains("calls go(arg), which data.rhai doesn't define")), "{rendered:#?}");
+        assert!(rendered.iter().any(|text| text.contains("actions.old runs a command, which works only on Windows [command.portability]")), "{rendered:#?}");
+        assert!(rendered.iter().any(|text| text.contains("[script.no-network]")), "{rendered:#?}");
+        assert!(rendered.iter().any(|text| text.starts_with("data.rhai:4:") && text.contains("example.org isn't in widget.json's \"network\"")), "{rendered:#?}");
+        assert_eq!(report.data.log, ["n is 1"]);
+        // A syntax error stops before running, with its place.
+        std::fs::write(dir.join("data.rhai"), "let n = 1;\nlet title = n +;\n#{ title: title }").unwrap();
+        let report = examine(&dir, DataMode::Run, None, false);
+        let compile: Vec<String> = report.problems.iter().filter(|problem| problem.code == "script.compile").map(Problem::render).collect();
+        assert_eq!(compile.len(), 1, "{:?}", report.problems);
+        assert!(compile[0].starts_with("data.rhai:2:"), "{compile:?}");
+        assert!(!report.data.ran);
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
     #[test]

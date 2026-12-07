@@ -1,4 +1,5 @@
-// Hacker News front page. A click on a story opens it in the browser.
+// Hacker News front page. A click on a story opens it in the browser;
+// HIDE (on hover) runs the manifest's "hide" action with the story's id.
 // Presentation logic stays here: "hot" stories and the discussion link for
 // stories without one of their own (Ask HN) are worked out by Slint.
 import { T, Dwell, Meta, EmptyState } from "@dwell";
@@ -16,8 +17,9 @@ component StoryRow inherits Rectangle {
     in property <Story> story;
     property <bool> hot: root.story.points >= 300;
     property <string> link: root.story.url != "" ? root.story.url : "https://news.ycombinator.com/item?id=" + root.story.id;
+    property <bool> hover: touch.has-hover || hide-touch.has-hover;
     height: 40px;
-    background: touch.has-hover ? #ffffff06 : transparent;
+    background: root.hover ? #ffffff06 : transparent;
     border-radius: 8px;
     Text {
         x: 0px;
@@ -36,19 +38,39 @@ component StoryRow inherits Rectangle {
         text: root.story.title;
         font-family: T.sans;
         font-size: 15px;
-        color: touch.has-hover ? T.text-strong : T.text;
+        color: root.hover ? T.text-strong : T.text;
         overflow: elide;
         vertical-alignment: center;
-    }
-    Meta {
-        x: parent.width - self.width;
-        width: 96px;
-        horizontal-alignment: right;
-        text: root.story.comments + " · " + root.story.age;
     }
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { Dwell.open-url(root.link); }
+    }
+    Rectangle {
+        x: parent.width - self.width;
+        width: 96px;
+        if !root.hover: Meta {
+            width: parent.width;
+            horizontal-alignment: right;
+            text: root.story.comments + " · " + root.story.age;
+        }
+        if root.hover: Text {
+            width: parent.width;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            text: "HIDE";
+            font-family: T.mono;
+            font-size: 10.5px;
+            font-weight: 700;
+            letter-spacing: 1.4px;
+            color: hide-touch.has-hover ? T.text-strong : T.rose;
+        }
+        hide-touch := TouchArea {
+            x: parent.width - 48px;
+            width: 48px;
+            mouse-cursor: pointer;
+            clicked => { Dwell.run("hide", root.story.id); }
+        }
     }
 }
 
@@ -61,7 +83,7 @@ export component HackerNews inherits Rectangle {
 
     if root.stories.length == 0: EmptyState {
         title: "Nothing here";
-        body: "The front page came back empty; Dwell tries again in 15 minutes.";
+        body: "Every story on the front page is hidden, or it came back empty; Dwell looks again in 15 minutes.";
     }
     for story[i] in root.stories: StoryRow {
         y: i * root.row-height;

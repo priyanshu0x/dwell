@@ -349,7 +349,7 @@ fn visit_strings(value: &Json, visit: &mut dyn FnMut(&str)) {
     }
 }
 
-fn valid_header_name(name: &str) -> bool {
+pub fn valid_header_name(name: &str) -> bool {
     const RESERVED: &[&str] = &["host", "content-length", "transfer-encoding", "connection", "upgrade", "te", "trailer", "keep-alive", "proxy-authorization", "proxy-connection"];
     !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)) && !RESERVED.contains(&name.to_ascii_lowercase().as_str())
 }
@@ -379,6 +379,23 @@ pub struct Prepared {
 impl Prepared {
     pub fn redact(&self, text: &str) -> String {
         redact(text, &self.secret_values)
+    }
+
+    /// A request a widget script built (see script.rs), held to the same
+    /// rules as a URL source: `host` must be one of `allowed`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        method: Method,
+        url: String,
+        headers: Vec<(String, String)>,
+        body: Option<Vec<u8>>,
+        timeout: Duration,
+        host: String,
+        allowed: Vec<String>,
+        secret_headers: Vec<String>,
+        secret_values: Vec<String>,
+    ) -> Prepared {
+        Prepared { method, url, headers, body, timeout, host, allowed, secret_headers, secret_values }
     }
 }
 
@@ -462,15 +479,17 @@ pub struct Fetched {
 /// and on an allowed host. Blocking: call it off the UI thread. Errors are
 /// (message, fix) and never contain the URL (it may carry a secret).
 pub fn fetch(request: &Prepared) -> Result<Fetched, (String, String)> {
+    fetch_with(&agent(), request)
+}
+
+/// The client widget requests go through; one per script run lets its
+/// requests to the same host share a connection.
+pub fn agent() -> ureq::Agent {
+    crate::net::agent_config().http_status_as_error(false).https_only(true).max_redirects(0).user_agent(USER_AGENT).build().into()
+}
+
+pub fn fetch_with(agent: &ureq::Agent, request: &Prepared) -> Result<Fetched, (String, String)> {
     let started = Instant::now();
-    let agent: ureq::Agent = crate::net::agent_config()
-        .timeout_global(Some(request.timeout))
-        .http_status_as_error(false)
-        .https_only(true)
-        .max_redirects(0)
-        .user_agent(USER_AGENT)
-        .build()
-        .into();
     let mut url = request.url.clone();
     let mut host = request.host.clone();
     let mut method = request.method;
@@ -478,23 +497,25 @@ pub fn fetch(request: &Prepared) -> Result<Fetched, (String, String)> {
     let mut keep_secrets = true;
     for _ in 0..=MAX_REDIRECTS {
         let headers: Vec<&(String, String)> = request.headers.iter().filter(|(name, _)| keep_secrets || !request.secret_headers.contains(&name.to_ascii_lowercase())).collect();
+        // The timeout covers the whole exchange, redirects included.
+        let left = Some(request.timeout.saturating_sub(started.elapsed()).max(Duration::from_millis(1)));
         let result = match (method, &body) {
             (Method::Post, Some(bytes)) => {
-                let mut call = agent.post(&url).header("Content-Type", "application/json").header("Accept", "application/json");
+                let mut call = agent.post(&url).config().timeout_global(left).build().header("Content-Type", "application/json").header("Accept", "application/json");
                 for (name, value) in &headers {
                     call = call.header(name.as_str(), value.as_str());
                 }
                 call.send(&bytes[..])
             }
             (Method::Post, None) => {
-                let mut call = agent.post(&url);
+                let mut call = agent.post(&url).config().timeout_global(left).build();
                 for (name, value) in &headers {
                     call = call.header(name.as_str(), value.as_str());
                 }
                 call.send_empty()
             }
             (Method::Get, _) => {
-                let mut call = agent.get(&url).header("Accept", "application/json");
+                let mut call = agent.get(&url).config().timeout_global(left).build().header("Accept", "application/json");
                 for (name, value) in &headers {
                     call = call.header(name.as_str(), value.as_str());
                 }
@@ -581,6 +602,26 @@ fn resolve_location(current: &str, location: &str) -> Option<String> {
 
 /// The response as JSON, or why not. Messages are scrubbed of secrets.
 pub fn parse_response(fetched: &Fetched, request: &Prepared) -> Result<Json, (String, String)> {
+    check_status(fetched, request)?;
+    let host = &fetched.host;
+    let text = String::from_utf8_lossy(&fetched.bytes);
+    let bytes = fetched.bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&fetched.bytes);
+    match serde_json::from_slice::<Json>(bytes) {
+        Ok(json) => Ok(json),
+        Err(_) => {
+            let kind = if fetched.content_type.is_empty() { String::new() } else { format!(" ({})", fetched.content_type.split(';').next().unwrap_or("").trim()) };
+            let start = request.redact(&first_line(&text));
+            let starts = if fetched.bytes.is_empty() { "it is empty".to_string() } else { format!("it starts with: {start}") };
+            Err((
+                format!("the response from {host} isn't JSON{kind}; {starts}"),
+                "Point \"url\" at the API's JSON endpoint (not its web page); some APIs need a format parameter in \"query\" (e.g. \"format\": \"json\").".into(),
+            ))
+        }
+    }
+}
+
+/// A non-2xx answer as an error naming the status and the API's own message.
+pub fn check_status(fetched: &Fetched, request: &Prepared) -> Result<(), (String, String)> {
     let host = &fetched.host;
     let text = String::from_utf8_lossy(&fetched.bytes);
     if !(200..300).contains(&fetched.status) {
@@ -597,19 +638,7 @@ pub fn parse_response(fetched: &Fetched, request: &Prepared) -> Result<Json, (St
         };
         return Err((format!("HTTP {} {} from {host}{detail}", fetched.status, reason(fetched.status)), fix.into()));
     }
-    let bytes = fetched.bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&fetched.bytes);
-    match serde_json::from_slice::<Json>(bytes) {
-        Ok(json) => Ok(json),
-        Err(_) => {
-            let kind = if fetched.content_type.is_empty() { String::new() } else { format!(" ({})", fetched.content_type.split(';').next().unwrap_or("").trim()) };
-            let start = request.redact(&first_line(&text));
-            let starts = if fetched.bytes.is_empty() { "it is empty".to_string() } else { format!("it starts with: {start}") };
-            Err((
-                format!("the response from {host} isn't JSON{kind}; {starts}"),
-                "Point \"url\" at the API's JSON endpoint (not its web page); some APIs need a format parameter in \"query\" (e.g. \"format\": \"json\").".into(),
-            ))
-        }
-    }
+    Ok(())
 }
 
 fn first_line(text: &str) -> String {

@@ -34,12 +34,12 @@ Strict JSON (no comments, no trailing commas). Unknown keys are warned about.
 | `description` | no | For people. |
 | `ui` | no | The Slint file, relative, default `widget.slint`. Its last exported component is the widget. |
 | `variants` | yes | Non-empty. Each `{ "id", "minCols", "minRows" }`: the smallest tile (2-64 grid steps) the variant works in. The first is the default. A tile picks one with `"options": { "variant": "<id>" }`. |
-| `source` | no | Absent: no data. One of a **URL** (below), a **file** `{ "file": "data.json", "refreshSeconds" }` (relative or absolute, `%VAR%` expanded; runs nothing), or a **command** `{ "command", "args", "timeoutSeconds", "refreshSeconds" }`. |
-| `map` | no | Builds the data from the source's JSON (below). Without it the JSON's top-level keys are the properties. |
-| `secrets` | no | `{ "name", "description", "required" (default true) }`. `name` is UPPER_SNAKE_CASE, not `DWELL_*` or a Windows variable. Never put a value here. URL source: referenced as `{{secret.NAME}}`. Command: an environment variable of that name. |
-| `network` | no | URL source: extra hosts its redirects may go to (enforced). Command: every host the script contacts (shown on the approval screen; not enforced). Host names only (`"api.github.com"`). |
-| `actions` | no | Name (`a-z0-9-`) to `{ "command", "args", "timeoutSeconds" (default 30), "refresh" (default true) }`. Run from the UI with `Dwell.run("name", "argument")`. Needs approval. |
-| `sample` | no | A `.json` file in the folder: what the source returns (for a URL: the raw response, before the map). Used by `check --sample`, `--no-run`, and Dwell's pre-load check. |
+| `source` | no | Absent: no data. One of a **URL** (below), a **script** `{ "script": "data.rhai", "timeoutSeconds" (1-60, default 20), "refreshSeconds" (at least 10, default 300) }` (see [script.md](script.md)), a **file** `{ "file": "data.json", "refreshSeconds" }` (relative or absolute, `%VAR%` expanded; runs nothing), or a **command** (the escape hatch, see [data.md](data.md#commands-the-escape-hatch)). |
+| `map` | no | Builds the data from the source's JSON (below). Without it the JSON's top-level keys are the properties. Rarely needed for a script. |
+| `secrets` | no | `{ "name", "description", "required" (default true) }`. `name` is UPPER_SNAKE_CASE, not `DWELL_*` or a Windows variable. Never put a value here. URL source and scripts: referenced as `{{secret.NAME}}` in header, query or body values. Command: an environment variable of that name. |
+| `network` | no | Script: every host it contacts (enforced; requests elsewhere fail). URL source: extra hosts its redirects may go to (enforced). Command: the hosts it contacts (shown on the approval screen; not enforced). Host names only (`"api.github.com"`). |
+| `actions` | no | Name (`a-z0-9-`) to `{ "function": "hide" }` (calls `fn hide(arg)` in the source's script), `{ "script": "act.rhai", "function"?, "timeoutSeconds" (default 10), "refresh" (default true) }`, or a command (escape hatch). Run from the UI with `Dwell.run("name", "argument")`. |
+| `sample` | no | A `.json` file in the folder: what the source returns (URL: the raw response, before the map; script: the map it returns). Used by `check --sample`, `--no-run`, and Dwell's pre-load check. |
 
 ## URL source
 
@@ -94,7 +94,7 @@ Steps (all optional), applied in this order:
 Dates: ISO-8601 text (no offset = UTC; date only = local midnight) or unix
 seconds/milliseconds; shown in local time. The map has no conditions on
 data, filtering, sorting or code: use Slint expressions for presentation
-and a script for real logic.
+and a script ([script.md](script.md)) for real logic.
 
 Examples:
 
@@ -113,16 +113,16 @@ Errors name the property, the pointer and what was there:
 `map.items[1].title: /items/1/name matches nothing: /items/1 is an object with keys title, url`.
 `dwell widget check <folder> --save response.json` writes the raw response.
 
-## What a command gets
+## A script source
 
-- Working directory: the widget folder. No console window. No shell.
-- Environment: only Windows' basics (`PATH`, `SystemRoot`, `TEMP`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `USERNAME`, `COMPUTERNAME`, ...), plus:
-  - `DWELL_API_VERSION` = `1`, `DWELL_WIDGET_ID`, `DWELL_WIDGET_DIR`
-  - `DWELL_CACHE_DIR`: a folder it may write (caches, state). Never write into the widget folder.
-  - `DWELL_WIDGET_OPTIONS`: JSON of `widgets["custom:<id>"]` in the user's settings.json, `{}` when absent.
-  - each declared secret by name
-  - for actions: `DWELL_ACTION` (name) and `DWELL_ACTION_ARG` (the text the UI passed, at most 2000 chars; validate it)
-- `command`: `"powershell"` (Windows PowerShell 5.1, always present), another program on PATH (only if the user has it), or a path inside the folder. `.bat`/`.cmd`/`cmd.exe` are refused.
-- `args`: each string is one argument; no shell, no pipes, no expansion.
-- Limits: `timeoutSeconds` (1-120, default 20); 1 MB of standard output; 1 GB memory for the process tree; children die with it. `refreshSeconds` at least 10.
-- Success = exit code 0 and one UTF-8 JSON value on standard output.
+```json
+"source": { "script": "data.rhai", "refreshSeconds": 900, "timeoutSeconds": 15 },
+"network": ["hn.algolia.com"],
+"actions": { "hide": { "function": "hide" } }
+```
+
+No approval needed unless `secrets` declares a secret (a script may send
+any declared secret to any host in `network`; the approval screen says
+so). Everything about the script itself is in [script.md](script.md).
+
+Commands (the escape hatch) are in [data.md](data.md#commands-the-escape-hatch).

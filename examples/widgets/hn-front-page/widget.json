@@ -2,29 +2,18 @@
   "apiVersion": 1,
   "id": "hn-front-page",
   "name": "Hacker News",
-  "description": "The Hacker News front page from the public Algolia HN API. Dwell fetches it itself: no key, no script, nothing about you is sent. Click a story to open it.",
+  "description": "The Hacker News front page from the public Algolia HN API: no key, nothing about you is sent. Click a story to open it; HIDE (on hover) drops it from the list for good. A script that Dwell runs in its sandbox does the fetching and remembers hidden stories.",
   "variants": [
     { "id": "list", "minCols": 8, "minRows": 6 }
   ],
   "source": {
-    "url": "https://hn.algolia.com/api/v1/search",
-    "query": { "tags": "front_page", "hitsPerPage": "20" },
+    "script": "data.rhai",
     "refreshSeconds": 900,
     "timeoutSeconds": 15
   },
-  "map": {
-    "subtitle": { "path": "/hits", "count": true, "prefix": "front page · ", "suffix": " stories" },
-    "stories": {
-      "each": "/hits",
-      "fields": {
-        "id": "/objectID",
-        "title": "/title",
-        "points": "/points",
-        "comments": { "path": "/num_comments", "default": 0 },
-        "age": { "path": "/created_at_i", "format": "age" },
-        "url": { "path": "/url", "default": "" }
-      }
-    }
+  "network": ["hn.algolia.com"],
+  "actions": {
+    "hide": { "function": "hide" }
   },
   "sample": "sample.json"
 }

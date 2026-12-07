@@ -47,7 +47,7 @@ inherit `Window`.
 | `Card { tone }` | inset rounded card; children inside; set size |
 | `Chip { text, tone }` | small tag, sizes itself |
 | `Meter { value, tone }` | 6 px gauge, `value` 0..1; set `width` |
-| `ListRow { lead, text, meta, tone, url, lead-width }` | 32 px list line; click opens `url` |
+| `ListRow { lead, text, meta, tone, url, lead-width }` | 32 px list line; click opens `url`. `lead` sits in a column `lead-width` wide (default 56px) and the text starts at `x = lead-width` when there is a lead, so a "+N more" line under the rows uses `x: <lead-width>`. `tone` (0-4) colours the lead (bold) and the meta; 0 leaves them muted. |
 | `Stat { label, value, tone, value-size }` | label over value |
 | `EmptyState { title, body }` | centred message |
 | `PillButton { text, primary, clicked => {} }` | text button |
