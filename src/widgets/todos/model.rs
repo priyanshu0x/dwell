@@ -5,7 +5,7 @@
 
 use chrono::{Datelike, NaiveDate, NaiveTime, Timelike};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// A task from any provider. Priorities use Todoist's API scale: 1 normal
 /// ... 4 urgent (shown to users as p4 ... p1).
@@ -35,6 +35,24 @@ pub struct Task {
     /// completed, never counted or suggested.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub note: bool,
+    /// Free text under the title (Todoist's description).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// How a recurring due date repeats, as the provider words it ("every
+    /// mon"). Dwell never rewrites a recurring date: that would drop the
+    /// recurrence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    /// Position of the task's project in the sidebar (Todoist), so "manual"
+    /// order follows it instead of interleaving projects.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub project_order: i64,
+}
+
+fn is_zero(value: &i64) -> bool {
+    *value == 0
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,7 +148,9 @@ fn top_level<'a>(tasks: &'a [Task], hide_done: bool) -> Vec<Item<'a>> {
             }
         }
     }
-    let present = |id: &str| tasks.iter().any(|task| task.id == id);
+    // A set, not a scan per task: a long local history has thousands of rows.
+    let ids: HashSet<&str> = tasks.iter().map(|task| task.id.as_str()).collect();
+    let present = |id: &str| ids.contains(id);
     tasks
         .iter()
         .filter(|task| task.parent_id.as_deref().is_none_or(|parent| !present(parent)))
@@ -147,7 +167,7 @@ fn by_due(a: &Task, b: &Task) -> std::cmp::Ordering {
 fn by_undated(sort: Sort) -> impl Fn(&Task, &Task) -> std::cmp::Ordering {
     move |a, b| {
         b.priority.cmp(&a.priority).then_with(|| match sort {
-            Sort::Manual => a.order.cmp(&b.order),
+            Sort::Manual => (a.project_order, a.order).cmp(&(b.project_order, b.order)),
             Sort::Newest => b.created_ms.cmp(&a.created_ms),
             Sort::Oldest => a.created_ms.cmp(&b.created_ms),
             Sort::Alphabetical => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
@@ -208,6 +228,22 @@ pub enum Quadrant {
 impl Quadrant {
     pub const ALL: [Quadrant; 4] = [Quadrant::Do, Quadrant::Schedule, Quadrant::Delegate, Quadrant::Drop];
 
+    pub fn index(self) -> usize {
+        Quadrant::ALL.iter().position(|q| *q == self).unwrap_or(3)
+    }
+
+    pub fn from_index(index: i64) -> Option<Quadrant> {
+        usize::try_from(index).ok().and_then(|at| Quadrant::ALL.get(at)).copied()
+    }
+
+    pub fn important(self) -> bool {
+        matches!(self, Quadrant::Do | Quadrant::Schedule)
+    }
+
+    pub fn urgent(self) -> bool {
+        matches!(self, Quadrant::Do | Quadrant::Delegate)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Quadrant::Do => "DO",
@@ -228,6 +264,28 @@ pub fn quadrant(task: &Task, today: NaiveDate) -> Quadrant {
         (false, true) => Quadrant::Delegate,
         (false, false) => Quadrant::Drop,
     }
+}
+
+/// What moving a task into another quadrant changes, as the Kotlin widget
+/// did: the priority only crosses the p2 line when it has to (a p1 moved
+/// between important quadrants stays p1), and a change of urgency needs a
+/// new date, suggested as today (urgent) or tomorrow (not urgent).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Move {
+    pub priority: u8,
+    /// `Some` when the urgency flips: the date to suggest.
+    pub due: Option<NaiveDate>,
+}
+
+pub fn move_to(task: &Task, target: Quadrant, today: NaiveDate) -> Move {
+    let priority = match (target.important(), task.priority >= 3) {
+        (true, false) => 4,
+        (false, true) => 1,
+        _ => task.priority,
+    };
+    let urgent = task.due.is_some_and(|due| due.date <= today);
+    let due = (urgent != target.urgent()).then(|| if target.urgent() { today } else { today + chrono::Days::new(1) });
+    Move { priority, due }
 }
 
 pub fn matrix(tasks: &[Task], today: NaiveDate) -> [Vec<Item<'_>>; 4] {
@@ -274,6 +332,9 @@ pub fn due_label(due: Due, today: NaiveDate, hour24: bool, in_today_section: boo
         None => word.to_string(),
     };
     match days {
+        // Past two weeks a count reads as noise; the date says more.
+        ..=-15 if due.date.year() == today.year() => (due.date.format("%b %-d").to_string(), Tone::Late),
+        ..=-15 => (due.date.format("%b %-d %Y").to_string(), Tone::Late),
         ..=-2 => (format!("{} days late", -days), Tone::Late),
         -1 => ("Yesterday".to_string(), Tone::Late),
         0 if in_today_section => (time.unwrap_or_default(), Tone::Today),
@@ -357,6 +418,71 @@ pub fn parse_quick(text: &str, today: NaiveDate) -> Quick {
     Quick { title: words.join(" "), priority, due }
 }
 
+/// The detail view's date and time fields. `Ok(None)` means no due date.
+/// Dates: `YYYY-MM-DD`, `today`, `tomorrow`, or a weekday (the next one
+/// after today). Times: `14:30`, `9:05`, `9am`, `2:30 pm`.
+pub fn parse_due(date: &str, time: &str, today: NaiveDate) -> Result<Option<Due>, String> {
+    let date = date.trim().to_ascii_lowercase();
+    let time = time.trim().to_ascii_lowercase();
+    let day = match date.as_str() {
+        "" | "none" | "no date" => None,
+        "today" => Some(today),
+        "tomorrow" => Some(today + chrono::Days::new(1)),
+        text => Some(match weekday(text) {
+            Some(weekday) => {
+                let ahead = (7 + weekday.num_days_from_monday() as i64 - today.weekday().num_days_from_monday() as i64 - 1) % 7 + 1;
+                today + chrono::Days::new(ahead as u64)
+            }
+            None => NaiveDate::parse_from_str(text, "%Y-%m-%d").map_err(|_| {
+                format!("\"{text}\" isn't a date. Use a date like {}, or today, tomorrow or a weekday; leave it empty for no date.", (today + chrono::Days::new(1)).format("%Y-%m-%d"))
+            })?,
+        }),
+    };
+    let clock = match time.as_str() {
+        "" => None,
+        text => Some(parse_time(text).ok_or_else(|| format!("\"{text}\" isn't a time. Use 24-hour 14:30, or 2:30 pm; leave it empty for all day."))?),
+    };
+    match (day, clock) {
+        (None, Some(_)) => Err("A time needs a date. Add a date, or clear the time.".to_string()),
+        (None, None) => Ok(None),
+        (Some(date), time) => Ok(Some(Due { date, time })),
+    }
+}
+
+fn weekday(text: &str) -> Option<chrono::Weekday> {
+    let names = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+    let at = names.iter().position(|name| text.len() >= 3 && name.starts_with(text))?;
+    chrono::Weekday::try_from(at as u8).ok()
+}
+
+fn parse_time(text: &str) -> Option<NaiveTime> {
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let (body, offset) = match (compact.strip_suffix("am"), compact.strip_suffix("pm")) {
+        (Some(body), _) => (body, Some(0)),
+        (_, Some(body)) => (body, Some(12)),
+        _ => (compact.as_str(), None),
+    };
+    let (hour, minute) = match body.split_once(':') {
+        Some((hour, minute)) if minute.len() == 2 => (hour.parse::<u32>().ok()?, minute.parse::<u32>().ok()?),
+        None if offset.is_some() => (body.parse::<u32>().ok()?, 0),
+        _ => return None,
+    };
+    let hour = match offset {
+        Some(_) if !(1..=12).contains(&hour) => return None,
+        Some(offset) => hour % 12 + offset,
+        None => hour,
+    };
+    NaiveTime::from_hms_opt(hour, minute, 0)
+}
+
+/// How a due date is put back into the detail view's fields.
+pub fn due_fields(due: Option<Due>) -> (String, String) {
+    match due {
+        None => (String::new(), String::new()),
+        Some(due) => (due.date.format("%Y-%m-%d").to_string(), due.time.map(|time| time.format("%H:%M").to_string()).unwrap_or_default()),
+    }
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -377,6 +503,10 @@ pub mod tests {
             created_ms: 0,
             done_ms: None,
             note: false,
+            description: String::new(),
+            repeat: None,
+            project_id: None,
+            project_order: 0,
         }
     }
 
@@ -488,6 +618,55 @@ pub mod tests {
         assert_eq!(due_label(due("2026-12-11"), today, true, false).0, "Fri");
         assert_eq!(due_label(due("2026-12-25"), today, true, false), ("Dec 25".into(), Tone::Calm));
         assert_eq!(due_label(due("2027-01-04"), today, true, false).0, "Jan 4 2027");
+        // Two weeks late still counts; beyond that the date reads better.
+        assert_eq!(due_label(due("2026-11-23"), today, true, false), ("14 days late".into(), Tone::Late));
+        assert_eq!(due_label(due("2026-11-22"), today, true, false), ("Nov 22".into(), Tone::Late));
+        assert_eq!(due_label(due("2025-12-30"), today, true, false), ("Dec 30 2025".into(), Tone::Late));
+    }
+
+    #[test]
+    fn manual_order_follows_projects_then_their_tasks() {
+        let mut tasks = vec![task("a", "Second project", 1, None), task("b", "First project", 1, None)];
+        tasks[0].project_order = 2;
+        tasks[0].order = 1;
+        tasks[1].project_order = 1;
+        tasks[1].order = 9;
+        assert_eq!(ids(&arrange(&tasks, day(TODAY), false, Sort::Manual)[0].items), vec!["b", "a"]);
+    }
+
+    #[test]
+    fn moving_between_quadrants() {
+        let today = day(TODAY);
+        let p1_today = task("a", "x", 4, Some(TODAY));
+        // Important to important keeps the nuance and the date.
+        assert_eq!(move_to(&p1_today, Quadrant::Do, today), Move { priority: 4, due: None });
+        // Do -> Schedule: still important, no longer urgent: suggest tomorrow.
+        assert_eq!(move_to(&p1_today, Quadrant::Schedule, today), Move { priority: 4, due: Some(day("2026-12-08")) });
+        // Do -> Drop: demoted to p4, and off today.
+        assert_eq!(move_to(&p1_today, Quadrant::Drop, today), Move { priority: 1, due: Some(day("2026-12-08")) });
+        let p3_undated = task("b", "y", 2, None);
+        assert_eq!(move_to(&p3_undated, Quadrant::Do, today), Move { priority: 4, due: Some(today) });
+        assert_eq!(move_to(&p3_undated, Quadrant::Drop, today), Move { priority: 2, due: None });
+        assert_eq!(Quadrant::from_index(1), Some(Quadrant::Schedule));
+        assert_eq!(Quadrant::from_index(7), None);
+    }
+
+    #[test]
+    fn due_fields_parse() {
+        let today = day(TODAY); // a Monday
+        let at = |h, m| NaiveTime::from_hms_opt(h, m, 0);
+        assert_eq!(parse_due("", "", today), Ok(None));
+        assert_eq!(parse_due("today", "", today), Ok(Some(Due { date: today, time: None })));
+        assert_eq!(parse_due("Tomorrow", "9am", today), Ok(Some(Due { date: day("2026-12-08"), time: at(9, 0) })));
+        assert_eq!(parse_due("2026-12-24", "14:30", today), Ok(Some(Due { date: day("2026-12-24"), time: at(14, 30) })));
+        assert_eq!(parse_due("fri", "2:05 pm", today).unwrap().unwrap(), Due { date: day("2026-12-11"), time: at(14, 5) });
+        // The same weekday means next week: "today" covers today.
+        assert_eq!(parse_due("monday", "", today).unwrap().unwrap().date, day("2026-12-14"));
+        assert_eq!(parse_due("today", "12am", today).unwrap().unwrap().time, at(0, 0));
+        assert!(parse_due("next tuesday-ish", "", today).unwrap_err().contains("2026-12-08"));
+        assert!(parse_due("today", "25:00", today).unwrap_err().contains("isn't a time"));
+        assert!(parse_due("", "10:00", today).unwrap_err().contains("needs a date"));
+        assert_eq!(due_fields(Some(Due { date: today, time: at(9, 5) })), ("2026-12-07".into(), "09:05".into()));
     }
 
     #[test]

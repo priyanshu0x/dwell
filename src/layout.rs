@@ -26,6 +26,9 @@ pub struct Layout {
     pub name: String,
     #[serde(default)]
     pub tiles: Vec<Tile>,
+    /// Shown instead on screens too small for this layout (see `fallback`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -197,7 +200,7 @@ mod tests {
     }
 
     fn layout(tiles: Vec<Tile>) -> Layout {
-        Layout { id: "test".into(), name: "Test".into(), tiles }
+        Layout { id: "test".into(), name: "Test".into(), tiles, fallback: None }
     }
 
     #[test]
@@ -239,7 +242,7 @@ mod tests {
     fn edited_builtins_replace_in_place_and_custom_ones_follow() {
         let mut edited = builtins()[1].clone();
         edited.name = "My console".into();
-        let custom = Layout { id: "night".into(), name: "Night".into(), tiles: vec![] };
+        let custom = Layout { id: "night".into(), name: "Night".into(), tiles: vec![], fallback: None };
         let entries = catalog(&[custom.clone(), edited.clone()]);
         assert_eq!(entries[1], Entry { layout: edited, origin: Origin::Edited });
         assert_eq!(entries[0].origin, Origin::BuiltIn);

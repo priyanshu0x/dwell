@@ -65,17 +65,18 @@ pub fn window_scale(width: f32, height: f32, system_scale: f32, canvas: Canvas) 
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
-    struct Display {
-        name: &'static str,
-        width: f32,
-        height: f32,
-        scale: f32,
+    /// Real displays: physical size and Windows display scale.
+    pub struct Display {
+        pub name: &'static str,
+        pub width: f32,
+        pub height: f32,
+        pub scale: f32,
     }
 
-    const DISPLAYS: [Display; 13] = [
+    pub const DISPLAYS: [Display; 13] = [
         Display { name: "10\" 1280x800 @100%", width: 1280.0, height: 800.0, scale: 1.0 },
         Display { name: "10.5\" 1920x1200 @200%", width: 1920.0, height: 1200.0, scale: 2.0 },
         Display { name: "13\" 2560x1600 @200%", width: 2560.0, height: 1600.0, scale: 2.0 },
@@ -112,11 +113,9 @@ mod tests {
                 let what = format!("{} on {}", layout.id, display.name);
                 assert!(canvas.width * slint <= display.width * 0.98, "{what}: too wide");
                 assert!(canvas.height * slint <= display.height * 0.98, "{what}: too tall");
-                // Multi-widget layouts are wider than they are tall; only a
-                // portrait 10" tablet pushes them below the legible band.
-                let portrait = display.height > display.width;
-                let floor = if portrait && canvas.width > STAGE_WIDTH { 0.6 } else { 0.75 };
-                assert!(effective >= floor, "{what}: effective scale {effective}");
+                // Below the legible floor a simpler layout is shown instead;
+                // `fallback` tests that every built-in ends up legible.
+                assert!(effective >= 0.6, "{what}: effective scale {effective}");
             }
         }
     }

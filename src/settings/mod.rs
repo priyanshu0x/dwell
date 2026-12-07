@@ -158,6 +158,15 @@ impl Config {
         }
         let layouts = layout::catalog(&settings.layouts);
         let known = |id: &str| layouts.iter().any(|entry| entry.layout.id == id);
+        for layout in &settings.layouts {
+            match layout.fallback.as_deref() {
+                Some(id) if id == layout.id => problems.push(format!("layout \"{id}\": \"fallback\" names itself; name a simpler layout")),
+                Some(id) if !known(id) => {
+                    problems.push(format!("layout \"{}\": \"fallback\" names \"{id}\", which is not a layout", layout.id))
+                }
+                _ => {}
+            }
+        }
         if !known(&settings.active_layout) {
             problems.push(format!("\"activeLayout\" names \"{}\", which is not a layout", settings.active_layout));
         }
@@ -330,6 +339,21 @@ mod tests {
         ] {
             assert!(all.contains(expected), "missing {expected:?} in:\n{all}");
         }
+    }
+
+    #[test]
+    fn a_fallback_must_name_another_layout() {
+        let problems = Config::validate(settings(json!({
+            "layouts": [
+                { "id": "a", "name": "A", "fallback": "nope" },
+                { "id": "b", "name": "B", "fallback": "b" },
+                { "id": "c", "name": "C", "fallback": "clock" }
+            ]
+        })))
+        .unwrap_err();
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems[0].contains("\"nope\", which is not a layout"));
+        assert!(problems[1].contains("names itself"));
     }
 
     #[test]

@@ -29,7 +29,14 @@ pub struct Row {
     pub busy: bool,
     /// Can't be completed (a Todoist note).
     pub note: bool,
+    /// Deleted inside the undo window: drawn struck through, with Undo.
+    pub deleted: bool,
 }
+
+/// Completed rows drawn under DONE. The local list keeps every completed
+/// task for good; drawing them all would bury the open ones and cost a row
+/// per task on every change.
+pub const DONE_SHOWN: usize = 20;
 
 /// What the view needs to know beyond the tasks.
 pub struct Context<'a> {
@@ -39,17 +46,19 @@ pub struct Context<'a> {
     pub sort: Sort,
     /// Completed inside the undo window.
     pub recent: &'a HashSet<String>,
+    /// Deleted inside the undo window.
+    pub deleting: &'a HashSet<String>,
     pub busy: &'a HashSet<String>,
 }
 
-/// Tasks completed in the undo window are laid out as if still open, so the
-/// row stays where the user clicked it instead of jumping to DONE.
-fn as_laid_out(tasks: &[Task], recent: &HashSet<String>) -> Vec<Task> {
+/// Tasks completed or deleted in the undo window are laid out as if still
+/// open, so the row stays where the user clicked it instead of jumping away.
+fn as_laid_out(tasks: &[Task], cx: &Context) -> Vec<Task> {
     tasks
         .iter()
         .map(|task| {
             let mut task = task.clone();
-            if recent.contains(&task.id) {
+            if cx.recent.contains(&task.id) || cx.deleting.contains(&task.id) {
                 task.done = false;
             }
             task
@@ -63,7 +72,8 @@ fn row(item: &model::Item, cx: &Context, in_today: bool) -> Row {
         Some(due) if !task.done => model::due_label(due, cx.today, cx.hour24, in_today),
         _ => (String::new(), Tone::Calm),
     };
-    let undoable = cx.recent.contains(&task.id);
+    let deleted = cx.deleting.contains(&task.id);
+    let undoable = deleted || cx.recent.contains(&task.id);
     Row {
         kind: Kind::Task,
         id: task.id.clone(),
@@ -76,6 +86,7 @@ fn row(item: &model::Item, cx: &Context, in_today: bool) -> Row {
         undoable,
         busy: cx.busy.contains(&task.id),
         note: task.note,
+        deleted,
     }
 }
 
@@ -96,13 +107,14 @@ fn header(section: Section, count: usize) -> Row {
         undoable: false,
         busy: false,
         note: false,
+        deleted: false,
     }
 }
 
 /// The list variant: grouped rows with headers. Headers only appear when
 /// some open task has a date; otherwise a lone "NO DATE" header is noise.
 pub fn list_rows(tasks: &[Task], cx: &Context) -> Vec<Row> {
-    let laid_out = as_laid_out(tasks, cx.recent);
+    let laid_out = as_laid_out(tasks, cx);
     let groups = model::arrange(&laid_out, cx.today, cx.hide_done, cx.sort);
     let dated = groups.iter().any(|group| matches!(group.section, Section::Overdue | Section::Today | Section::Upcoming));
     let mut rows = Vec::new();
@@ -111,14 +123,15 @@ pub fn list_rows(tasks: &[Task], cx: &Context) -> Vec<Row> {
             rows.push(header(group.section, group.items.len()));
         }
         let in_today = dated && group.section == Section::Today;
-        rows.extend(group.items.iter().map(|item| row(item, cx, in_today)));
+        let shown = if group.section == Section::Done { DONE_SHOWN } else { usize::MAX };
+        rows.extend(group.items.iter().take(shown).map(|item| row(item, cx, in_today)));
     }
     rows
 }
 
 /// The focus variant: the one task to do next, then a few more.
 pub fn focus_rows(tasks: &[Task], cx: &Context, then: usize) -> (Option<Row>, Vec<Row>) {
-    let laid_out = as_laid_out(tasks, cx.recent);
+    let laid_out = as_laid_out(tasks, cx);
     let ranked = model::ranked(&laid_out, cx.today, cx.sort);
     let mut rows = ranked.iter().take(then + 1).map(|item| row(item, cx, false));
     (rows.next(), rows.collect())
@@ -131,7 +144,7 @@ pub struct Cell {
 }
 
 pub fn matrix_cells(tasks: &[Task], cx: &Context, per_cell: usize) -> Vec<Cell> {
-    let laid_out = as_laid_out(tasks, cx.recent);
+    let laid_out = as_laid_out(tasks, cx);
     let buckets = model::matrix(&laid_out, cx.today);
     Quadrant::ALL
         .iter()
@@ -150,8 +163,12 @@ pub struct Counts {
     pub today: usize,
 }
 
-pub fn counts(tasks: &[Task], today: NaiveDate) -> Counts {
-    let open: Vec<&Task> = tasks.iter().filter(|task| !task.done && !task.note && task.parent_id.is_none()).collect();
+/// Open top-level tasks, leaving out those being deleted.
+pub fn counts(tasks: &[Task], today: NaiveDate, deleting: &HashSet<String>) -> Counts {
+    let open: Vec<&Task> = tasks
+        .iter()
+        .filter(|task| !task.done && !task.note && task.parent_id.is_none() && !deleting.contains(&task.id))
+        .collect();
     let in_section = |section| open.iter().filter(|task| model::section_of(task, today) == section).count();
     Counts { open: open.len(), late: in_section(Section::Overdue), today: in_section(Section::Today) }
 }
@@ -195,8 +212,14 @@ mod tests {
     use super::*;
 
     fn cx<'a>(recent: &'a HashSet<String>, busy: &'a HashSet<String>) -> Context<'a> {
-        Context { today: day("2026-12-07"), hour24: true, hide_done: false, sort: Sort::Manual, recent, busy }
+        Context { today: day("2026-12-07"), hour24: true, hide_done: false, sort: Sort::Manual, recent, deleting: &NONE, busy }
     }
+
+    fn deleting<'a>(gone: &'a HashSet<String>, none: &'a HashSet<String>) -> Context<'a> {
+        Context { today: day("2026-12-07"), hour24: true, hide_done: false, sort: Sort::Manual, recent: none, deleting: gone, busy: none }
+    }
+
+    static NONE: std::sync::LazyLock<HashSet<String>> = std::sync::LazyLock::new(HashSet::new);
 
     fn titles(rows: &[Row]) -> Vec<String> {
         rows.iter().map(|row| row.title.clone()).collect()
@@ -232,6 +255,38 @@ mod tests {
         let none = HashSet::new();
         let later = list_rows(&tasks, &cx(&none, &none));
         assert_eq!(titles(&later), vec!["Second", "DONE", "First"]);
+    }
+
+    #[test]
+    fn deleted_rows_stay_in_place_with_undo_and_leave_the_counts() {
+        let none = HashSet::new();
+        let tasks = vec![task("a", "First", 1, Some("2026-12-07")), task("b", "Second", 1, Some("2026-12-07"))];
+        let gone: HashSet<String> = ["a".to_string()].into();
+        let rows = list_rows(&tasks, &deleting(&gone, &none));
+        assert_eq!(titles(&rows), vec!["TODAY", "First", "Second"]);
+        assert!(rows[1].deleted && rows[1].undoable && rows[1].done);
+        let counts = counts(&tasks, day("2026-12-07"), &gone);
+        assert_eq!((counts.open, counts.today), (1, 1));
+    }
+
+    #[test]
+    fn a_long_done_history_draws_only_the_latest() {
+        let none = HashSet::new();
+        let mut tasks: Vec<Task> = (0..5000)
+            .map(|i| {
+                let mut done = task(&format!("d{i}"), "Done long ago", 1, None);
+                done.done = true;
+                done.done_ms = Some(i);
+                done
+            })
+            .collect();
+        tasks.push(task("open", "Still open", 1, None));
+        let started = std::time::Instant::now();
+        let rows = list_rows(&tasks, &cx(&none, &none));
+        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+        assert_eq!(rows.len(), 1 + 1 + DONE_SHOWN);
+        assert_eq!((rows[1].title.as_str(), rows[1].meta.as_str()), ("DONE", "5000"));
+        assert_eq!(rows[2].id, "d4999", "most recent first");
     }
 
     #[test]

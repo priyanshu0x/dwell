@@ -9,9 +9,10 @@ implementations:
 - **time + weather** (`src/widgets/time_weather/`, `ui/widgets/time_weather.slint`):
   display only, fixed natural size, a network fetch with an on-disk cache.
 - **todos** (`src/widgets/todos/`, `ui/widgets/todos.slint`): fluid in its
-  tile, interactive (clicks, a text field), per-widget data files, a secret,
-  providers behind a testable HTTP seam, and every loading / empty / error
-  state. Start from this one for anything the user acts on.
+  tile, interactive (clicks, a drag, text fields, a modal sheet), per-widget
+  data files, a secret, providers behind a testable HTTP seam, incremental
+  sync, and every loading / empty / error state. Start from this one for
+  anything the user acts on.
 - **pomodoro** (`src/widgets/pomodoro/`, `ui/widgets/pomodoro.slint`): keeps
   time while the dashboard is hidden (`background`), reacts to the user
   leaving (`Presence`, sleep), raises alerts, adds tray items, validates its
@@ -26,6 +27,7 @@ implementations:
 | Registration | `SPECS` and `create_all()` in `src/widgets/mod.rs` |
 | Slint tile + its global | `ui/widgets/<name>.slint` |
 | Host hook | one `if tile.widget == "<id>": <Name>Tile { ... }` line in the stage of `ui/app.slint`, plus re-exporting the widget's global (and its structs) there so Rust can reach them |
+| Sheet hook (optional) | one `if <Name>View.sheet-open: <Name>Sheet { width: root.width; height: root.height; }` line after the stage in `ui/app.slint`, for a widget with a modal sheet (see [Sheets](#sheets)) |
 
 Calendar already has a `WidgetSpec` with `available: false`, and the
 built-in layouts (`src/builtin_layouts.json`) already contain tiles for it,
@@ -247,12 +249,24 @@ Mouse first: every action must work with clicks alone; keys are extras.
   is published as a value the tiles compare with their `slot`
   (`TodosView.adding-slot == root.slot`).
 - **Network writes** go to a background thread like reads; show the change at
-  once, and roll it back with a message if the request fails. A list fetched
-  before a write must not undo it (the todos widget numbers writes and drops
-  older fetches).
+  once (or, in a form, keep the form open with SAVING… until confirmed), and
+  roll it back with a message if the request fails. A list fetched before a
+  write must not undo it: the todos widget bumps an epoch when a write starts
+  and when it ends, drops any fetch begun under an older epoch (without
+  adopting its sync token), and starts no fetch while a write is in flight.
 - **Destructive or real-account actions** get a short undo instead of a
   confirmation dialog (todos: a completed task stays struck through with
-  UNDO for six seconds).
+  UNDO for six seconds). When the service can't undo (Todoist has no
+  undelete), don't send the request until the undo window has passed, and
+  run that wait on its own timer thread: `update` stops while the dashboard
+  is hidden. Decide what quitting inside the window means and document it
+  (todos: the delete is cancelled; the data stays).
+- **Drag** with a `TouchArea`'s `moved` and `pointer-event` (press, a few
+  pixels of travel, release), tracking the pointer in the widget's own
+  coordinates and drawing the ghost in the tile; the todos matrix does this.
+  Slint 1.19's `DragArea`/`DropArea` need a payload built in Rust and a
+  bitmap drag image, which a drag inside one tile doesn't need. Every drag
+  needs a click alternative.
 - **Text input.** Use `Field`. While it has focus, keys go to the field, so
   the window keys (Esc, V, F1, Ctrl+R) stand down by themselves. Esc in the
   field calls `cancelled`: remove the field and call `HostApi.return-focus()`
@@ -262,6 +276,20 @@ Mouse first: every action must work with clicks alone; keys are extras.
 - **Form UX.** Never disable a submit button because the input is invalid.
   Let the press through, then show what's wrong and the fix next to the
   field; keep the typed text when a submit fails.
+- **Sheets.** A form too big for the tile (todos: the task detail) is a
+  `<Name>Sheet` component the host mounts over the whole stage while
+  `<Name>View.sheet-open` is true (see the sheet hook above), so it is the
+  same size whatever tile opened it. It draws its own dimmed backdrop (a
+  click there closes it), holds a `FocusScope` that takes focus on `init`
+  and closes the sheet on `Esc`, and points every `Field`'s `cancelled` at
+  that scope, so `Esc` leaves a field first, then closes the sheet, and only
+  then hides the dashboard. While the sheet holds focus, window keys other
+  than `Esc` do nothing. Closing it from Slint calls
+  `HostApi.return-focus()`; when Rust closes it (a save went through, the
+  dashboard was shown again) call
+  `ui.global::<HostApi>().invoke_return_focus()`. Push the form's values once
+  when it opens and read them when a button is pressed; never overwrite
+  what the user is typing.
 - **"Fix it in settings".** `HostApi.open-settings()` hides the dashboard and
   opens settings.json in the user's editor (the `--dev` window stays). Hot
   reload brings the change back into the widget.
