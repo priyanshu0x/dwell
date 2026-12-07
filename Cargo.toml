@@ -1,0 +1,49 @@
+[package]
+name = "dwell"
+version = "0.1.0"
+edition = "2021"
+build = "build.rs"
+description = "Idle-triggered desktop dashboard (Rust port of Dwell)"
+
+[dependencies]
+# Software renderer only: creating an OpenGL context delayed every show by
+# ~1.5 s and cost ~100 MB while the dashboard was visible.
+slint = { version = "1.19", default-features = false, features = [
+    "std",
+    "backend-winit",
+    "renderer-software",
+    "software-renderer-path",
+    "compat-1-2",
+    "system-tray",
+] }
+serde = { version = "1", features = ["derive"] }
+# preserve_order keeps settings.json key order stable when we write back to
+# the file the Kotlin app also owns.
+serde_json = { version = "1", features = ["preserve_order"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+iana-time-zone = "0.1"
+# native-tls (SChannel) instead of the default rustls/ring: no C toolchain
+# needed and no bundled TLS stack in the binary.
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+native-tls = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+slint-build = "1.19"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

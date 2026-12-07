@@ -47,3 +47,6 @@ out/
 .sessions/
 .claude/
 .superpowers/
+
+# Rust build output
+/target

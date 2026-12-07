@@ -1,0 +1,33 @@
+# CLAUDE.md
+
+Guidance for AI agents working in this repository.
+
+## Layout
+
+- `/` — the Rust + Slint implementation of Dwell (active development). See `README.md` for what it does, how to run it and the source map.
+- `dwell-kt/` — the original Kotlin/Compose app, kept as the behaviour reference. It has its own `AGENTS.md`; read that before changing anything under `dwell-kt/`.
+- `mockups/` — design references (ignored by git).
+
+## Rust build
+
+- `cargo test`, `cargo run -- --dev [variant]`, `cargo run -- --show`, `cargo run --release` (daemon).
+- Windows with Controlled Folder Access on: set `CARGO_TARGET_DIR` outside the project (see README), or builds fail writing into `target/`.
+- Only the software renderer is compiled in. Do not re-enable a GPU renderer without measuring show latency and memory; the reasons are in the README.
+
+## Testing the running app
+
+- The app reads and can write the user's real `~/.screensaver/settings.json`. Back it up before any test that changes settings and restore it afterwards.
+- Never send synthetic keystrokes or clicks unless the Dwell window is verified to be the foreground window; the Kotlin daemon may hold the same hotkey and will receive them instead.
+- Kill every `dwell` process a test starts. A leftover instance keeps a fullscreen always-on-top window on the user's screen.
+
+## Comments
+
+Explain **why**, not what; skip the obvious; keep them short. If removing a comment wouldn't confuse a future reader, don't write it.
+
+## Commits
+
+Conventional Commits: `<type>(<scope>): <imperative summary>`. Types: feat, fix, chore, docs, refactor, test. Subject under 72 chars, the why in the body, one logical change per commit.
+
+## Form UX
+
+Do not disable submit/action buttons for validation failures. Keep the action clickable, then show the error and the concrete fix after the user presses it.

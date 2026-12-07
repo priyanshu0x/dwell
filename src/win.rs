@@ -1,0 +1,205 @@
+//! Win32 plumbing for the daemon: idle time, fullscreen detection, the global
+//! hotkey, start-at-login and window activation.
+
+use std::ptr::null_mut;
+use windows_sys::core::BOOL;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use windows_sys::Win32::System::Registry::{
+    RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ,
+};
+use windows_sys::Win32::System::SystemInformation::GetTickCount;
+use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetLastInputInfo, RegisterHotKey, UnregisterHotKey, LASTINPUTINFO, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_SPACE,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetMessageW, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, MessageBoxW, SetForegroundWindow, MB_ICONINFORMATION, MB_OK, MSG,
+    WM_HOTKEY,
+};
+
+const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+// Distinct from the Kotlin build's "ScreenSaverApp" value so the two
+// registrations never overwrite each other.
+const RUN_VALUE: &str = "DwellRs";
+const HOTKEY_ID: i32 = 0x4457;
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Milliseconds since the last keyboard or mouse input, system-wide.
+pub fn idle_millis() -> u64 {
+    let mut info = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    if unsafe { GetLastInputInfo(&mut info) } == 0 {
+        return 0;
+    }
+    // Both counters are 32-bit ticks that wrap together every ~49 days.
+    u64::from(unsafe { GetTickCount() }.wrapping_sub(info.dwTime))
+}
+
+/// True when the foreground window covers its whole monitor (video, game,
+/// presentation). Fails open: any API error reads as "not fullscreen".
+pub fn foreground_is_fullscreen() -> bool {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            return false;
+        }
+        // The desktop itself is a monitor-sized window; an empty desktop
+        // must not count as a fullscreen app.
+        let mut class = [0u16; 64];
+        let len = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
+        let class = String::from_utf16_lossy(&class[..len]);
+        if class == "Progman" || class == "WorkerW" {
+            return false;
+        }
+
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        let mut rect: RECT = std::mem::zeroed();
+        if monitor.is_null() || GetMonitorInfoW(monitor, &mut info) == 0 || GetWindowRect(hwnd, &mut rect) == 0 {
+            return false;
+        }
+        let width_gap = (rect.right - rect.left) - (info.rcMonitor.right - info.rcMonitor.left);
+        let height_gap = (rect.bottom - rect.top) - (info.rcMonitor.bottom - info.rcMonitor.top);
+        // 2px tolerance for borders.
+        width_gap.abs() <= 2 && height_gap.abs() <= 2
+    }
+}
+
+/// Registers Ctrl+Alt+Space on a dedicated message-loop thread. `on_press`
+/// runs on that thread, so it must hop to the UI thread itself.
+pub fn spawn_show_hotkey(on_press: impl Fn() + Send + 'static) {
+    let spawned = std::thread::Builder::new().name("dwell-hotkey".into()).spawn(move || unsafe {
+        // Fails when another instance (or the Kotlin daemon) already owns
+        // the chord; the tray stays as the way in.
+        if RegisterHotKey(null_mut(), HOTKEY_ID, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, u32::from(VK_SPACE)) == 0 {
+            return;
+        }
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if msg.message == WM_HOTKEY && msg.wParam == HOTKEY_ID as usize {
+                on_press();
+            }
+        }
+        UnregisterHotKey(null_mut(), HOTKEY_ID);
+    });
+    // Without the thread there is simply no hotkey; the tray still works.
+    drop(spawned);
+}
+
+pub fn start_at_login_enabled() -> bool {
+    let (key, value) = (wide(RUN_KEY), wide(RUN_VALUE));
+    let status = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ, null_mut(), null_mut(), null_mut())
+    };
+    status == 0
+}
+
+pub fn set_start_at_login(enabled: bool) -> bool {
+    let (key, value) = (wide(RUN_KEY), wide(RUN_VALUE));
+    if !enabled {
+        unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr()) };
+        return !start_at_login_enabled();
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let command = wide(&format!("\"{}\" --daemon", exe.display()));
+    let status = unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            value.as_ptr(),
+            REG_SZ,
+            command.as_ptr().cast(),
+            (command.len() * std::mem::size_of::<u16>()) as u32,
+        )
+    };
+    status == 0
+}
+
+/// Brings this process's visible window titled `title` to the foreground so
+/// it receives keys. Windows may refuse when the user is active elsewhere;
+/// the dashboard is still on top, it just won't have focus.
+/// Physical bounds `(x, y, width, height)` of the monitor under the pointer,
+/// which is where the user is looking when the dashboard is summoned.
+pub fn pointer_monitor_bounds() -> Option<(i32, i32, u32, u32)> {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::Graphics::Gdi::MonitorFromPoint;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    unsafe {
+        let mut point = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut point);
+        let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if monitor.is_null() || GetMonitorInfoW(monitor, &mut info) == 0 {
+            return None;
+        }
+        let r = info.rcMonitor;
+        Some((r.left, r.top, (r.right - r.left) as u32, (r.bottom - r.top) as u32))
+    }
+}
+
+pub fn focus_own_window(title: &str) {
+    let hwnd = own_window(title);
+    if !hwnd.is_null() {
+        unsafe { SetForegroundWindow(hwnd) };
+    }
+}
+
+/// Hides or reveals the window without telling Slint, which would destroy
+/// the native window on hide and pay to rebuild it on every show.
+pub fn set_own_window_shown(title: &str, shown: bool) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE, SW_SHOW};
+    let hwnd = own_window(title);
+    if !hwnd.is_null() {
+        unsafe { ShowWindow(hwnd, if shown { SW_SHOW } else { SW_HIDE }) };
+    }
+}
+
+fn own_window(title: &str) -> HWND {
+    struct Search {
+        title: Vec<u16>,
+        found: HWND,
+    }
+
+    unsafe extern "system" fn visit(hwnd: HWND, param: LPARAM) -> BOOL {
+        let search = &mut *(param as *mut Search);
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid != GetCurrentProcessId() {
+            return 1;
+        }
+        let mut text = [0u16; 64];
+        let len = GetWindowTextW(hwnd, text.as_mut_ptr(), text.len() as i32).max(0) as usize;
+        if text[..len] == search.title[..] {
+            search.found = hwnd;
+            return 0;
+        }
+        1
+    }
+
+    let mut search = Search { title: title.encode_utf16().collect(), found: null_mut() };
+    unsafe {
+        EnumWindows(Some(visit), &mut search as *mut Search as LPARAM);
+    }
+    search.found
+}
+
+pub fn show_about() {
+    let text = wide(&format!(
+        "Dwell — a calm dashboard for the screensaver hour.\n\nVersion: {} (Rust port)\nLicense: MIT",
+        env!("CARGO_PKG_VERSION")
+    ));
+    let title = wide("About Dwell");
+    // Off the UI thread: a modal box there would stall the tray, hotkey and
+    // idle watch until it is dismissed.
+    std::thread::spawn(move || unsafe {
+        MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONINFORMATION);
+    });
+}
