@@ -80,15 +80,16 @@ What made the difference:
 
 Keys while the dashboard is open: `Esc` hide, `V` next layout, `Ctrl+R`
 refresh widgets, `F1` or `?` help. Right-click also hides it. The ⋮ button
-on a tile does the same as `V`. While a text field has focus (adding a
-task) keys go to the field; `Esc` closes the field, the next `Esc` hides the
-dashboard.
+on a tile does the same as `V`. While a text field has focus (adding or
+editing a task) keys go to the field. `Esc` closes the innermost thing first:
+the field, then an open task sheet, and only then the dashboard.
 
 ## Todos
 
 A task list from a local file or Todoist, glanceable first: due dates group
 the list (overdue, today, upcoming, no date), Todoist's priority colours mark
-p1-p3, and the subtitle counts what's open and late.
+p1-p3, and the subtitle counts what's open and late. Managing tasks happens
+on demand, in a sheet over the dashboard; the resting tile only lists.
 
 - **Variants** (tile option `variant`): `list` (default; min 7 x 6), `focus`
   (the one task to do next, large, then a few more; min 7 x 6) and `matrix`
@@ -97,6 +98,25 @@ p1-p3, and the subtitle counts what's open and late.
 - **Complete** a task with its circle (or MARK DONE in focus). It stays struck
   through with UNDO for six seconds; in Todoist that is a close, and Undo a
   reopen.
+- **Open** a task by clicking its title: a sheet with the title, priority
+  (P1-P4), due date and time (typed, or TODAY / TOMORROW / +1 WEEK / NO
+  DATE), notes, its subtasks (each can be completed), MARK DONE and DELETE.
+  SAVE sends only what changed. A wrong date or time is explained under the
+  form after SAVE; the typing stays. A repeating Todoist task keeps its date
+  (rewriting it would end the repetition): change its schedule in Todoist.
+- **Delete** from the sheet. The row stays struck through with UNDO DELETE for
+  eight seconds. The local list writes the task out of its file at once (Undo
+  writes it back). Todoist can't undelete, so the delete is only sent when the
+  eight seconds have passed, whether or not the dashboard is still open;
+  quitting Dwell within them cancels it and the task stays. Deleting a
+  Todoist task deletes its subtasks too (the sheet says so).
+- **Reclassify** in the matrix by dragging a task to another quadrant, as the
+  Kotlin widget did: the priority only crosses the p2 line when it has to (to
+  p1 when made important, to p4 when not), so a priority-only move applies at
+  once. A move that changes urgency opens the sheet with a date suggested
+  (today for DO / DELEGATE, tomorrow otherwise) for you to check and save.
+  Without dragging: open the task and use the sheet's QUADRANT chips, or set
+  priority and date directly.
 - **Add** with `+`: type and press Enter or ADD. Todoist parses dates and
   `p1`..`p4` itself ("Call Sam tomorrow p2"); the local list understands
   `p1`..`p4` and a trailing `today` or `tomorrow`.
@@ -107,8 +127,18 @@ p1-p3, and the subtitle counts what's open and late.
   rejected, filter rejected, can't reach Todoist (Retry), a list file that
   doesn't read (left untouched until fixed), all clear. When Todoist is
   unreachable the last list stays up with its age in an amber footer.
-- Todoist is read when the dashboard opens and every two minutes while it
-  is open; nothing is fetched while it is hidden.
+- Todoist is kept current with its Sync API: the whole list once (then kept
+  in `todos-todoist.json` with its sync token), after that only what changed,
+  asked every 15 seconds while the dashboard is open and never while it is
+  hidden. With nothing changed the answer is about 200 bytes; 15 seconds is
+  60 requests per 15 minutes, 6% of the 1000 Todoist allows. With a `filter`,
+  the filtered list is fetched again only when something changed, the day
+  turned, or it is 10 minutes old. Todoist documents no push channel a
+  desktop app can use: webhooks need a public HTTPS server and an OAuth app,
+  and the `websocket_url` its user object lists has no documented protocol.
+- Overdue tasks say "N days late" for two weeks; after that, the date.
+- Completed local tasks are kept for good; the DONE section shows the latest
+  20 and counts the rest.
 
 `widgets.todos` in settings.json:
 
@@ -118,13 +148,18 @@ p1-p3, and the subtitle counts what's open and late.
 | `apiToken` | Todoist token (Todoist > Settings > Integrations > Developer); moved into Credential Manager on save |
 | `filter` | Optional Todoist filter query, e.g. `"today \| overdue \| p1"`; all active tasks when absent |
 | `hideDone` | Hide completed local tasks (default `false`) |
-| `sort` | Order of undated tasks: `"manual"` (default: your Todoist order), `"newest"`, `"oldest"`, `"alphabetical"` |
+| `sort` | Order of undated tasks, after priority: `"manual"` (default: Todoist's sidebar order of projects, then your order within each; the local list's order of adding), `"newest"`, `"oldest"`, `"alphabetical"` |
+
+Undated tasks follow your own order by default because it is the order you
+already know from Todoist, so a glance finds things where you left them;
+"newest" would push a long-standing task down every time something new is
+added.
 
 ## Not ported yet
 
 Settings UI, calendar and pomodoro (next), expenses and the idle counter
-(not planned), the WeatherAPI.com provider, editing or deleting tasks from
-the dashboard, external widgets, light theme, Linux and macOS.
+(not planned), the WeatherAPI.com provider, external widgets, light theme,
+Linux and macOS.
 
 ## Settings
 
@@ -139,8 +174,8 @@ from `%LOCALAPPDATA%\Dwell`, where the Kotlin installer puts its program).
 |---|---|
 | `settings.json` | Settings, written atomically (temp file + rename). |
 | `weather-cache.json` | Last good weather reading. |
-| `todos-local.json` | The local task list (completed tasks are kept a week). |
-| `todos-todoist.json` | The last Todoist list, shown at once on the next launch and while offline. |
+| `todos-local.json` | The local task list, completed tasks included. |
+| `todos-todoist.json` | The last Todoist list and its sync token, shown at once on the next launch and while offline. |
 | `migration.txt` | What the first-run import took from the Kotlin app and what it left. |
 
 ```jsonc
@@ -207,7 +242,9 @@ Tiles sit on a grid of 48 design-pixel steps with 20 px between tiles, so a
 tile `cols x rows` steps is `cols*48-20` by `rows*48-20` px (13 x 16 is the
 604 x 748 time + weather widget). Each widget variant has a minimum size;
 overlapping tiles, unknown widgets or variants, and tiles below the minimum
-are reported as problems. A layout in your file with a built-in's id replaces
+are reported as problems. `"fallback": "<layout id>"` names the layout to
+show on screens too small for this one (see [Screen sizes](#screen-sizes)).
+A layout in your file with a built-in's id replaces
 that built-in; delete it to get the original back. Tray > Layout > "Edit
 layouts in settings.json…" copies the layout on screen into the file (if it
 is a built-in) and opens the file in your editor (Notepad when `.json` has no
@@ -244,8 +281,20 @@ viewing distance. In `src/stage.rs`:
 Single-widget layouts are all 604 x 748, so switching between them keeps the
 scale steady; the table below is for them. The three-widget built-ins are
 1132 x 748: the same on screens where height decides, a little smaller where
-width does, and down to ~0.65 on a 10" portrait tablet, the one case where
-text drops below the usual legibility floor.
+width does.
+
+**Small screens get a simpler layout, not a smaller one.** When a layout
+can't be drawn at 0.75 or more (the legibility floor) on the screen the
+dashboard is on, Dwell shows the layout its `fallback` names, if that one
+fits (following its own `fallback` in turn), and otherwise the layout's
+first tile alone. A quiet line under the stage says so ("EVERYDAY NEEDS A
+LARGER SCREEN · SHOWING ITS FIRST TILE") and the tray tooltip adds
+"(simplified for this screen)". It is decided per screen and window size,
+never written to settings.json, and the chosen layout comes back as soon as
+the dashboard is on a screen that fits it. Of the 13 displays the tests use
+(`src/stage.rs`), only a 10" 800x1280 portrait tablet needs it, for the
+three-widget built-ins (they would be at ~0.65; their first tile is the
+time + weather widget at full size).
 
 | Display | Effective px | Stage scale | Stage height |
 |---|---|---|---|
@@ -286,6 +335,7 @@ src/layout.rs               layouts, grid geometry, built-ins + user catalog
 src/builtin_layouts.json    the built-in layouts, as data
 src/schedule.rs             time-based layout rules
 src/stage.rs                how large the stage is drawn on a given screen
+src/fallback.rs             the simpler layout shown on screens too small
 src/widgets/mod.rs          the widget contract and registry
 src/widgets/time_weather/   the time + weather widget: weather providers,
                             cache, formatting

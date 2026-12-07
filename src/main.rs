@@ -1,6 +1,7 @@
 // Release builds are a tray daemon: no console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod fallback;
 mod host;
 mod layout;
 mod schedule;
@@ -102,6 +103,11 @@ pub struct App {
     settings_stamp: Cell<Option<SystemTime>>,
     /// The layout on screen, as resolved from the manual choice and schedule.
     shown_layout: RefCell<String>,
+    /// The dashboard's screen (or dev window) in effective pixels, once known.
+    screen: Cell<Option<fallback::Screen>>,
+    /// Drawn instead of `shown_layout` when that is too big for `screen`.
+    /// Never written to settings.
+    substitute: RefCell<Option<layout::Layout>>,
     widgets: RefCell<Vec<Box<dyn widgets::Widget>>>,
     secrets: Box<dyn SecretStore>,
     wake: widgets::Wake,
@@ -169,6 +175,8 @@ fn main() -> Result<(), slint::PlatformError> {
         file_invalid: Cell::new(false),
         settings_stamp: Cell::new(None),
         shown_layout: RefCell::new(String::new()),
+        screen: Cell::new(None),
+        substitute: RefCell::new(None),
         widgets: RefCell::new(widgets::create_all()),
         secrets,
         wake: widgets::Wake::new(|| {
@@ -320,9 +328,16 @@ fn fit_to_window(app: &Rc<App>) {
     if size.width == 0 || size.height == 0 {
         return;
     }
-    let canvas = host::canvas(app);
     // The window may have moved to a monitor with a different scale.
     let system_scale = win::window_display_scale(WINDOW_TITLE).unwrap_or(1.0);
+    let system_scale = if system_scale.is_finite() && system_scale > 0.0 { system_scale } else { 1.0 };
+    app.screen.set(Some(fallback::Screen { width: size.width as f32 / system_scale, height: size.height as f32 / system_scale }));
+    if host::refit(app) {
+        host::push_to_dashboard(app);
+        host::pump_widgets(app, false, true);
+        tray::sync(app);
+    }
+    let canvas = host::canvas(app);
     let scale = stage::window_scale(size.width as f32, size.height as f32, system_scale, canvas);
     if (scale - ui.window().scale_factor()).abs() > 0.004 {
         use slint::platform::WindowEvent;

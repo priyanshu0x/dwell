@@ -3,7 +3,8 @@
 //! only the one-time first-run import uses.
 //!
 //! A file that exists but can't be read is reported and never written over:
-//! it holds the user's tasks.
+//! it holds the user's tasks. Completed tasks are kept for good; only the
+//! view limits how many of them it draws.
 
 use super::model::{clamp_priority, Due, Task};
 use chrono::{NaiveDate, NaiveTime};
@@ -12,8 +13,6 @@ use std::path::Path;
 
 pub const FILE: &str = "todos-local.json";
 const VERSION: u32 = 1;
-/// Completed tasks are kept this long (for the DONE section), then dropped.
-const KEEP_DONE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 #[derive(Serialize, Deserialize)]
 struct Document {
@@ -37,14 +36,9 @@ pub fn load(path: &Path) -> Result<Option<Vec<Task>>, String> {
     Ok(Some(document.tasks))
 }
 
-/// Writes atomically, dropping tasks completed more than a week before `now_ms`.
-pub fn save(path: &Path, tasks: &[Task], now_ms: i64) -> std::io::Result<()> {
-    let kept: Vec<Task> = tasks
-        .iter()
-        .filter(|task| !task.done || task.done_ms.is_none_or(|at| now_ms - at < KEEP_DONE_MS))
-        .cloned()
-        .collect();
-    let text = serde_json::to_string_pretty(&Document { version: VERSION, tasks: kept }).map_err(std::io::Error::other)?;
+/// Writes the whole list atomically.
+pub fn save(path: &Path, tasks: &[Task]) -> std::io::Result<()> {
+    let text = serde_json::to_string_pretty(&Document { version: VERSION, tasks: tasks.to_vec() }).map_err(std::io::Error::other)?;
     crate::settings::store::write_atomic(path, &text)
 }
 
@@ -114,6 +108,10 @@ pub fn from_kotlin(text: &str) -> Result<Vec<Task>, String> {
                 created_ms: todo.created_at,
                 done_ms: todo.done.then_some(todo.updated_at),
                 note: false,
+                description: String::new(),
+                repeat: None,
+                project_id: None,
+                project_order: 0,
             }
         })
         .collect())
@@ -227,16 +225,17 @@ mod tests {
     }
 
     #[test]
-    fn local_file_round_trips_and_prunes_old_done_tasks() {
+    fn local_file_round_trips_and_keeps_old_done_tasks() {
         let dir = temp_dir("local");
         let path = dir.join(FILE);
         assert_eq!(load(&path).unwrap(), None);
         let mut tasks = from_kotlin(KOTLIN_LIST).unwrap();
+        // Completed years ago: still kept.
         tasks[1].done_ms = Some(1_000);
-        save(&path, &tasks, 1_000 + KEEP_DONE_MS + 1).unwrap();
+        tasks[0].description = "Made-up note".into();
+        save(&path, &tasks).unwrap();
         let loaded = load(&path).unwrap().unwrap();
-        assert_eq!(loaded.len(), 2);
-        assert!(loaded.iter().all(|task| !task.done));
+        assert_eq!(loaded, tasks);
         let _ = std::fs::remove_dir_all(dir);
     }
 

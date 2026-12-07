@@ -35,15 +35,10 @@ pub fn import_local_todos(widget_data: &Path, data_dir: &Path) -> String {
     }
     match local::read_kotlin(widget_data) {
         Ok(None) => "Local todos: the Kotlin app had no local list.".to_string(),
-        Ok(Some(tasks)) => {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |age| age.as_millis() as i64);
-            match local::save(&target, &tasks, now) {
-                Ok(()) => format!("Local todos: imported {} task(s) into {}.", tasks.len(), local::FILE),
-                Err(error) => format!("Local todos: couldn't write {}: {error}", local::FILE),
-            }
-        }
+        Ok(Some(tasks)) => match local::save(&target, &tasks) {
+            Ok(()) => format!("Local todos: imported {} task(s) into {}.", tasks.len(), local::FILE),
+            Err(error) => format!("Local todos: couldn't write {}: {error}", local::FILE),
+        },
         Err(problem) => format!("Local todos: not imported, {problem}."),
     }
 }

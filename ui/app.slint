@@ -15,7 +15,7 @@ import "fonts/InterTight-Bold.ttf";
 
 import { T, HostApi, Mono } from "widget_api.slint";
 import { TimeWeatherTile, TimeWeatherView, WeatherData, ForecastDay } from "widgets/time_weather.slint";
-import { TodosTile, TodosView, TodoRow, TodoCell, TodoNotice } from "widgets/todos.slint";
+import { TodosTile, TodosView, TodoRow, TodoCell, TodoNotice, TodoSheet } from "widgets/todos.slint";
 import { PlaceholderTile } from "widgets/placeholder.slint";
 
 // Re-exported so Rust can reach them.
@@ -44,6 +44,8 @@ export global Host {
     in property <length> canvas-height: 748px;
     // Settings problems; shown above the stage until fixed.
     in property <string> banner: "";
+    // Set while a simpler layout stands in for one too big for this screen.
+    in property <string> fallback-note: "";
     callback cycle-layout();
     callback refresh();
 }
@@ -229,6 +231,21 @@ export component Dashboard inherits Window {
             }
         }
 
+        if Host.fallback-note != "": Mono {
+            x: (root.width - self.width) / 2;
+            y: root.height - self.height - 10px;
+            text: Host.fallback-note;
+            color: T.faint;
+            font-size: 10px;
+            letter-spacing: 1.6px;
+        }
+
+        // Widgets' modal sheets, drawn over the whole stage.
+        if TodosView.sheet-open: TodoSheet {
+            width: root.width;
+            height: root.height;
+        }
+
         if Host.banner != "": Rectangle {
             x: (root.width - self.width) / 2;
             y: 12px;
@@ -254,7 +271,7 @@ export component Dashboard inherits Window {
             TouchArea { clicked => { root.help = false; } }
             Rectangle {
                 width: 420px;
-                height: 278px;
+                height: 310px;
                 border-radius: 16px;
                 border-width: 1px;
                 border-color: T.stroke-soft;
@@ -269,7 +286,8 @@ export component Dashboard inherits Window {
                     HelpRow { keys: "Ctrl+R"; what: "Refresh widgets"; }
                     HelpRow { keys: "Ctrl+X / Ctrl+Q"; what: "Hide the dashboard"; }
                     HelpRow { keys: "F1 / ?"; what: "Toggle this help"; }
-                    HelpRow { keys: "Esc (in a field)"; what: "Close the field; keys work again"; }
+                    HelpRow { keys: "Esc (in a field)"; what: "Leave the field; keys work again"; }
+                    HelpRow { keys: "Esc (task sheet)"; what: "Close the sheet; the next Esc hides"; }
                     HelpRow { keys: "Ctrl+Alt+Space"; what: "Show from anywhere"; }
                 }
             }

@@ -164,6 +164,7 @@ pub fn apply_layout(app: &Rc<App>, force: bool) {
     }
     let changed = *app.shown_layout.borrow() != resolved;
     *app.shown_layout.borrow_mut() = resolved;
+    refit(app);
     tray::sync(app);
     if app.visible.get() {
         push_to_dashboard(app);
@@ -215,11 +216,31 @@ pub fn shown_entry_needs_copy(app: &Rc<App>) -> Option<Layout> {
     (entry.origin == Origin::BuiltIn).then(|| entry.layout.clone())
 }
 
-pub fn canvas(app: &Rc<App>) -> stage::Canvas {
-    let config = app.config.borrow();
-    let rect = config.layout(&app.shown_layout.borrow()).map(|entry| entry.layout.canvas()).unwrap_or_else(|| {
-        Layout { id: String::new(), name: String::new(), tiles: Vec::new() }.canvas()
+/// Picks the stand-in for the chosen layout on the current screen (see
+/// `fallback`). True when that changed what is drawn.
+pub fn refit(app: &Rc<App>) -> bool {
+    let next = app.screen.get().and_then(|screen| {
+        let config = app.config.borrow();
+        let entry = config.layout(&app.shown_layout.borrow())?;
+        crate::fallback::substitute(&entry.layout, &config.layouts, screen)
     });
+    if *app.substitute.borrow() == next {
+        return false;
+    }
+    *app.substitute.borrow_mut() = next;
+    true
+}
+
+/// The layout drawn now: the chosen one, or its stand-in on a small screen.
+fn on_screen(app: &Rc<App>) -> Option<Layout> {
+    if let Some(layout) = app.substitute.borrow().as_ref() {
+        return Some(layout.clone());
+    }
+    app.config.borrow().layout(&app.shown_layout.borrow()).map(|entry| entry.layout.clone())
+}
+
+pub fn canvas(app: &Rc<App>) -> stage::Canvas {
+    let rect = on_screen(app).unwrap_or_else(|| Layout { id: String::new(), name: String::new(), tiles: Vec::new(), fallback: None }).canvas();
     stage::Canvas { width: rect.width, height: rect.height }
 }
 
@@ -275,10 +296,13 @@ pub fn push_to_dashboard(app: &Rc<App>) {
     let Some(entry) = config.layout(&app.shown_layout.borrow()) else {
         return;
     };
-    let canvas = entry.layout.canvas();
+    let substitute = app.substitute.borrow();
+    let layout = substitute.as_ref().unwrap_or(&entry.layout);
+    host.set_fallback_note(substitute.as_ref().map(|shown| crate::fallback::note(&entry.layout, shown)).unwrap_or_default().into());
+    let canvas = layout.canvas();
     host.set_canvas_width(canvas.width);
     host.set_canvas_height(canvas.height);
-    let tiles: Vec<TileData> = placements(&entry.layout)
+    let tiles: Vec<TileData> = placements(layout)
         .into_iter()
         .map(|tile| TileData {
             widget: tile.widget.into(),
@@ -313,8 +337,11 @@ fn banner(problems: &[String], invalid: bool) -> String {
 pub fn tray_status(app: &Rc<App>) -> String {
     let config = app.config.borrow();
     let shown = app.shown_layout.borrow();
-    let name = config.layout(&shown).map_or(shown.as_str(), |entry| entry.layout.name.as_str());
-    status_line(name, crate::schedule::next_boundary(&config.rules, now()), now())
+    let mut name = config.layout(&shown).map_or(shown.to_string(), |entry| entry.layout.name.clone());
+    if app.substitute.borrow().is_some() {
+        name.push_str(" (simplified for this screen)");
+    }
+    status_line(&name, crate::schedule::next_boundary(&config.rules, now()), now())
 }
 
 fn status_line(layout: &str, next: Option<NaiveDateTime>, now: NaiveDateTime) -> String {
@@ -347,15 +374,14 @@ pub fn pump_widgets(app: &Rc<App>, force: bool, full: bool) {
     let Some(ui) = app.dashboard() else {
         return;
     };
-    let config = app.config.borrow();
-    let Some(entry) = config.layout(&app.shown_layout.borrow()) else {
+    let Some(layout) = on_screen(app) else {
         return;
     };
+    let config = app.config.borrow();
     let mut widgets = app.widgets.borrow_mut();
     for widget in widgets.iter_mut() {
         let spec = widget.spec();
-        let tiles: Vec<TileUse> = entry
-            .layout
+        let tiles: Vec<TileUse> = layout
             .tiles
             .iter()
             .filter(|tile| tile.widget == spec.id)

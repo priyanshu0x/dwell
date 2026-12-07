@@ -1,5 +1,7 @@
 // Todos widget. Fluid: every variant lays out inside the tile it is given
 // and shows as many rows as fit. Filled by src/widgets/todos.
+// A click on a task opens TodoSheet, the one place tasks are edited; the
+// host mounts it over the stage (ui/app.slint).
 
 import { T, HostApi, Mono, Panel, Topbar, ToolButton, PillButton, Field } from "../widget_api.slint";
 
@@ -22,6 +24,8 @@ export struct TodoRow {
     busy: bool,
     // A note that can't be completed (Todoist's "* " tasks): no check box.
     note: bool,
+    // Deleted inside the undo window: struck through, with Undo.
+    deleted: bool,
 }
 
 export struct TodoCell {
@@ -68,6 +72,38 @@ export global TodosView {
     in property <string> draft-error;
     in property <bool> draft-busy;
     in property <string> draft-hint;
+
+    // The detail sheet. Its fields are in-out: Rust fills them when the
+    // sheet opens and reads them when a button is pressed.
+    in property <bool> sheet-open;
+    in property <string> d-source;
+    in-out property <string> d-title;
+    in-out property <int> d-priority: 1;
+    in-out property <string> d-date;
+    in-out property <string> d-time;
+    in-out property <string> d-notes;
+    // Repeating tasks keep their date; this says how they repeat.
+    in property <string> d-repeat;
+    in property <bool> d-matrix;
+    in property <int> d-quadrant;
+    in property <bool> d-note-task;
+    in property <bool> d-done;
+    in property <bool> d-saving;
+    in property <string> d-error;
+    in property <string> d-hint;
+    in property <string> d-delete-note;
+    in property <string> d-today;
+    in property <string> d-tomorrow;
+    in property <string> d-next-week;
+    in property <[TodoRow]> d-subtasks;
+    callback open-detail(string, bool);
+    callback close-detail();
+    callback save-detail();
+    callback pick-quadrant(int);
+    callback mark-done();
+    callback delete-detail();
+    // A matrix drag ended on another quadrant (0 do · 1 schedule · 2 delegate · 3 drop).
+    callback drop-task(string, int);
     callback complete(string);
     callback undo(string);
     callback open-add(int);
@@ -87,6 +123,21 @@ global Tones {
     public pure function quadrant(tone: int) -> color {
         return tone == 0 ? T.rose : (tone == 1 ? T.blue : (tone == 2 ? T.amber : T.faint));
     }
+}
+
+// One matrix drag at a time, shared by its rows (which start and steer it)
+// and the matrix (which draws the ghost and the highlighted target).
+global MatrixDrag {
+    in-out property <bool> active;
+    in-out property <string> id;
+    in-out property <string> title;
+    in-out property <int> priority;
+    in-out property <int> slot;
+    in-out property <int> from;
+    in-out property <int> target: -1;
+    // Pointer position in the matrix body.
+    in-out property <length> x;
+    in-out property <length> y;
 }
 
 // The round completion box. Hovering shows the tick it will set.
@@ -122,6 +173,7 @@ component Strike inherits Rectangle {
 
 component UndoChip inherits Rectangle {
     in property <string> id;
+    in property <string> text: "UNDO";
     width: label.preferred-width + 20px;
     height: 24px;
     border-radius: 12px;
@@ -129,7 +181,7 @@ component UndoChip inherits Rectangle {
     border-color: ta.has-hover ? #a9dfad99 : #a9dfad59;
     background: ta.has-hover ? #a9dfad29 : #a9dfad14;
     label := Mono {
-        text: "UNDO";
+        text: root.text;
         color: T.mint;
         font-size: 10.5px;
         font-weight: 700;
@@ -148,6 +200,9 @@ component TaskLine inherits Rectangle {
     in property <length> check-size: 18px;
     // Narrow quadrants drop the due label: the title matters more.
     in property <bool> show-meta: true;
+    // A click on the title opens the sheet (not for rows inside the sheet,
+    // nor in the matrix, whose rows handle clicks and drags themselves).
+    in property <bool> openable: true;
     height: 36px;
     property <length> right-width: item.undoable ? undo.width : (meta.text == "" || !root.show-meta ? 0px : meta.preferred-width);
     Rectangle {
@@ -171,7 +226,17 @@ component TaskLine inherits Rectangle {
         height: 1.5px;
         background: T.faint;
     }
-    if !item.note: Check {
+    if item.deleted: Path {
+        x: 12px + root.check-size * 0.2;
+        width: root.check-size * 0.6;
+        height: root.check-size * 0.6;
+        viewbox-width: 12;
+        viewbox-height: 12;
+        commands: "M 2 2 L 10 10 M 10 2 L 2 10";
+        stroke: T.faint;
+        stroke-width: 1.6px;
+    }
+    if !item.note && !item.deleted: Check {
         x: 12px;
         size: root.check-size;
         done: item.done;
@@ -181,7 +246,7 @@ component TaskLine inherits Rectangle {
     tick := TouchArea {
         x: 4px;
         width: root.check-size + 18px;
-        enabled: !item.note;
+        enabled: !item.note && !item.deleted;
         mouse-cursor: item.note ? MouseCursor.default : MouseCursor.pointer;
         clicked => {
             if (item.undoable) {
@@ -190,6 +255,12 @@ component TaskLine inherits Rectangle {
                 TodosView.complete(item.id);
             }
         }
+    }
+    if root.openable && !item.undoable: TouchArea {
+        x: title.x - 4px;
+        width: max(0px, parent.width - self.x - root.right-width);
+        mouse-cursor: pointer;
+        clicked => { TodosView.open-detail(item.id, false); }
     }
     title := Text {
         x: 12px + root.check-size + 12px;
@@ -225,6 +296,7 @@ component TaskLine inherits Rectangle {
         x: parent.width - self.width;
         visible: item.undoable;
         id: item.id;
+        text: item.deleted ? "UNDO DELETE" : "UNDO";
     }
 }
 
@@ -362,19 +434,27 @@ component FocusBody inherits Rectangle {
             y: hero-title.y + hero-title.font-size * 0.62;
             length: min(hero-title.preferred-width, hero-title.width);
         }
+        if !next.undoable: TouchArea {
+            x: hero-title.x;
+            y: hero-title.y;
+            width: hero-title.width;
+            height: hero-title.height;
+            mouse-cursor: pointer;
+            clicked => { TodosView.open-detail(next.id, false); }
+        }
         HorizontalLayout {
             x: 18px;
             y: parent.height - 14px - 32px;
             height: 32px;
             spacing: 12px;
             alignment: start;
-            if !next.undoable: PillButton {
+            if !next.undoable && !next.note: PillButton {
                 text: "MARK DONE";
                 primary: true;
                 clicked => { TodosView.complete(next.id); }
             }
             if next.undoable: PillButton {
-                text: "UNDO";
+                text: next.deleted ? "UNDO DELETE" : "UNDO";
                 clicked => { TodosView.undo(next.id); }
             }
             if next.subtasks > 0: Mono {
@@ -402,27 +482,92 @@ component FocusBody inherits Rectangle {
 
 // ── MATRIX ──────────────────────────────────────────────────────────
 
+// A matrix row. Press and drag to move the task to another quadrant (its
+// priority and, when urgency changes, its date follow); a click opens the
+// sheet, whose QUADRANT chips do the same without dragging.
 component CompactLine inherits Rectangle {
     in property <TodoRow> item;
+    in property <int> slot;
+    in property <int> quadrant;
+    // This line's origin in the matrix body, and the quadrant size there,
+    // so a pointer position maps to the quadrant under it.
+    in property <length> ox;
+    in property <length> oy;
+    in property <length> cell-width;
+    in property <length> cell-height;
+    property <bool> draggable: !item.undoable && !item.done && !item.note;
+    property <bool> carried: MatrixDrag.active && MatrixDrag.id == item.id && MatrixDrag.slot == root.slot;
     height: 28px;
+    opacity: root.carried ? 0.35 : 1;
     TaskLine {
         height: 28px;
         item: root.item;
         text-size: 13.5px;
         check-size: 15px;
         show-meta: root.width >= 300px;
+        openable: false;
+    }
+    if !item.undoable: grab := TouchArea {
+        x: 4px + 15px + 18px;
+        width: parent.width - self.x;
+        mouse-cursor: root.carried ? MouseCursor.grabbing : MouseCursor.pointer;
+        property <bool> dragged;
+        pointer-event(event) => {
+            if (event.button != PointerEventButton.left) {
+                return;
+            }
+            if (event.kind == PointerEventKind.down) {
+                self.dragged = false;
+            }
+            if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                if (root.carried) {
+                    if (event.kind == PointerEventKind.up && MatrixDrag.target >= 0 && MatrixDrag.target != MatrixDrag.from) {
+                        TodosView.drop-task(root.item.id, MatrixDrag.target);
+                    }
+                    MatrixDrag.active = false;
+                    MatrixDrag.target = -1;
+                }
+            }
+        }
+        moved => {
+            if (!self.dragged && root.draggable && (abs(self.mouse-x - self.pressed-x) > 6px || abs(self.mouse-y - self.pressed-y) > 6px)) {
+                self.dragged = true;
+                MatrixDrag.id = root.item.id;
+                MatrixDrag.title = root.item.title;
+                MatrixDrag.priority = root.item.priority;
+                MatrixDrag.slot = root.slot;
+                MatrixDrag.from = root.quadrant;
+                MatrixDrag.active = true;
+            }
+            if (root.carried) {
+                MatrixDrag.x = root.ox + self.x + self.mouse-x;
+                MatrixDrag.y = root.oy + self.y + self.mouse-y;
+                MatrixDrag.target = (MatrixDrag.y < root.cell-height + 5px ? 0 : 2) + (MatrixDrag.x < root.cell-width + 5px ? 0 : 1);
+            }
+        }
+        clicked => {
+            if (!self.dragged) {
+                TodosView.open-detail(root.item.id, true);
+            }
+        }
     }
 }
 
 component Quadrant inherits Rectangle {
     in property <TodoCell> cell;
+    in property <int> slot;
+    in property <int> index;
+    in property <length> cell-width;
+    in property <length> cell-height;
     property <int> fits: max(0, floor((root.height - 44px) / 28px));
     property <int> shown: cell.count > root.fits ? max(0, root.fits - 1) : min(root.fits, cell.rows.length);
+    property <bool> targeted: MatrixDrag.active && MatrixDrag.slot == root.slot && MatrixDrag.target == root.index && MatrixDrag.from != root.index;
     border-radius: 12px;
-    background: #ffffff04;
-    border-width: 1px;
-    border-color: T.stroke-line;
+    background: root.targeted ? #ffffff0c : #ffffff04;
+    border-width: root.targeted ? 1.5px : 1px;
+    border-color: root.targeted ? Tones.quadrant(cell.tone) : T.stroke-line;
     clip: true;
+    animate background, border-color { duration: 120ms; }
     Rectangle {
         x: 14px;
         y: 17px;
@@ -459,6 +604,12 @@ component Quadrant inherits Rectangle {
         width: parent.width - 28px;
         item: row;
         visible: index < root.shown;
+        slot: root.slot;
+        quadrant: root.index;
+        ox: root.x + self.x;
+        oy: root.y + self.y;
+        cell-width: root.cell-width;
+        cell-height: root.cell-height;
     }
     if cell.count > root.shown && root.fits > 0: Mono {
         x: 14px + 12px + 15px + 12px;
@@ -469,15 +620,51 @@ component Quadrant inherits Rectangle {
     }
 }
 
-component MatrixBody inherits GridLayout {
-    spacing: 10px;
-    Row {
-        Quadrant { cell: TodosView.cells[0]; }
-        Quadrant { cell: TodosView.cells[1]; }
+component MatrixBody inherits Rectangle {
+    in property <int> slot;
+    property <length> gap: 10px;
+    property <length> cell-width: (root.width - root.gap) / 2;
+    property <length> cell-height: (root.height - root.gap) / 2;
+    for cell[index] in TodosView.cells: Quadrant {
+        x: mod(index, 2) * (root.cell-width + root.gap);
+        y: floor(index / 2) * (root.cell-height + root.gap);
+        width: root.cell-width;
+        height: root.cell-height;
+        cell: cell;
+        slot: root.slot;
+        index: index;
+        cell-width: root.cell-width;
+        cell-height: root.cell-height;
     }
-    Row {
-        Quadrant { cell: TodosView.cells[2]; }
-        Quadrant { cell: TodosView.cells[3]; }
+    // The task under the pointer while it is carried.
+    if MatrixDrag.active && MatrixDrag.slot == root.slot: Rectangle {
+        x: max(0px, min(MatrixDrag.x + 14px, root.width - self.width));
+        y: max(0px, min(MatrixDrag.y + 10px, root.height - self.height));
+        width: min(260px, ghost-title.preferred-width + 44px);
+        height: 32px;
+        border-radius: 10px;
+        background: #171b22f2;
+        border-width: 1px;
+        border-color: #a9dfad66;
+        drop-shadow-blur: 18px;
+        drop-shadow-color: #00000080;
+        Rectangle {
+            x: 12px;
+            width: 3px;
+            height: 14px;
+            border-radius: 1.5px;
+            background: Tones.priority(MatrixDrag.priority);
+        }
+        ghost-title := Text {
+            x: 24px;
+            width: parent.width - 36px;
+            text: MatrixDrag.title;
+            font-family: T.sans;
+            font-size: 13.5px;
+            color: T.text-strong;
+            overflow: elide;
+            vertical-alignment: center;
+        }
     }
 }
 
@@ -686,12 +873,344 @@ export component TodosTile inherits Rectangle {
                 if TodosView.state == 0 && root.variant == 0: ListBody { }
                 if TodosView.state == 0 && root.variant == 1 && TodosView.has-next: FocusBody { }
                 if TodosView.state == 0 && root.variant == 1 && !TodosView.has-next: ClearBody { }
-                if TodosView.state == 0 && root.variant == 2: MatrixBody { }
+                if TodosView.state == 0 && root.variant == 2: MatrixBody { slot: root.slot; }
                 if TodosView.state == 1: LoadingBody { }
                 if TodosView.state == 2: NoticeBody { }
                 if TodosView.state == 3: ClearBody { }
             }
             if TodosView.status != "": StatusLine { }
+        }
+    }
+}
+
+// ── the detail sheet ────────────────────────────────────────────────
+
+component SheetLabel inherits Mono {
+    font-size: 10px;
+    letter-spacing: 2.2px;
+    color: T.faint;
+}
+
+// A small toggle-looking button for picking one of a few values.
+component Chip inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    in property <color> tint: T.mint;
+    callback clicked();
+    height: 30px;
+    width: label.preferred-width + 24px;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: root.selected ? root.tint.with-alpha(0.6) : (ta.has-hover ? #969dad52 : #969dad38);
+    background: root.selected ? root.tint.with-alpha(0.12) : (ta.has-hover ? #ffffff0b : #ffffff05);
+    animate background, border-color { duration: 140ms; }
+    label := Text {
+        text: root.text;
+        font-family: T.mono;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 1.1px;
+        color: root.selected ? root.tint : T.text;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component DangerButton inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    height: 32px;
+    width: label.preferred-width + 28px;
+    border-radius: 16px;
+    border-width: 1px;
+    border-color: ta.has-hover ? #f08a80a6 : #f08a8059;
+    background: ta.has-hover ? #f08a8024 : #f08a800d;
+    animate background, border-color { duration: 160ms; }
+    label := Text {
+        text: root.text;
+        font-family: T.mono;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 1.1px;
+        color: T.rose;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Several lines of text. Enter starts a new line; Esc leaves the field.
+component NotesField inherits Rectangle {
+    in-out property <string> text;
+    callback cancelled();
+    height: max(76px, input.preferred-height + 22px);
+    border-radius: 10px;
+    background: #ffffff08;
+    border-width: 1px;
+    border-color: input.has-focus ? #a9dfad80 : T.stroke-line;
+    animate border-color { duration: 160ms; }
+    if root.text == "": Text {
+        x: 14px;
+        y: 11px;
+        text: "Add a note";
+        font-family: T.sans;
+        font-size: 14px;
+        color: T.faint;
+    }
+    input := TextInput {
+        x: 14px;
+        y: 11px;
+        width: parent.width - 28px;
+        height: parent.height - 22px;
+        single-line: false;
+        wrap: word-wrap;
+        text <=> root.text;
+        font-family: T.sans;
+        font-size: 14px;
+        color: T.text;
+        selection-background-color: #a9dfad59;
+        selection-foreground-color: T.text-strong;
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.cancelled();
+                return accept;
+            }
+            reject
+        }
+    }
+}
+
+// Everything about one task, on demand: title, priority, due date and
+// time, notes, subtasks, and delete. Mounted by the host over the whole
+// stage while TodosView.sheet-open. Esc closes the innermost thing: a
+// focused field first, then the sheet; the next Esc hides the dashboard.
+export component TodoSheet inherits Rectangle {
+    // Padding, header, footer and the layout's three gaps around the form.
+    property <length> chrome: 22px * 2 + 30px + 12px * 3 + 32px + error.height;
+
+    function close() {
+        TodosView.close-detail();
+        HostApi.return-focus();
+    }
+
+    function save() {
+        // Keep keys on the sheet: a failed save leaves it open.
+        scope.focus();
+        TodosView.save-detail();
+    }
+
+    Rectangle {
+        background: #050507c7;
+    }
+    // A click beside the card closes it, like Esc.
+    TouchArea {
+        clicked => { root.close(); }
+    }
+    scope := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close();
+                return accept;
+            }
+            reject
+        }
+    }
+    init => { scope.focus(); }
+
+    card := Rectangle {
+        width: min(560px, root.width - 32px);
+        height: min(root.height - 32px, root.chrome + form.preferred-height);
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        Panel {
+            // Clicks on the card stay on the card.
+            TouchArea { }
+            VerticalLayout {
+                padding: 22px;
+                spacing: 12px;
+                Rectangle {
+                    height: 30px;
+                    Mono {
+                        x: 0px;
+                        text: TodosView.d-source;
+                        letter-spacing: 3.96px;
+                    }
+                    ToolButton {
+                        x: parent.width - self.width;
+                        glyph: 1;
+                        clicked => { root.close(); }
+                    }
+                }
+                Flickable {
+                    vertical-stretch: 1;
+                    content-height: form.preferred-height;
+                    form := VerticalLayout {
+                        width: parent.width;
+                        spacing: 10px;
+                        alignment: start;
+                        Field {
+                            text <=> TodosView.d-title;
+                            placeholder: "What is the task?";
+                            accepted => { root.save(); }
+                            cancelled => { scope.focus(); }
+                        }
+                        if TodosView.d-hint != "": Text {
+                            text: TodosView.d-hint;
+                            font-family: T.sans;
+                            font-size: 12.5px;
+                            color: T.mint;
+                            wrap: word-wrap;
+                        }
+                        SheetLabel { text: "PRIORITY"; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            Chip {
+                                text: "P1";
+                                tint: T.rose;
+                                selected: TodosView.d-priority == 4;
+                                clicked => { TodosView.d-priority = 4; }
+                            }
+                            Chip {
+                                text: "P2";
+                                tint: T.amber;
+                                selected: TodosView.d-priority == 3;
+                                clicked => { TodosView.d-priority = 3; }
+                            }
+                            Chip {
+                                text: "P3";
+                                tint: T.blue;
+                                selected: TodosView.d-priority == 2;
+                                clicked => { TodosView.d-priority = 2; }
+                            }
+                            Chip {
+                                text: "P4";
+                                tint: T.muted;
+                                selected: TodosView.d-priority == 1;
+                                clicked => { TodosView.d-priority = 1; }
+                            }
+                        }
+                        SheetLabel { text: "DUE"; }
+                        if TodosView.d-repeat != "": Text {
+                            text: "Repeats · " + TodosView.d-repeat + ". Change the schedule in Todoist; Dwell leaves a repeating date as it is.";
+                            font-family: T.sans;
+                            font-size: 13px;
+                            color: T.muted;
+                            wrap: word-wrap;
+                        }
+                        if TodosView.d-repeat == "": HorizontalLayout {
+                            spacing: 8px;
+                            Field {
+                                width: 170px;
+                                text <=> TodosView.d-date;
+                                placeholder: "YYYY-MM-DD";
+                                accepted => { root.save(); }
+                                cancelled => { scope.focus(); }
+                            }
+                            Field {
+                                width: 110px;
+                                text <=> TodosView.d-time;
+                                placeholder: "All day";
+                                accepted => { root.save(); }
+                                cancelled => { scope.focus(); }
+                            }
+                            Rectangle { }
+                        }
+                        if TodosView.d-repeat == "": HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            Chip {
+                                text: "TODAY";
+                                selected: TodosView.d-date == TodosView.d-today;
+                                clicked => { TodosView.d-date = TodosView.d-today; }
+                            }
+                            Chip {
+                                text: "TOMORROW";
+                                selected: TodosView.d-date == TodosView.d-tomorrow;
+                                clicked => { TodosView.d-date = TodosView.d-tomorrow; }
+                            }
+                            Chip {
+                                text: "+1 WEEK";
+                                selected: TodosView.d-date == TodosView.d-next-week;
+                                clicked => { TodosView.d-date = TodosView.d-next-week; }
+                            }
+                            Chip {
+                                text: "NO DATE";
+                                selected: TodosView.d-date == "";
+                                clicked => {
+                                    TodosView.d-date = "";
+                                    TodosView.d-time = "";
+                                }
+                            }
+                        }
+                        if TodosView.d-matrix: SheetLabel { text: "QUADRANT"; }
+                        if TodosView.d-matrix: HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            for label[index] in ["DO", "SCHEDULE", "DELEGATE", "DROP"]: Chip {
+                                text: label;
+                                tint: Tones.quadrant(index);
+                                selected: TodosView.d-quadrant == index;
+                                clicked => { TodosView.pick-quadrant(index); }
+                            }
+                        }
+                        SheetLabel { text: "NOTES"; }
+                        NotesField {
+                            text <=> TodosView.d-notes;
+                            cancelled => { scope.focus(); }
+                        }
+                        if TodosView.d-subtasks.length > 0: SheetLabel {
+                            text: "SUBTASKS  " + TodosView.d-subtasks.length;
+                        }
+                        for row in TodosView.d-subtasks: TaskLine {
+                            item: row;
+                            openable: false;
+                        }
+                        Text {
+                            text: TodosView.d-delete-note;
+                            font-family: T.sans;
+                            font-size: 11.5px;
+                            color: T.faint;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                error := Text {
+                    visible: TodosView.d-error != "";
+                    height: self.visible ? self.preferred-height : 0px;
+                    text: TodosView.d-error;
+                    font-family: T.sans;
+                    font-size: 12.5px;
+                    color: T.amber;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    DangerButton {
+                        text: "DELETE";
+                        clicked => {
+                            TodosView.delete-detail();
+                            HostApi.return-focus();
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    if !TodosView.d-note-task: PillButton {
+                        text: TodosView.d-done ? "MARK OPEN" : "MARK DONE";
+                        clicked => {
+                            TodosView.mark-done();
+                            HostApi.return-focus();
+                        }
+                    }
+                    PillButton {
+                        text: TodosView.d-saving ? "SAVING…" : "SAVE";
+                        primary: true;
+                        clicked => { root.save(); }
+                    }
+                }
+            }
         }
     }
 }
