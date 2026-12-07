@@ -10,13 +10,15 @@ Guidance for AI agents working in this repository.
 
 ## Rust build
 
-- `cargo test`, `cargo run -- --dev [variant]`, `cargo run -- --show`, `cargo run --release` (daemon).
+- `cargo test`, `cargo run -- --dev [layout]`, `cargo run -- --show`, `cargo run --release` (daemon).
 - Windows with Controlled Folder Access on: set `CARGO_TARGET_DIR` outside the project (see README), or builds fail writing into `target/`.
 - Only the software renderer is compiled in. Do not re-enable a GPU renderer without measuring show latency and memory; the reasons are in the README.
 
 ## Testing the running app
 
-- The app reads and can write the user's real `~/.screensaver/settings.json`. Back it up before any test that changes settings and restore it afterwards.
+- Dwell's settings live in `%APPDATA%\Dwell`; the Kotlin app's `~/.screensaver/settings.json` is only read, once, by the first-run import. For any test that runs a non-`--dev` build, set `DWELL_DATA_DIR` to a throwaway folder and `DWELL_SECRET_NAMESPACE` to a throwaway name (then delete those Credential Manager entries), so the user's real data directory and secrets are untouched.
+- `--dev` runs write nothing (settings, secrets, caches); use them for screenshots.
+- Widgets follow `docs/widgets.md`.
 - Never send synthetic keystrokes or clicks unless the Dwell window is verified to be the foreground window; the Kotlin daemon may hold the same hotkey and will receive them instead.
 - Kill every `dwell` process a test starts. A leftover instance keeps a fullscreen always-on-top window on the user's screen.
 

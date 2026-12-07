@@ -1,7 +1,7 @@
-// Dwell · time + weather widget, ported from mockups/combined-widget-v2.
-// All sizes are the mockup's CSS pixels. The host sets the window's scale
-// factor to size the widget for the screen (src/stage.rs), so nothing here is
-// resolution-aware.
+// Dwell · the host: the dashboard window, the tile grid and the tray.
+// Widgets live in ui/widgets/ and only see ui/widget_api.slint. All sizes are
+// design pixels; the host sets the window's scale factor so the whole stage
+// fits the screen (src/stage.rs), so nothing here is resolution-aware.
 
 import "fonts/JetBrainsMono-Regular.ttf";
 import "fonts/JetBrainsMono-Medium.ttf";
@@ -13,879 +13,41 @@ import "fonts/InterTight-Medium.ttf";
 import "fonts/InterTight-SemiBold.ttf";
 import "fonts/InterTight-Bold.ttf";
 
-export struct WeatherData {
-    live: bool,
-    temp: string,
-    condition: string,
-    quiet: string,
-    feels: string,
-    humidity: string,
-    wind: string,
-    visibility: string,
-    source: string,
-    details: string,
-    subtitle: string,
-    sync: string,
-    kind: int,
+import { T, HostApi, Mono } from "widget_api.slint";
+import { TimeWeatherTile, TimeWeatherView, WeatherData, ForecastDay } from "widgets/time_weather.slint";
+import { PlaceholderTile } from "widgets/placeholder.slint";
+
+// Re-exported so Rust can reach them.
+export { HostApi, TimeWeatherView, WeatherData, ForecastDay }
+
+// One tile of the active layout, already in design pixels.
+export struct TileData {
+    // A widget id from src/widgets, or "placeholder".
+    widget: string,
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    // Index into the widget's variant list.
+    variant: int,
+    // Which tile of this widget it is (0, 1, ...), for widgets that publish
+    // per-tile data as arrays.
+    slot: int,
+    // Display name, used by placeholders.
+    title: string,
 }
 
-export struct ForecastDay {
-    name: string,
-    high: string,
-    low: string,
-    kind: int,
-    today: bool,
-}
-
-// Weather icon kinds, shared with weather.rs.
-// 0 sun · 1 partly cloudy · 2 cloud · 3 fog · 4 rain · 5 snow · 6 thunder
-
-export global Data {
-    in property <int> variant: 0;
-    in property <string> time: "00:00";
-    // 1.0 for a five-glyph "HH:MM"; smaller when seconds / AM-PM widen the text.
-    in property <float> time-fit: 1.0;
-    in property <string> weekday: "";
-    in property <string> date: "";
-    in property <string> date-pretty: "";
-    in property <bool> show-date: true;
-    in property <string> place: "";
-    in property <string> zone-short: "";
-    in property <string> zone-long: "";
-    in property <WeatherData> weather;
-    in property <[ForecastDay]> days;
-    in property <string> status: "";
-    callback cycle-variant();
+export global Host {
+    in property <[TileData]> tiles;
+    in property <length> canvas-width: 604px;
+    in property <length> canvas-height: 748px;
+    // Settings problems; shown above the stage until fixed.
+    in property <string> banner: "";
+    callback cycle-layout();
     callback refresh();
 }
 
-global T {
-    out property <color> bg: #050507;
-    out property <color> panel: #101014;
-    out property <color> stroke: #315f74;
-    out property <color> stroke-soft: #44778e7a;
-    out property <color> stroke-line: #969dad24;
-    out property <color> stroke-blue: #8ab4ff57;
-    out property <color> stroke-blue-strong: #8ab4ffc7;
-    out property <color> text: #eeeeef;
-    out property <color> text-strong: #f6f7f9;
-    out property <color> muted: #969dad;
-    out property <color> faint: #626b7d;
-    out property <color> mint: #a9dfad;
-    out property <color> mint-glow: #a9dfad6b;
-    out property <color> blue: #8db5ff;
-    out property <color> amber: #f7b35d;
-    out property <color> rain: #777cff;
-    out property <color> rain2: #bd79df;
-    out property <string> mono: "JetBrains Mono";
-    out property <string> sans: "Inter Tight";
-    // 0..1 breathing phase for the status dots, stepped by Dashboard's timer.
-    in-out property <float> pulse: 1.0;
-}
-
-component Mono inherits Text {
-    font-family: T.mono;
-    color: T.muted;
-    font-size: 11px;
-}
-
-component PulseDot inherits Rectangle {
-    in property <color> tint: T.mint;
-    in property <color> glow: T.mint-glow;
-    width: 6px;
-    height: 6px;
-    border-radius: 3px;
-    background: tint;
-    drop-shadow-blur: 9px;
-    drop-shadow-color: glow;
-    opacity: 0.45 + 0.55 * T.pulse;
-}
-
-// ── weather icons ───────────────────────────────────────────────────
-
-component SunIcon inherits Rectangle {
-    width: 38px;
-    height: 38px;
-    Rectangle {
-        border-radius: 19px;
-        background: @radial-gradient(circle 19px, #ffd46d 0%, #ffd46d 44%, #ff913e 48%, #ff913e 100%);
-        drop-shadow-blur: 22px;
-        drop-shadow-color: #f7b35d6b;
-    }
-    Rectangle {
-        x: 32px;
-        y: -2px;
-        width: 6px;
-        height: 6px;
-        border-radius: 1.5px;
-        background: #f7b35dc2;
-        transform-rotation: 45deg;
-    }
-}
-
-component CloudShape inherits Rectangle {
-    in property <color> a: T.rain;
-    in property <color> b: T.rain2;
-    width: 46px;
-    height: 34px;
-    Rectangle { x: 3px; y: 11px; width: 18px; height: 18px; border-radius: 9px; background: a; }
-    Rectangle { x: 25px; y: 11px; width: 18px; height: 18px; border-radius: 9px; background: a; }
-    Rectangle { x: 12px; y: 3px; width: 22px; height: 22px; border-radius: 11px; background: b; }
-    Rectangle {
-        x: 8px;
-        y: 15px;
-        width: 30px;
-        height: 12px;
-        border-radius: 6px;
-        background: @linear-gradient(90deg, a 0%, b 100%);
-    }
-}
-
-component RainIcon inherits Rectangle {
-    width: 46px;
-    height: 38px;
-    CloudShape { x: 0px; y: 0px; }
-    Rectangle { x: 12px; y: 28px; width: 3px; height: 10px; border-radius: 1.5px; background: #a9dfade0; }
-    Rectangle { x: 22px; y: 25px; width: 3px; height: 13px; border-radius: 1.5px; background: #a9dfade0; }
-    Rectangle { x: 33px; y: 28px; width: 3px; height: 10px; border-radius: 1.5px; background: #a9dfade0; }
-}
-
-component SnowIcon inherits Rectangle {
-    width: 46px;
-    height: 38px;
-    CloudShape { x: 0px; y: 0px; a: #8f9bb8; b: #c3cbe0; }
-    Rectangle { x: 11px; y: 31px; width: 5px; height: 5px; border-radius: 2.5px; background: #f6f7f9; }
-    Rectangle { x: 21px; y: 33px; width: 5px; height: 5px; border-radius: 2.5px; background: #f6f7f9; }
-    Rectangle { x: 31px; y: 31px; width: 5px; height: 5px; border-radius: 2.5px; background: #f6f7f9; }
-}
-
-component ThunderIcon inherits Rectangle {
-    width: 46px;
-    height: 38px;
-    CloudShape { x: 0px; y: 0px; a: #6a6fd6; b: #9a68c2; }
-    Path {
-        x: 17px;
-        y: 22px;
-        width: 12px;
-        height: 16px;
-        viewbox-width: 12;
-        viewbox-height: 16;
-        commands: "M 7 0 L 1 9 L 5 9 L 4 16 L 11 6 L 7 6 Z";
-        fill: T.amber;
-    }
-}
-
-component CloudIcon inherits Rectangle {
-    width: 46px;
-    height: 38px;
-    CloudShape { x: 0px; y: 2px; a: #7d879d; b: #a7afc2; }
-}
-
-component PartlyIcon inherits Rectangle {
-    width: 46px;
-    height: 38px;
-    Rectangle {
-        x: 22px;
-        y: 0px;
-        width: 22px;
-        height: 22px;
-        border-radius: 11px;
-        background: @radial-gradient(circle 11px, #ffd46d 0%, #ffd46d 44%, #ff913e 48%, #ff913e 100%);
-        drop-shadow-blur: 14px;
-        drop-shadow-color: #f7b35d6b;
-    }
-    CloudShape { x: 0px; y: 4px; a: #7d879d; b: #a7afc2; }
-}
-
-component FogMark inherits Rectangle {
-    width: 132px;
-    height: 44px;
-    Rectangle { x: 0px; y: 4px; width: 78px; height: 4px; border-radius: 2px; background: #a9dfadc7; }
-    Rectangle { x: 0px; y: 18px; width: 122px; height: 4px; border-radius: 2px; background: #a9dfadc7; opacity: 0.52; }
-    Rectangle { x: 0px; y: 32px; width: 62px; height: 4px; border-radius: 2px; background: #a9dfadc7; opacity: 0.34; }
-}
-
-component WeatherIcon inherits Rectangle {
-    in property <int> kind;
-    width: 46px;
-    height: 38px;
-    if kind == 0: SunIcon { }
-    if kind == 1: PartlyIcon { }
-    if kind == 2: CloudIcon { }
-    if kind == 3: Rectangle {
-        Rectangle { x: 6px; y: 9px; width: 22px; height: 3px; border-radius: 1.5px; background: #a9dfadc7; }
-        Rectangle { x: 6px; y: 17px; width: 34px; height: 3px; border-radius: 1.5px; background: #a9dfad85; }
-        Rectangle { x: 6px; y: 25px; width: 18px; height: 3px; border-radius: 1.5px; background: #a9dfad57; }
-    }
-    if kind == 4: RainIcon { }
-    if kind == 5: SnowIcon { }
-    if kind == 6: ThunderIcon { }
-}
-
-// The hero "weather mark": fog keeps the mockup's three bars, everything
-// else shows the condition icon in the same slot.
-component WeatherMark inherits Rectangle {
-    in property <int> kind;
-    in property <bool> live: true;
-    width: 132px;
-    height: 44px;
-    opacity: live ? 1 : 0.4;
-    if kind == 3: FogMark { x: 0px; y: 0px; }
-    if kind != 3: WeatherIcon {
-        x: 5px;
-        y: 3px;
-        kind: root.kind;
-        transform-scale: 1.2;
-    }
-}
-
-// ── shared pieces ───────────────────────────────────────────────────
-
-component IconButton inherits Rectangle {
-    callback clicked();
-    width: 30px;
-    height: 30px;
-    border-radius: 9px;
-    border-width: 1px;
-    border-color: ta.has-hover ? #969dad52 : #969dad38;
-    background: ta.has-hover ? #ffffff0b : #ffffff05;
-    animate background, border-color { duration: 180ms; }
-    Rectangle { y: 7px; width: 4px; height: 4px; border-radius: 2px; background: T.muted; }
-    Rectangle { y: 13px; width: 4px; height: 4px; border-radius: 2px; background: T.muted; }
-    Rectangle { y: 19px; width: 4px; height: 4px; border-radius: 2px; background: T.muted; }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
-component Topbar inherits Rectangle {
-    in property <string> eyebrow;
-    in property <string> place;
-    in property <color> tint: T.mint;
-    in property <color> glow: T.mint-glow;
-    height: 36px;
-    PulseDot { x: 0px; y: 4px; tint: root.tint; glow: root.glow; }
-    Mono {
-        x: 15px;
-        y: 0px;
-        text: root.eyebrow;
-        letter-spacing: 3.96px;
-    }
-    Mono {
-        x: 0px;
-        y: 21px;
-        text: root.place;
-        color: T.faint;
-        letter-spacing: 3.08px;
-    }
-    IconButton {
-        x: parent.width - self.width;
-        y: 0px;
-        clicked => { Data.cycle-variant(); }
-    }
-}
-
-component Shell inherits Rectangle {
-    in property <bool> blue: false;
-    width: 604px;
-    Rectangle {
-        border-radius: 18px;
-        background: T.panel;
-        drop-shadow-offset-y: 24px;
-        drop-shadow-blur: 80px;
-        drop-shadow-color: #00000061;
-    }
-    if !blue: Rectangle {
-        border-radius: 18px;
-        background: @linear-gradient(180deg, #ffffff06 0%, #ffffff00 36%);
-        Rectangle {
-            border-radius: 18px;
-            background: @linear-gradient(90deg, #a9dfad0d 0%, #a9dfad00 24%);
-        }
-        Rectangle {
-            border-radius: 18px;
-            background: @linear-gradient(180deg, #315f7400 70%, #315f741a 100%);
-        }
-    }
-    if blue: Rectangle {
-        border-radius: 18px;
-        background: @linear-gradient(180deg, #8ab4ff0e 0%, #8ab4ff00 34%);
-        Rectangle {
-            border-radius: 18px;
-            background: @linear-gradient(135deg, #a9dfad09 0%, #a9dfad00 42%);
-        }
-        Rectangle {
-            border-radius: 18px;
-            background: @linear-gradient(180deg, #ffffff07 0%, #ffffff00 46%);
-        }
-        Rectangle {
-            border-radius: 18px;
-            background: @linear-gradient(90deg, #8ab4ff0e 0%, #8ab4ff00 38%);
-        }
-    }
-    Rectangle {
-        border-radius: 18px;
-        border-width: 2px;
-        border-color: blue ? T.stroke-blue : T.stroke-soft;
-    }
-    @children
-    // The single bottom-right scope corner.
-    Path {
-        x: parent.width - 28px;
-        y: parent.height - 28px;
-        width: 22px;
-        height: 22px;
-        viewbox-width: 22;
-        viewbox-height: 22;
-        commands: "M 20.5 0 L 20.5 10.5 A 10 10 0 0 1 10.5 20.5 L 0 20.5";
-        stroke: blue ? T.stroke-blue-strong : T.stroke;
-        stroke-width: 3px;
-    }
-    if Data.status != "": Text {
-        x: 22px;
-        y: parent.height - 18px;
-        text: Data.status;
-        color: T.amber;
-        font-size: 10px;
-        font-family: T.sans;
-    }
-}
-
-component DateRow inherits HorizontalLayout {
-    in property <string> quiet;
-    alignment: start;
-    spacing: 14px;
-    if Data.show-date: Mono {
-        text: Data.weekday;
-        font-size: 16px;
-        font-weight: 700;
-        letter-spacing: 2.56px;
-        vertical-alignment: bottom;
-    }
-    if Data.show-date: Mono {
-        text: Data.date;
-        font-size: 16px;
-        font-weight: 700;
-        letter-spacing: 2.56px;
-        vertical-alignment: bottom;
-    }
-    Mono {
-        text: root.quiet;
-        color: T.faint;
-        font-size: 14px;
-        font-weight: 500;
-        letter-spacing: 0.56px;
-        vertical-alignment: bottom;
-    }
-}
-
-component DayCell inherits Rectangle {
-    in property <ForecastDay> day;
-    preferred-width: 0px;
-    horizontal-stretch: 1;
-    height: 126px;
-    card := Rectangle {
-        y: ta.has-hover ? -2px : 0px;
-        animate y { duration: 200ms; }
-        border-radius: 14px;
-        background: day.today ? #a9dfad14 : #05050757;
-        drop-shadow-blur: day.today ? 20px : 0px;
-        drop-shadow-color: day.today ? #a9dfad33 : transparent;
-        if day.today: Rectangle {
-            border-radius: 14px;
-            background: @radial-gradient(circle 90px at parent.width / 2 0px, #a9dfad24 0%, #a9dfad00 72%);
-        }
-        Rectangle {
-            border-radius: 14px;
-            border-width: 1px;
-            border-color: day.today ? #a9dfad75 : (ta.has-hover ? #969dad47 : T.stroke-line);
-            animate border-color { duration: 200ms; }
-        }
-        Mono {
-            y: 14px;
-            text: day.name;
-            color: day.today ? T.mint : T.muted;
-            font-size: 10px;
-            letter-spacing: 2.2px;
-            horizontal-alignment: center;
-        }
-        WeatherIcon {
-            y: 40px;
-            kind: day.kind;
-        }
-        HorizontalLayout {
-            y: parent.height - 13px - self.height;
-            height: 22px;
-            alignment: center;
-            spacing: 8px;
-            Text {
-                text: day.high;
-                font-family: T.mono;
-                font-weight: 700;
-                font-size: 18px;
-                color: T.text-strong;
-                vertical-alignment: bottom;
-            }
-            Text {
-                text: day.low;
-                font-family: T.mono;
-                font-size: 14px;
-                color: T.faint;
-                vertical-alignment: bottom;
-            }
-        }
-    }
-    ta := TouchArea { }
-}
-
-component ForecastRow inherits HorizontalLayout {
-    spacing: 10px;
-    for d in Data.days: DayCell { day: d; }
-}
-
-component Metric inherits Rectangle {
-    in property <string> label;
-    in property <string> value;
-    preferred-width: 0px;
-    horizontal-stretch: 1;
-    min-height: 66px;
-    border-radius: 12px;
-    border-width: 1px;
-    border-color: T.stroke-line;
-    background: #ffffff05;
-    Mono {
-        x: 14px;
-        y: 12px;
-        text: root.label;
-        font-size: 9.5px;
-        letter-spacing: 2.66px;
-    }
-    Text {
-        x: 14px;
-        y: 32px;
-        text: root.value;
-        font-family: T.sans;
-        font-size: 21px;
-        font-weight: 600;
-        color: T.text-strong;
-    }
-}
-
-// ── SIDECAR · default combined ──────────────────────────────────────
-
-component Sidecar inherits Shell {
-    height: 748px;
-    VerticalLayout {
-        padding-top: 24px;
-        padding-left: 22px;
-        padding-right: 22px;
-        padding-bottom: 22px;
-        spacing: 18px;
-        Topbar {
-            eyebrow: "TIME + WEATHER";
-            place: Data.place;
-        }
-        HorizontalLayout {
-            height: 198px;
-            spacing: 20px;
-            Rectangle {
-                horizontal-stretch: 1;
-                preferred-width: 0px;
-                // Impact digits with CSS line-height 0.84: the glyph box is
-                // taller than the slot, so centre it by hand.
-                time := Text {
-                    x: 0px;
-                    y: (parent.height - 24px - 20px - self.font-size * 0.84) / 2 + (self.font-size * 0.84 - self.height) / 2;
-                    text: Data.time;
-                    font-family: "Impact";
-                    font-size: 158px * Data.time-fit;
-                    letter-spacing: 1.58px * Data.time-fit;
-                    color: #f1f1f1;
-                }
-                DateRow {
-                    x: 0px;
-                    y: (parent.height - 24px - 20px - time.font-size * 0.84) / 2 + time.font-size * 0.84 + 24px;
-                    height: 20px;
-                    quiet: Data.weather.quiet;
-                }
-            }
-            Rectangle {
-                width: 184px;
-                border-radius: 16px;
-                background: @linear-gradient(180deg, #a9dfad14 0%, #ffffff05 100%);
-                Rectangle {
-                    border-radius: 16px;
-                    background: @radial-gradient(circle 247px at 147px 0px, #a9dfad33 0%, #a9dfad00 70%);
-                }
-                Rectangle {
-                    border-radius: 16px;
-                    border-width: 1px;
-                    border-color: #a9dfad3d;
-                }
-                WeatherMark {
-                    x: 18px;
-                    y: 18px;
-                    kind: Data.weather.kind;
-                    live: Data.weather.live;
-                }
-                temp := Text {
-                    x: 18px;
-                    y: parent.height - 18px - 20px - 12px - 86px + (86px - self.height) / 2;
-                    text: Data.weather.temp;
-                    font-family: T.sans;
-                    font-weight: 300;
-                    font-size: Data.weather.temp.character-count > 3 ? 72px : 100px;
-                    letter-spacing: -3.5px;
-                    color: Data.weather.live ? T.mint : T.text;
-                }
-                Text {
-                    x: 18px;
-                    y: parent.height - 18px - self.height;
-                    width: parent.width - 36px;
-                    text: Data.weather.condition;
-                    font-family: T.sans;
-                    font-size: 17px;
-                    color: T.muted;
-                    overflow: elide;
-                }
-            }
-        }
-        HorizontalLayout {
-            vertical-stretch: 1;
-            spacing: 10px;
-            Metric { label: "FEELS"; value: Data.weather.feels; }
-            Metric { label: "HUMIDITY"; value: Data.weather.humidity; }
-            Metric { label: "WIND"; value: Data.weather.wind; }
-        }
-        if Data.days.length > 0: ForecastRow { }
-    }
-}
-
-// ── CONSOLE · developer variant ─────────────────────────────────────
-
-component DevMetric inherits Rectangle {
-    in property <string> label;
-    in property <string> value;
-    preferred-width: 0px;
-    horizontal-stretch: 1;
-    border-radius: 11px;
-    border-width: 1px;
-    border-color: T.stroke-line;
-    background: #ffffff05;
-    Mono {
-        x: 12px;
-        y: 12px;
-        text: root.label;
-        color: T.faint;
-        font-size: 9.5px;
-        letter-spacing: 1.71px;
-    }
-    Text {
-        x: 12px;
-        y: 34px;
-        width: parent.width - 20px;
-        text: root.value;
-        font-family: T.mono;
-        font-size: 15px;
-        font-weight: 700;
-        letter-spacing: 0.15px;
-        color: T.text;
-        overflow: elide;
-    }
-}
-
-component ConsoleDay inherits Rectangle {
-    in property <ForecastDay> day;
-    preferred-width: 0px;
-    horizontal-stretch: 1;
-    height: 96px;
-    border-radius: 14px;
-    background: day.today ? #0505075c : #05050757;
-    if day.today: Rectangle {
-        border-radius: 14px;
-        background: @linear-gradient(180deg, #8ab4ff24 0%, #a9dfad0b 100%);
-    }
-    Rectangle {
-        border-radius: 14px;
-        border-width: 1px;
-        border-color: day.today ? #8ab4ff75 : T.stroke-line;
-    }
-    Mono {
-        x: 12px;
-        y: 12px;
-        text: day.name;
-        color: day.today ? T.text : T.muted;
-        font-size: 10.5px;
-        font-weight: day.today ? 700 : 400;
-        letter-spacing: 1.89px;
-    }
-    HorizontalLayout {
-        x: 12px;
-        y: parent.height - 12px - self.height;
-        height: 24px;
-        alignment: start;
-        spacing: 8px;
-        Text {
-            text: day.high;
-            font-family: T.mono;
-            font-weight: 700;
-            font-size: 22px;
-            color: T.mint;
-            vertical-alignment: bottom;
-        }
-        Text {
-            text: day.low;
-            font-family: T.mono;
-            font-size: 13px;
-            color: T.faint;
-            vertical-alignment: bottom;
-        }
-    }
-}
-
-component Console inherits Shell {
-    blue: true;
-    height: 670px;
-    VerticalLayout {
-        padding-top: 24px;
-        padding-left: 22px;
-        padding-right: 22px;
-        padding-bottom: 22px;
-        spacing: 16px;
-        Rectangle {
-            height: 51px;
-            Topbar {
-                y: 0px;
-                eyebrow: "SYSTEM VIEW";
-                place: Data.place + " · " + Data.zone-short;
-                tint: T.blue;
-                glow: #8db5ff80;
-            }
-            Rectangle {
-                y: parent.height - 1px;
-                height: 1px;
-                background: T.stroke-line;
-            }
-        }
-        Rectangle {
-            vertical-stretch: 1;
-            border-radius: 14px;
-            background: #0505075c;
-            Rectangle {
-                border-radius: 14px;
-                background: @linear-gradient(180deg, #ffffff0a 0%, #ffffff04 100%);
-            }
-            Rectangle {
-                border-radius: 14px;
-                border-width: 1px;
-                border-color: T.stroke-line;
-            }
-            VerticalLayout {
-                padding: 18px;
-                spacing: 14px;
-                HorizontalLayout {
-                    vertical-stretch: 1;
-                    spacing: 16px;
-                    Rectangle {
-                        horizontal-stretch: 1;
-                        preferred-width: 0px;
-                        Mono {
-                            x: 0px;
-                            y: 0px;
-                            text: "LOCAL TIME";
-                            color: T.faint;
-                            font-size: 10.5px;
-                            letter-spacing: 2.31px;
-                        }
-                        ctime := Text {
-                            x: -4px;
-                            y: 26px + (self.font-size * 0.92 - self.height) / 2;
-                            text: Data.time;
-                            font-family: T.mono;
-                            font-weight: 800;
-                            font-size: 132px * Data.time-fit;
-                            letter-spacing: -9.9px * Data.time-fit;
-                            color: #f5f6f8;
-                        }
-                        PulseDot {
-                            x: 0px;
-                            y: 26px + ctime.font-size * 0.92 + 10px + 6px;
-                            tint: T.blue;
-                            glow: #8db5ff8c;
-                        }
-                        Mono {
-                            x: 13px;
-                            y: 26px + ctime.font-size * 0.92 + 10px;
-                            width: parent.width - 13px;
-                            text: (Data.show-date ? Data.date-pretty + "  ·  " : "") + Data.weather.sync;
-                            font-size: 12.5px;
-                            letter-spacing: 0.25px;
-                            overflow: elide;
-                        }
-                    }
-                    Rectangle {
-                        width: 178px;
-                        border-radius: 12px;
-                        border-width: 1px;
-                        border-color: T.stroke-line;
-                        background: #ffffff06;
-                        Mono {
-                            x: 14px;
-                            y: 14px;
-                            text: "WEATHER";
-                            color: T.faint;
-                            font-size: 10.5px;
-                            letter-spacing: 2.31px;
-                        }
-                        ctemp := Text {
-                            x: 12px;
-                            y: 40px + (72px - self.height) / 2;
-                            text: Data.weather.temp;
-                            font-family: T.mono;
-                            font-weight: 700;
-                            font-size: Data.weather.temp.character-count > 3 ? 60px : 80px;
-                            letter-spacing: -3.2px;
-                            color: Data.weather.live ? T.mint : T.text;
-                        }
-                        pill := Rectangle {
-                            x: 14px;
-                            y: 124px;
-                            width: min(parent.width - 28px, pill-text.preferred-width + 44px);
-                            height: 28px;
-                            border-radius: 14px;
-                            border-width: 1px;
-                            border-color: #a9dfad47;
-                            background: #a9dfad14;
-                            Rectangle {
-                                x: 12px;
-                                width: 8px;
-                                height: 8px;
-                                border-radius: 4px;
-                                background: Data.weather.live ? T.mint : T.faint;
-                                drop-shadow-blur: 12px;
-                                drop-shadow-color: Data.weather.live ? T.mint-glow : transparent;
-                            }
-                            pill-text := Text {
-                                x: 28px;
-                                width: parent.width - 40px;
-                                text: Data.weather.condition;
-                                font-family: T.mono;
-                                font-weight: 700;
-                                font-size: 12px;
-                                letter-spacing: 0.96px;
-                                color: T.text;
-                                overflow: elide;
-                            }
-                        }
-                        Mono {
-                            x: 14px;
-                            y: 162px;
-                            width: parent.width - 28px;
-                            text: Data.weather.details;
-                            font-size: 12.5px;
-                            letter-spacing: 0.25px;
-                            wrap: word-wrap;
-                        }
-                    }
-                }
-                HorizontalLayout {
-                    height: 124px;
-                    spacing: 8px;
-                    DevMetric { label: "HUMIDITY"; value: Data.weather.humidity; }
-                    DevMetric { label: "WIND"; value: Data.weather.wind; }
-                    DevMetric { label: "VISIBILITY"; value: Data.weather.visibility; }
-                    DevMetric { label: "SOURCE"; value: Data.weather.source; }
-                }
-            }
-        }
-        if Data.days.length > 0: HorizontalLayout {
-            spacing: 8px;
-            for d in Data.days: ConsoleDay { day: d; }
-        }
-    }
-}
-
-// ── CLOCK-ONLY ──────────────────────────────────────────────────────
-
-component ClockOnly inherits Shell {
-    height: 580px;
-    VerticalLayout {
-        padding-top: 24px;
-        padding-left: 22px;
-        padding-right: 22px;
-        padding-bottom: 22px;
-        spacing: 18px;
-        Topbar {
-            eyebrow: "TIME · " + Data.place;
-        }
-        Rectangle {
-            vertical-stretch: 1;
-            Text {
-                text: Data.time;
-                font-family: "Impact";
-                font-size: 200px * Data.time-fit;
-                letter-spacing: 2px * Data.time-fit;
-                color: #f1f1f1;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-        }
-        DateRow {
-            height: 20px;
-            quiet: Data.zone-long;
-        }
-    }
-}
-
-// ── WEATHER-ONLY ────────────────────────────────────────────────────
-
-component WeatherOnly inherits Shell {
-    height: 640px;
-    VerticalLayout {
-        padding-top: 24px;
-        padding-left: 22px;
-        padding-right: 22px;
-        padding-bottom: 22px;
-        spacing: 18px;
-        Topbar {
-            eyebrow: "WEATHER · " + Data.place;
-        }
-        Rectangle {
-            vertical-stretch: 1;
-            wtemp := Text {
-                x: 0px;
-                y: (parent.height - 146px - 16px - 24px) / 2 + (146px - self.height) / 2;
-                text: Data.weather.temp;
-                font-family: T.sans;
-                font-weight: 400;
-                font-size: 174px;
-                letter-spacing: -6.1px;
-                color: Data.weather.live ? T.mint : T.text;
-            }
-            Text {
-                x: 0px;
-                y: (parent.height - 146px - 16px - 24px) / 2 + 146px + 16px;
-                width: parent.width;
-                text: Data.weather.subtitle;
-                font-family: T.sans;
-                font-size: 18px;
-                color: T.muted;
-                overflow: elide;
-            }
-            WeatherMark {
-                x: parent.width - 30px - 168px;
-                y: (parent.height - self.height) / 2;
-                kind: Data.weather.kind;
-                live: Data.weather.live;
-                transform-scale: 1.18;
-            }
-        }
-        if Data.days.length > 0: ForecastRow { }
-    }
-}
-
-// Fades and lifts a freshly selected variant into place (mockup's `rise`).
+// Fades and lifts a freshly shown tile into place (mockup's `rise`).
 component Rise inherits Rectangle {
     property <float> t: 0;
     animate t { duration: 320ms; easing: ease-out; }
@@ -919,12 +81,11 @@ export component Dashboard inherits Window {
     in property <bool> right-click-hides: true;
     // Dev runs use an ordinary resizable window instead of the fullscreen one.
     in property <bool> windowed: false;
-    // Fired once the fade-out has finished; the host then drops the window.
+    // Fired once the fade-out has finished; the host then hides the window.
     callback closed();
     property <bool> shown: false;
     property <bool> help: false;
     property <int> tick: 0;
-    property <length> stage-h: Data.variant == 1 ? 670px : Data.variant == 2 ? 580px : Data.variant == 3 ? 640px : 748px;
 
     title: "Dwell";
     icon: @image-url("icons/app.png");
@@ -997,7 +158,7 @@ export component Dashboard inherits Window {
             }
             if (e.modifiers.control) {
                 if (e.text == "r" || e.text == "R") {
-                    Data.refresh();
+                    Host.refresh();
                     return accept;
                 }
                 if (e.text == "x" || e.text == "X" || e.text == "q" || e.text == "Q") {
@@ -1007,7 +168,7 @@ export component Dashboard inherits Window {
                 return reject;
             }
             if (e.text == "v" || e.text == "V") {
-                Data.cycle-variant();
+                Host.cycle-layout();
                 return accept;
             }
             reject
@@ -1030,15 +191,49 @@ export component Dashboard inherits Window {
             background: @radial-gradient(circle r at cx cy, #a9dfad14 0%, #a9dfad00 32%);
         }
 
+        // The stage: the layout's canvas, centred. Tiles are positioned in
+        // it and each widget draws inside its own rectangle.
         Rectangle {
             x: (root.width - self.width) / 2;
             y: (root.height - self.height) / 2;
-            width: 604px;
-            height: root.stage-h;
-            if Data.variant == 0: Rise { Sidecar { } }
-            if Data.variant == 1: Rise { Console { } }
-            if Data.variant == 2: Rise { ClockOnly { } }
-            if Data.variant == 3: Rise { WeatherOnly { } }
+            width: Host.canvas-width;
+            height: Host.canvas-height;
+            for tile in Host.tiles: Rise {
+                x: tile.x;
+                y: tile.y;
+                width: tile.width;
+                height: tile.height;
+                if tile.widget == "time-weather": TimeWeatherTile {
+                    width: tile.width;
+                    height: tile.height;
+                    variant: tile.variant;
+                }
+                if tile.widget == "placeholder": PlaceholderTile {
+                    width: tile.width;
+                    height: tile.height;
+                    title: tile.title;
+                }
+            }
+        }
+
+        if Host.banner != "": Rectangle {
+            x: (root.width - self.width) / 2;
+            y: 12px;
+            width: min(root.width - 24px, 720px);
+            height: banner-text.preferred-height + 20px;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: #f7b35d66;
+            background: #1a140bf0;
+            banner-text := Text {
+                x: 14px;
+                width: parent.width - 28px;
+                text: Host.banner;
+                wrap: word-wrap;
+                font-family: T.sans;
+                font-size: 12px;
+                color: T.amber;
+            }
         }
 
         if root.help: Rectangle {
@@ -1057,8 +252,8 @@ export component Dashboard inherits Window {
                     alignment: start;
                     Mono { text: "KEYBOARD"; letter-spacing: 3.96px; }
                     HelpRow { keys: "Esc"; what: "Hide the dashboard"; }
-                    HelpRow { keys: "V"; what: "Next widget variant"; }
-                    HelpRow { keys: "Ctrl+R"; what: "Refresh weather"; }
+                    HelpRow { keys: "V / ⋮"; what: "Next layout"; }
+                    HelpRow { keys: "Ctrl+R"; what: "Refresh widgets"; }
                     HelpRow { keys: "Ctrl+X / Ctrl+Q"; what: "Hide the dashboard"; }
                     HelpRow { keys: "F1 / ?"; what: "Toggle this help"; }
                     HelpRow { keys: "Ctrl+Alt+Space"; what: "Show from anywhere"; }
@@ -1080,20 +275,28 @@ export component Dashboard inherits Window {
     ]
 }
 
+export struct TrayLayout {
+    id: string,
+    name: string,
+    active: bool,
+}
+
 export component Tray inherits SystemTrayIcon {
-    in-out property <bool> is-sidecar;
-    in-out property <bool> is-console;
-    in-out property <bool> is-clock;
-    in-out property <bool> is-weather;
+    in property <[TrayLayout]> layouts;
+    in property <string> problem: "";
+    // "Dwell · Focus · next change 12:00"
+    in property <string> status: "Dwell";
     in-out property <bool> start-at-login;
     callback show();
-    callback set-variant(int);
+    callback set-layout(string);
+    callback edit-layouts();
+    callback open-settings();
     callback toggle-start-at-login();
     callback about();
     callback quit();
 
     icon: @image-url("icons/tray.png");
-    tooltip: "Dwell";
+    tooltip: root.problem == "" ? root.status : "Dwell: settings.json has a problem";
     clicked => { root.show(); }
 
     Menu {
@@ -1101,32 +304,23 @@ export component Tray inherits SystemTrayIcon {
             title: "Show now (Ctrl+Alt+Space)";
             activated => { root.show(); }
         }
+        if root.problem != "": MenuItem {
+            title: "⚠ " + root.problem;
+            activated => { root.open-settings(); }
+        }
         MenuSeparator { }
         Menu {
-            title: "Variant";
-            MenuItem {
-                title: "Sidecar";
+            title: "Layout";
+            for layout in root.layouts: MenuItem {
+                title: layout.name;
                 checkable: true;
-                checked <=> root.is-sidecar;
-                activated => { root.set-variant(0); }
+                checked: layout.active;
+                activated => { root.set-layout(layout.id); }
             }
+            MenuSeparator { }
             MenuItem {
-                title: "Console";
-                checkable: true;
-                checked <=> root.is-console;
-                activated => { root.set-variant(1); }
-            }
-            MenuItem {
-                title: "Clock";
-                checkable: true;
-                checked <=> root.is-clock;
-                activated => { root.set-variant(2); }
-            }
-            MenuItem {
-                title: "Weather";
-                checkable: true;
-                checked <=> root.is-weather;
-                activated => { root.set-variant(3); }
+                title: "Edit layouts in settings.json…";
+                activated => { root.edit-layouts(); }
             }
         }
         MenuSeparator { }

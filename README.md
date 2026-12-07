@@ -8,7 +8,7 @@ This repository holds two implementations:
 
 | Path | What | Status |
 |---|---|---|
-| `/` (this directory) | Rust + [Slint](https://slint.dev) | Active. One widget so far; Windows only. |
+| `/` (this directory) | Rust + [Slint](https://slint.dev) | Active. One widget so far, layouts ready for more; Windows only. |
 | [`dwell-kt/`](dwell-kt/) | Kotlin / Compose Multiplatform (JVM) | The original, feature-complete app. Kept as the reference until the Rust version catches up. |
 
 ## Why the port
@@ -53,45 +53,157 @@ What made the difference:
   message hook is needed.)
 - Sized for the screen it is on, from 10" tablets to 32" monitors (see
   [Screen sizes](#screen-sizes)).
-- One widget, time + weather, in four variants (Sidecar, Console, Clock,
-  Weather), following `mockups/combined-widget-v2`.
-- Reads `~/.screensaver/settings.json`, the same file the Kotlin app uses:
-  city, 12/24-hour clock, date, idle timeout, tray icon, fullscreen
-  suppression, right-click-to-hide and the widget variant. Edits are picked
-  up within a few seconds. Only the widget variant is ever written back.
+- The dashboard shows a **layout**: a grid of widget tiles (see
+  [Layouts](#layouts)). One widget is ported, time + weather, in four
+  variants (Sidecar, Console, Clock, Weather) following
+  `mockups/combined-widget-v2`; tiles for widgets not ported yet draw as tidy
+  placeholders.
+- Layouts switch by hand (tray, `V`, the ⋮ button) or by a weekly
+  [schedule](#schedule), also while the dashboard is on screen.
+- Its own settings file, `%APPDATA%\Dwell\settings.json`, hot-reloaded when
+  edited by hand. On first run it imports what applies from the Kotlin app's
+  `~/.screensaver/settings.json` once (see [Settings](#settings)).
+- Secrets (API tokens, private calendar URLs) live in Windows Credential
+  Manager, never in the settings file.
 - Weather from [Open-Meteo](https://open-meteo.com) (no key), with
   wttr.in as the fallback when Open-Meteo fails; the Console variant's
   SOURCE cell names whichever answered. Refreshed every 10 minutes while the
   dashboard is open; Open-Meteo gives a five-day forecast, wttr.in three.
-  `~/.screensaver/weather-cache-rs.json` keeps the last good reading (shown,
-  marked stale, when both services are unreachable) and the city's
+  `weather-cache.json` in the data directory keeps the last good reading
+  (shown, marked stale, when both services are unreachable) and the city's
   geocoded coordinates, so the place search runs once per city.
-- Tray menu: show, variant, start at login (its own `DwellRs` Run-key
-  value, separate from the Kotlin build's), about, quit.
+- Tray menu: show, a Layout submenu (every layout, the one on screen
+  checked, plus "Edit layouts in settings.json…"), a warning item when
+  settings.json has a problem (opens the file), start at login (its own
+  `DwellRs` Run-key value, separate from the Kotlin build's), about, quit.
+  The tooltip names the layout on screen and the next scheduled change.
 
-Keys while the dashboard is open: `Esc` hide, `V` next variant, `Ctrl+R`
-refresh weather, `F1` or `?` help. Right-click also hides it.
+Keys while the dashboard is open: `Esc` hide, `V` next layout, `Ctrl+R`
+refresh widgets, `F1` or `?` help. Right-click also hides it. The ⋮ button
+on a tile does the same as `V`.
 
 ## Not ported yet
 
-Settings UI, the Cinematic / Ambient / Console modes, every other widget
-(todos, expenses, calendar, pomodoro, idle counter), profiles, the
-WeatherAPI.com provider, external widgets, light theme, Linux and macOS.
+Settings UI, every widget but time + weather (todos, calendar and pomodoro
+are next; expenses and the idle counter are not planned), the WeatherAPI.com
+provider, external widgets, light theme, Linux and macOS.
+
+## Settings
+
+Dwell keeps its files in `%APPDATA%\Dwell` (roaming AppData: the Windows home
+for per-user settings, not guarded by Controlled Folder Access, and apart
+from `%LOCALAPPDATA%\Dwell`, where the Kotlin installer puts its program).
+`DWELL_DATA_DIR` points it elsewhere (tests, portable installs);
+`DWELL_SECRET_NAMESPACE` renames the Credential Manager prefix (default
+`Dwell`).
+
+| File | What |
+|---|---|
+| `settings.json` | Settings, written atomically (temp file + rename). |
+| `weather-cache.json` | Last good weather reading. |
+| `migration.txt` | What the first-run import took from the Kotlin app and what it left. |
+
+```jsonc
+{
+  "version": 1,                         // files from newer builds are refused, not guessed at
+  "location": { "city": "Springfield" },// the one place every widget uses
+  "clock": { "hour24": true, "seconds": false, "date": true },
+  "idle": { "timeoutSeconds": 300, "suppressWhenFullscreen": true },
+  "trayIcon": true,
+  "rightClickHides": true,
+  "theme": "dark",                      // the only theme so far
+  "activeLayout": "everyday",           // last chosen by hand
+  "activeSince": "2026-12-07T09:41:00", // when; the schedule takes over at its next boundary
+  "layouts": [ /* your own, or edited copies of built-ins */ ],
+  "schedule": [ { "layout": "focus", "days": ["weekdays"], "from": "09:00", "to": "12:00" } ],
+  "widgets": {                          // per-widget options that are not per tile
+    "todos": { "provider": "todoist", "apiToken": { "secret": "todos.apiToken" } }
+  }
+}
+```
+
+Every field is optional; missing ones take the defaults and unknown ones are
+ignored (and kept when Dwell writes the file). Dwell only writes the file to
+record a layout switch, to copy a built-in layout for editing, and to replace
+a secret typed in plain text with a `{"secret": ...}` reference after moving
+the value into Credential Manager.
+
+When the file doesn't parse or validate, Dwell keeps running on the last
+valid settings and says so: an amber banner on the dashboard lists the
+problems (with line and column for syntax errors), and the tray gets a
+warning item and tooltip. It never writes over a broken file. Fix and save;
+the change is picked up within a few seconds.
+
+**First run.** With no `settings.json` yet, Dwell reads the Kotlin app's
+`~/.screensaver/settings.json` once and never again. It imports the city,
+clock format, idle timeout, fullscreen suppression, tray icon and
+right-click preferences; the time + weather variant becomes the active
+layout; the todos, calendar and pomodoro options become `widgets.*` slices;
+the Todoist token and WeatherAPI.com key (from the Kotlin app's Credential
+Manager entries) and the calendar ICS URL (plain text in the Kotlin file) go
+into Credential Manager. It drops profiles, modes, variants, border styles,
+the console grid, the expenses and idle-counter widgets and their keys,
+backend sync settings and start-with-system. `migration.txt` lists exactly
+what happened. `--dev` runs import into memory only and touch no secret
+store.
+
+## Layouts
+
+A layout is a name and a list of tiles. Built-ins (in
+`src/builtin_layouts.json`): **Sidecar, Console, Clock, Weather** (the time +
+weather widget alone, in that variant) and **Everyday** (+ calendar, todos),
+**Focus** (clock + pomodoro, todos) and **Developer** (console + todos,
+calendar). The last three show placeholders until those widgets are ported.
+
+```json
+{ "id": "night", "name": "Night", "tiles": [
+  { "widget": "time-weather", "col": 0, "row": 0, "cols": 13, "rows": 13, "options": { "variant": "clock" } }
+] }
+```
+
+Tiles sit on a grid of 48 design-pixel steps with 20 px between tiles, so a
+tile `cols x rows` steps is `cols*48-20` by `rows*48-20` px (13 x 16 is the
+604 x 748 time + weather widget). Each widget variant has a minimum size;
+overlapping tiles, unknown widgets or variants, and tiles below the minimum
+are reported as problems. A layout in your file with a built-in's id replaces
+that built-in; delete it to get the original back. Tray > Layout > "Edit
+layouts in settings.json…" copies the layout on screen into the file (if it
+is a built-in) and opens the file in your editor (Notepad when `.json` has no
+association).
+
+Writing a widget: see [docs/widgets.md](docs/widgets.md).
+
+## Schedule
+
+`schedule` rules switch layouts by time: `days` (`mon`..`sun`, `weekdays`,
+`weekend`, `daily`; empty means every day), `from` and `to` as `HH:MM`. A
+rule whose `to` is not after `from` runs past midnight, counted from the day
+it starts (`"fri"` with `22:00`-`06:00` covers Friday night); equal times
+mean 24 hours. When rules overlap the first listed wins. Outside every rule
+the layout chosen by hand is shown. A switch by hand wins until the next
+boundary (any rule starting or ending), then the schedule decides again.
 
 ## Screen sizes
 
-The widget is laid out in mockup pixels and scaled as a whole. The scale is
-worked out in Windows effective pixels (physical pixels divided by the
-monitor's display-scale setting), because that setting is Windows' own
-measure of pixel density and viewing distance. In `src/stage.rs`:
+The stage is the active layout's canvas (its tiles' bounding box, in design
+pixels) and is scaled as a whole. The scale is worked out in Windows
+effective pixels (physical pixels divided by the monitor's display-scale
+setting), because that setting is Windows' own measure of pixel density and
+viewing distance. In `src/stage.rs`:
 
-- Fit the tallest variant (604x748) into the screen: up to 92% of the width
-  and 86% of the height on screens 1000+ effective px tall, rising linearly
-  to 96% of the height at 700 px and below, so small screens spend their
-  height on text rather than margin.
+- Fit the canvas into the screen: up to 92% of the width and 86% of the
+  height on screens 1000+ effective px tall, rising linearly to 96% of the
+  height at 700 px and below, so small screens spend their height on text
+  rather than margin.
 - Cap the result at 1.4x. Beyond that, larger monitors get more margin, not
   a bigger widget.
 - Multiply by the display scale to get the Slint scale factor.
+
+Single-widget layouts are all 604 x 748, so switching between them keeps the
+scale steady; the table below is for them. The three-widget built-ins are
+1132 x 748: the same on screens where height decides, a little smaller where
+width does, and down to ~0.65 on a 10" portrait tablet, the one case where
+text drops below the usual legibility floor.
 
 | Display | Effective px | Stage scale | Stage height |
 |---|---|---|---|
@@ -106,7 +218,7 @@ measure of pixel density and viewing distance. In `src/stage.rs`:
 
 ```powershell
 cargo run -- --dev            # resizable window, never writes settings
-cargo run -- --dev console    # start on a given variant
+cargo run -- --dev everyday   # start on a given layout
 cargo run -- --show           # fullscreen dashboard + tray
 cargo run --release           # tray daemon (same as `--daemon`)
 cargo test
@@ -120,17 +232,29 @@ first keeps it. Stop the Kotlin daemon before testing the Rust one.
 ## Layout
 
 ```
-src/main.rs       launch modes, daemon loop, idle watch, show/hide
-src/settings.rs   settings.json reading and the one field written back
-src/stage.rs      how large the widget is drawn on a given screen
-src/weather.rs    provider fallback and on-disk cache
-src/weather/      Open-Meteo and wttr.in clients
-src/view.rs       pure formatting from data to what the UI displays
-src/win.rs        Win32: idle time, hotkey, fullscreen check, Run key,
-                  display scale, single instance
-ui/app.slint      the whole UI
-dwell-kt/         the Kotlin app, with its own README and AGENTS.md
-mockups/          design references (not tracked)
+src/main.rs                 launch modes, daemon loop, idle watch, show/hide
+src/host.rs                 settings lifecycle, which layout is shown, tiles,
+                            driving the widgets
+src/tray.rs                 tray menu
+src/settings/mod.rs         settings model and validation
+src/settings/store.rs       data directory, reading, atomic writes, patches
+src/settings/migrate.rs     one-time import from the Kotlin app
+src/secrets.rs              Credential Manager secret store
+src/layout.rs               layouts, grid geometry, built-ins + user catalog
+src/builtin_layouts.json    the built-in layouts, as data
+src/schedule.rs             time-based layout rules
+src/stage.rs                how large the stage is drawn on a given screen
+src/widgets/mod.rs          the widget contract and registry
+src/widgets/time_weather/   the time + weather widget: weather providers,
+                            cache, formatting
+src/win.rs                  Win32: idle time, hotkey, fullscreen check, Run
+                            key, display scale, single instance, open file
+ui/app.slint                the host: window, stage, tray
+ui/widget_api.slint         what widgets may use: theme, chrome, HostApi
+ui/widgets/                 one Slint file per widget, plus the placeholder
+docs/widgets.md             how to write a widget
+dwell-kt/                   the Kotlin app, with its own README and AGENTS.md
+mockups/                    design references (not tracked)
 ```
 
 ## Toolchain notes (Windows)

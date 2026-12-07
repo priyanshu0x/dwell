@@ -1,0 +1,46 @@
+// Stands in for a widget that isn't ported yet, so a layout that names it
+// keeps its shape instead of showing a hole. Fills its tile.
+
+import { T, Mono, Panel, Topbar } from "../widget_api.slint";
+
+export component PlaceholderTile inherits Rectangle {
+    in property <string> title;
+    Panel {
+        Topbar {
+            x: 22px;
+            y: 24px;
+            width: parent.width - 44px;
+            eyebrow: root.title.to-uppercase();
+            place: "NOT YET AVAILABLE";
+            tint: T.faint;
+            glow: transparent;
+        }
+        // Faint skeleton rows hint at a list without pretending to be data.
+        Rectangle {
+            x: 22px;
+            y: 84px;
+            width: parent.width - 44px;
+            height: max(0px, parent.height - 84px - 64px);
+            for line[index] in [0.78, 0.56, 0.68, 0.42, 0.6, 0.5, 0.7, 0.36]: Rectangle {
+                x: 0px;
+                y: index * 26px;
+                width: parent.width * line;
+                height: 14px;
+                // Only whole rows that fit the tile.
+                visible: (index + 1) * 26px <= parent.height;
+                border-radius: 7px;
+                background: #ffffff08;
+            }
+        }
+        Mono {
+            x: 22px;
+            y: parent.height - 22px - self.height;
+            width: parent.width - 60px;
+            text: root.title + " arrives in a later version of Dwell.";
+            font-family: T.sans;
+            font-size: 13px;
+            color: T.faint;
+            overflow: elide;
+        }
+    }
+}

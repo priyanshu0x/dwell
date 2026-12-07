@@ -1,0 +1,155 @@
+// What a widget may use from the host: theme tokens, shared primitives and
+// the HostApi callbacks. Widgets import this file and nothing from app.slint,
+// so a widget stays "a tile that is given a rectangle and data".
+// All sizes are design pixels; the host scales the whole stage.
+
+// Appearance. Only the dark look exists; a light one would switch these.
+export global T {
+    out property <color> bg: #050507;
+    out property <color> panel: #101014;
+    out property <color> stroke: #315f74;
+    out property <color> stroke-soft: #44778e7a;
+    out property <color> stroke-line: #969dad24;
+    out property <color> stroke-blue: #8ab4ff57;
+    out property <color> stroke-blue-strong: #8ab4ffc7;
+    out property <color> text: #eeeeef;
+    out property <color> text-strong: #f6f7f9;
+    out property <color> muted: #969dad;
+    out property <color> faint: #626b7d;
+    out property <color> mint: #a9dfad;
+    out property <color> mint-glow: #a9dfad6b;
+    out property <color> blue: #8db5ff;
+    out property <color> amber: #f7b35d;
+    out property <color> rain: #777cff;
+    out property <color> rain2: #bd79df;
+    out property <string> mono: "JetBrains Mono";
+    out property <string> sans: "Inter Tight";
+    // 0..1 breathing phase for status dots, stepped by the host's timer.
+    in-out property <float> pulse: 1.0;
+}
+
+export global HostApi {
+    // The ⋮ button: the host switches to the next layout.
+    callback menu();
+}
+
+export component Mono inherits Text {
+    font-family: T.mono;
+    color: T.muted;
+    font-size: 11px;
+}
+
+export component PulseDot inherits Rectangle {
+    in property <color> tint: T.mint;
+    in property <color> glow: T.mint-glow;
+    width: 6px;
+    height: 6px;
+    border-radius: 3px;
+    background: tint;
+    drop-shadow-blur: 9px;
+    drop-shadow-color: glow;
+    opacity: 0.45 + 0.55 * T.pulse;
+}
+
+// The ⋮ button every tile header carries.
+export component MenuButton inherits Rectangle {
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: ta.has-hover ? #969dad52 : #969dad38;
+    background: ta.has-hover ? #ffffff0b : #ffffff05;
+    animate background, border-color { duration: 180ms; }
+    Rectangle { y: 7px; width: 4px; height: 4px; border-radius: 2px; background: T.muted; }
+    Rectangle { y: 13px; width: 4px; height: 4px; border-radius: 2px; background: T.muted; }
+    Rectangle { y: 19px; width: 4px; height: 4px; border-radius: 2px; background: T.muted; }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { HostApi.menu(); }
+    }
+}
+
+// The panel every tile sits on: dark card, soft outline, one scope corner.
+// `blue` is the console tint. Fills its parent unless sized.
+export component Panel inherits Rectangle {
+    in property <bool> blue: false;
+    Rectangle {
+        border-radius: 18px;
+        background: T.panel;
+        drop-shadow-offset-y: 24px;
+        drop-shadow-blur: 80px;
+        drop-shadow-color: #00000061;
+    }
+    if !blue: Rectangle {
+        border-radius: 18px;
+        background: @linear-gradient(180deg, #ffffff06 0%, #ffffff00 36%);
+        Rectangle {
+            border-radius: 18px;
+            background: @linear-gradient(90deg, #a9dfad0d 0%, #a9dfad00 24%);
+        }
+        Rectangle {
+            border-radius: 18px;
+            background: @linear-gradient(180deg, #315f7400 70%, #315f741a 100%);
+        }
+    }
+    if blue: Rectangle {
+        border-radius: 18px;
+        background: @linear-gradient(180deg, #8ab4ff0e 0%, #8ab4ff00 34%);
+        Rectangle {
+            border-radius: 18px;
+            background: @linear-gradient(135deg, #a9dfad09 0%, #a9dfad00 42%);
+        }
+        Rectangle {
+            border-radius: 18px;
+            background: @linear-gradient(180deg, #ffffff07 0%, #ffffff00 46%);
+        }
+        Rectangle {
+            border-radius: 18px;
+            background: @linear-gradient(90deg, #8ab4ff0e 0%, #8ab4ff00 38%);
+        }
+    }
+    Rectangle {
+        border-radius: 18px;
+        border-width: 2px;
+        border-color: blue ? T.stroke-blue : T.stroke-soft;
+    }
+    @children
+    Path {
+        x: parent.width - 28px;
+        y: parent.height - 28px;
+        width: 22px;
+        height: 22px;
+        viewbox-width: 22;
+        viewbox-height: 22;
+        commands: "M 20.5 0 L 20.5 10.5 A 10 10 0 0 1 10.5 20.5 L 0 20.5";
+        stroke: blue ? T.stroke-blue-strong : T.stroke;
+        stroke-width: 3px;
+    }
+}
+
+// Eyebrow + subtitle on the left, ⋮ on the right: the standard tile header.
+export component Topbar inherits Rectangle {
+    in property <string> eyebrow;
+    in property <string> place;
+    in property <color> tint: T.mint;
+    in property <color> glow: T.mint-glow;
+    height: 36px;
+    PulseDot { x: 0px; y: 4px; tint: root.tint; glow: root.glow; }
+    Mono {
+        x: 15px;
+        y: 0px;
+        text: root.eyebrow;
+        letter-spacing: 3.96px;
+    }
+    Mono {
+        x: 0px;
+        y: 21px;
+        text: root.place;
+        color: T.faint;
+        letter-spacing: 3.08px;
+    }
+    MenuButton {
+        x: parent.width - self.width;
+        y: 0px;
+    }
+}

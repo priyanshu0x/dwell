@@ -6,6 +6,7 @@ mod wttr;
 
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 const USER_AGENT: &str = "Dwell/1.0 (+https://dwell.app)";
@@ -67,7 +68,7 @@ pub struct Location {
     pub longitude: f64,
 }
 
-/// The last good reading, kept beside the settings file so a fresh launch or
+/// The last good reading, kept in the data directory so a fresh launch or
 /// an offline one can show real numbers straight away.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Saved {
@@ -78,19 +79,20 @@ pub struct Saved {
     pub location: Option<Location>,
 }
 
-fn saved_path() -> std::path::PathBuf {
-    crate::settings::path().with_file_name("weather-cache-rs.json")
-}
+pub const CACHE_FILE: &str = "weather-cache.json";
 
-pub fn load_saved() -> Option<Saved> {
-    let text = std::fs::read_to_string(saved_path()).ok()?;
+pub fn load_saved(path: &Path) -> Option<Saved> {
+    let text = std::fs::read_to_string(path).ok()?;
     serde_json::from_str(&text).ok()
 }
 
 /// Best effort: losing the cache only costs one "Loading" state next launch.
-pub fn save(saved: &Saved) {
+pub fn save(path: &Path, saved: &Saved) {
     if let Ok(text) = serde_json::to_string(saved) {
-        let _ = std::fs::write(saved_path(), text);
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(path, text);
     }
 }
 

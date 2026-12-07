@@ -1,7 +1,7 @@
 //! Turns clock and weather state into the exact strings the widget shows.
 //! Kept free of UI types so the wording and number formatting are testable.
 
-use crate::weather::{Day, Kind, Report};
+use super::weather::{Day, Kind, Report};
 use chrono::{Datelike, NaiveDateTime, Timelike};
 use std::time::Duration;
 
@@ -238,7 +238,7 @@ pub fn forecast(days: &[Day]) -> Vec<DayView> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::weather::Current;
+    use super::super::weather::Current;
     use chrono::NaiveDate;
 
     fn report() -> Report {

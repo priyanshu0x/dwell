@@ -1,0 +1,364 @@
+//! Dwell's settings: the model, its validation, and the resolved `Config`
+//! the app runs on. Storage is in `store`, the one-time import from the
+//! Kotlin app in `migrate`.
+
+pub mod migrate;
+pub mod store;
+
+use crate::layout::{self, Entry};
+use crate::schedule::{self, Rule, RuleSpec};
+use crate::secrets::{self, SecretStore};
+use crate::widgets;
+use chrono::NaiveDateTime;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+/// Bumped when a change can't be read by older builds; newer files are
+/// refused rather than half-understood.
+pub const CURRENT_VERSION: u32 = 1;
+pub const FALLBACK_CITY: &str = "Rewari";
+pub const DEFAULT_LAYOUT: &str = "sidecar";
+const IDLE_RANGE: std::ops::RangeInclusive<u64> = 30..=240 * 60;
+
+/// Unknown fields are ignored and missing ones take their defaults, so a
+/// hand-edited file only needs what it changes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Settings {
+    pub version: u32,
+    /// Shared by every widget that needs a place (weather, time zone label).
+    pub location: Location,
+    pub clock: Clock,
+    pub idle: Idle,
+    pub tray_icon: bool,
+    pub right_click_hides: bool,
+    pub theme: Theme,
+    /// The layout last chosen by hand (or imported / defaulted).
+    pub active_layout: String,
+    /// When `active_layout` was chosen by hand; a schedule rule takes over
+    /// at its next boundary after this. Local time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_since: Option<NaiveDateTime>,
+    /// User layouts; one with a built-in's id replaces that built-in.
+    pub layouts: Vec<layout::Layout>,
+    pub schedule: Vec<RuleSpec>,
+    /// Per-widget options that are not per-tile, keyed by widget id.
+    pub widgets: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Location {
+    pub city: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Clock {
+    pub hour24: bool,
+    pub seconds: bool,
+    pub date: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Idle {
+    pub timeout_seconds: u64,
+    /// Don't auto-open over a fullscreen app (video, game, presentation).
+    pub suppress_when_fullscreen: bool,
+}
+
+/// Only the dark look exists today; a light one slots in here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    #[default]
+    Dark,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            version: CURRENT_VERSION,
+            location: Location::default(),
+            clock: Clock::default(),
+            idle: Idle::default(),
+            tray_icon: true,
+            right_click_hides: true,
+            theme: Theme::Dark,
+            active_layout: DEFAULT_LAYOUT.to_string(),
+            active_since: None,
+            layouts: Vec::new(),
+            schedule: Vec::new(),
+            widgets: Map::new(),
+        }
+    }
+}
+
+impl Default for Location {
+    fn default() -> Self {
+        Location { city: FALLBACK_CITY.to_string() }
+    }
+}
+
+impl Default for Clock {
+    fn default() -> Self {
+        Clock { hour24: true, seconds: false, date: true }
+    }
+}
+
+impl Default for Idle {
+    fn default() -> Self {
+        Idle { timeout_seconds: 5 * 60, suppress_when_fullscreen: true }
+    }
+}
+
+impl Settings {
+    /// A widget's settings slice; empty when the file has none.
+    pub fn widget_options(&self, id: &str) -> &Map<String, Value> {
+        static EMPTY: std::sync::OnceLock<Map<String, Value>> = std::sync::OnceLock::new();
+        self.widgets.get(id).and_then(Value::as_object).unwrap_or_else(|| EMPTY.get_or_init(Map::new))
+    }
+}
+
+/// Settings that passed validation, with the layout catalog and parsed
+/// schedule the app needs every tick.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Config {
+    pub settings: Settings,
+    pub layouts: Vec<Entry>,
+    pub rules: Vec<Rule>,
+}
+
+impl Config {
+    pub fn validate(settings: Settings) -> Result<Config, Vec<String>> {
+        let mut problems = Vec::new();
+        if settings.version > CURRENT_VERSION {
+            problems.push(format!(
+                "\"version\" is {}, written by a newer Dwell; this build reads version {CURRENT_VERSION}",
+                settings.version
+            ));
+        }
+        if settings.location.city.trim().is_empty() {
+            problems.push("\"location.city\" is empty; set it to a city name".to_string());
+        }
+        if !IDLE_RANGE.contains(&settings.idle.timeout_seconds) {
+            problems.push(format!(
+                "\"idle.timeoutSeconds\" is {}; use {} to {}",
+                settings.idle.timeout_seconds,
+                IDLE_RANGE.start(),
+                IDLE_RANGE.end()
+            ));
+        }
+        for (index, layout) in settings.layouts.iter().enumerate() {
+            if settings.layouts[..index].iter().any(|earlier| earlier.id == layout.id) {
+                problems.push(format!("two layouts have the id \"{}\"", layout.id));
+            }
+            problems.extend(layout::validate(layout));
+        }
+        let layouts = layout::catalog(&settings.layouts);
+        let known = |id: &str| layouts.iter().any(|entry| entry.layout.id == id);
+        if !known(&settings.active_layout) {
+            problems.push(format!("\"activeLayout\" names \"{}\", which is not a layout", settings.active_layout));
+        }
+        let mut rules = Vec::new();
+        for (index, spec) in settings.schedule.iter().enumerate() {
+            match Rule::parse(spec) {
+                Ok(rule) if known(&rule.layout) => rules.push(rule),
+                Ok(rule) => problems.push(format!("schedule rule {}: \"{}\" is not a layout", index + 1, rule.layout)),
+                Err(problem) => problems.push(format!("schedule rule {}: {problem}", index + 1)),
+            }
+        }
+        for (id, slice) in &settings.widgets {
+            if !slice.is_object() {
+                problems.push(format!("\"widgets.{id}\" must be an object"));
+            }
+        }
+        if problems.is_empty() {
+            Ok(Config { settings, layouts, rules })
+        } else {
+            Err(problems)
+        }
+    }
+
+    pub fn layout(&self, id: &str) -> Option<&Entry> {
+        self.layouts.iter().find(|entry| entry.layout.id == id)
+    }
+
+    /// The id of the layout to show at `now`.
+    pub fn resolve(&self, now: NaiveDateTime) -> &str {
+        schedule::resolve(&self.rules, &self.settings.active_layout, self.settings.active_since, now)
+    }
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config::validate(Settings::default()).expect("default settings are valid")
+    }
+}
+
+/// A secret typed into settings.json as plain text.
+#[derive(Debug, PartialEq)]
+pub struct PlainSecret {
+    pub widget: String,
+    pub field: String,
+    /// The secret-store id it is moved to.
+    pub id: String,
+}
+
+pub fn secret_id(widget: &str, field: &str) -> String {
+    format!("{widget}.{field}")
+}
+
+/// Plain-text values in fields widgets declare as secret.
+pub fn plain_secrets(settings: &Settings) -> Vec<PlainSecret> {
+    let mut found = Vec::new();
+    for spec in widgets::SPECS {
+        let options = settings.widget_options(spec.id);
+        for field in spec.secret_fields {
+            if options.get(*field).is_some_and(Value::is_string) {
+                found.push(PlainSecret {
+                    widget: spec.id.to_string(),
+                    field: field.to_string(),
+                    id: secret_id(spec.id, field),
+                });
+            }
+        }
+    }
+    found
+}
+
+/// Moves plain-text secrets into `store`, replacing each with a reference.
+/// Returns the ones moved; a failed store leaves that value where it was.
+pub fn seal_secrets(settings: &mut Settings, store: &dyn SecretStore) -> (Vec<PlainSecret>, Vec<String>) {
+    let mut moved = Vec::new();
+    let mut problems = Vec::new();
+    for plain in plain_secrets(settings) {
+        let Some(slice) = settings.widgets.get_mut(&plain.widget).and_then(Value::as_object_mut) else {
+            continue;
+        };
+        let Some(value) = slice.get(&plain.field).and_then(Value::as_str).map(str::to_string) else {
+            continue;
+        };
+        match store.set(&plain.id, &value) {
+            Ok(()) => {
+                slice.insert(plain.field.clone(), secrets::reference(&plain.id));
+                moved.push(plain);
+            }
+            Err(error) => problems.push(format!("couldn't store widgets.{}.{} securely: {error}", plain.widget, plain.field)),
+        }
+    }
+    (moved, problems)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::secrets::MemoryStore;
+    use serde_json::json;
+
+    fn settings(value: Value) -> Settings {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn empty_file_means_defaults() {
+        assert_eq!(settings(json!({})), Settings::default());
+        assert!(Config::validate(Settings::default()).is_ok());
+    }
+
+    #[test]
+    fn unknown_fields_are_ignored() {
+        let parsed = settings(json!({ "futureThing": 1, "clock": { "hour24": false, "sparkle": true } }));
+        assert!(!parsed.clock.hour24);
+        assert!(!parsed.clock.seconds);
+    }
+
+    #[test]
+    fn edited_builtin_and_custom_layouts_resolve() {
+        let config = Config::validate(settings(json!({
+            "activeLayout": "night",
+            "layouts": [
+                { "id": "night", "name": "Night", "tiles": [
+                    { "widget": "time-weather", "col": 0, "row": 0, "cols": 13, "rows": 13, "options": { "variant": "clock" } }
+                ] },
+                { "id": "clock", "name": "Clock (mine)", "tiles": [] }
+            ],
+            "schedule": [ { "layout": "focus", "days": ["weekdays"], "from": "09:00", "to": "12:00" } ]
+        })))
+        .unwrap();
+        assert_eq!(config.layout("clock").unwrap().origin, layout::Origin::Edited);
+        assert_eq!(config.layout("night").unwrap().origin, layout::Origin::Custom);
+        let monday_ten = chrono::NaiveDate::from_ymd_opt(2026, 12, 7).unwrap().and_hms_opt(10, 0, 0).unwrap();
+        assert_eq!(config.resolve(monday_ten), "focus");
+        assert_eq!(config.resolve(monday_ten - chrono::Duration::hours(2)), "night");
+    }
+
+    #[test]
+    fn every_problem_is_reported() {
+        let problems = Config::validate(settings(json!({
+            "version": 9,
+            "location": { "city": " " },
+            "idle": { "timeoutSeconds": 5 },
+            "activeLayout": "nope",
+            "layouts": [
+                { "id": "a", "name": "A" },
+                { "id": "a", "name": "A again" }
+            ],
+            "schedule": [
+                { "layout": "missing", "from": "09:00", "to": "10:00" },
+                { "layout": "a", "from": "late", "to": "10:00" }
+            ],
+            "widgets": { "todos": 3 }
+        })))
+        .unwrap_err();
+        let all = problems.join("\n");
+        for expected in [
+            "newer Dwell",
+            "location.city",
+            "idle.timeoutSeconds\" is 5",
+            "two layouts have the id \"a\"",
+            "\"activeLayout\" names \"nope\"",
+            "schedule rule 1: \"missing\" is not a layout",
+            "schedule rule 2: time \"late\"",
+            "\"widgets.todos\" must be an object",
+        ] {
+            assert!(all.contains(expected), "missing {expected:?} in:\n{all}");
+        }
+    }
+
+    #[test]
+    fn a_wrong_theme_is_a_type_error_not_a_silent_default() {
+        let error = serde_json::from_value::<Settings>(json!({ "theme": "light" })).unwrap_err();
+        assert!(error.to_string().contains("light"));
+    }
+
+    #[test]
+    fn plain_secrets_are_sealed_into_the_store() {
+        let mut parsed = settings(json!({
+            "widgets": {
+                "calendar": { "provider": "ics", "icsUrl": "https://example.invalid/private.ics" },
+                "todos": { "apiToken": { "secret": "todos.apiToken" } }
+            }
+        }));
+        let store = MemoryStore::default();
+        let (moved, problems) = seal_secrets(&mut parsed, &store);
+        assert!(problems.is_empty());
+        assert_eq!(moved, vec![PlainSecret { widget: "calendar".into(), field: "icsUrl".into(), id: "calendar.icsUrl".into() }]);
+        assert_eq!(parsed.widgets["calendar"]["icsUrl"], json!({ "secret": "calendar.icsUrl" }));
+        assert_eq!(parsed.widgets["calendar"]["provider"], "ics");
+        assert_eq!(store.get("calendar.icsUrl").unwrap().as_deref(), Some("https://example.invalid/private.ics"));
+        // References are left alone.
+        assert_eq!(parsed.widgets["todos"]["apiToken"], json!({ "secret": "todos.apiToken" }));
+        assert!(plain_secrets(&parsed).is_empty());
+    }
+
+    #[test]
+    fn a_failed_seal_keeps_the_value_and_says_so() {
+        let mut parsed = settings(json!({ "widgets": { "todos": { "apiToken": "abc" } } }));
+        let (moved, problems) = seal_secrets(&mut parsed, &crate::secrets::NoSecrets);
+        assert!(moved.is_empty());
+        assert_eq!(problems.len(), 1);
+        assert_eq!(parsed.widgets["todos"]["apiToken"], "abc");
+    }
+}

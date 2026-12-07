@@ -274,6 +274,23 @@ pub fn spawn_show_listener(on_show: impl Fn() + Send + 'static) {
     drop(spawned);
 }
 
+/// Opens a file in the user's editor for its type, or Notepad when `.json`
+/// has no association (the default on a fresh Windows install).
+pub fn open_in_editor(path: &std::path::Path) {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let file = wide(&path.display().to_string());
+    let quoted = wide(&format!("\"{}\"", path.display()));
+    let (open, notepad) = (wide("open"), wide("notepad.exe"));
+    unsafe {
+        let result = ShellExecuteW(null_mut(), open.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
+        // Values up to 32 are errors, e.g. SE_ERR_NOASSOC.
+        if result as usize <= 32 {
+            ShellExecuteW(null_mut(), open.as_ptr(), notepad.as_ptr(), quoted.as_ptr(), std::ptr::null(), SW_SHOWNORMAL);
+        }
+    }
+}
+
 pub fn show_about() {
     let text = wide(&format!(
         "Dwell — a calm dashboard for the screensaver hour.\n\nVersion: {} (Rust port)\nLicense: MIT",

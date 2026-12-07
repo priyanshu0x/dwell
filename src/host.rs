@@ -1,0 +1,435 @@
+//! Glue between settings, layouts, widgets and the dashboard: loads and
+//! hot-reloads settings.json, decides which layout is on screen, turns it
+//! into tiles and drives the widgets.
+
+use crate::layout::{Layout, Origin};
+use crate::settings::{self, migrate, store, Config, Settings};
+use crate::widgets::{self, Env, TileUse};
+use crate::{stage, tray, App, Host, TileData};
+use chrono::{NaiveDateTime, Timelike};
+use slint::{ComponentHandle, ModelRc, VecModel};
+use std::rc::Rc;
+
+/// Reads settings at startup. With no Dwell file yet, imports the Kotlin
+/// app's settings once and (outside `--dev`) writes Dwell's own file.
+pub fn load_settings(app: &Rc<App>) {
+    app.settings_stamp.set(store::modified(&app.settings_path));
+    match store::read(&app.settings_path) {
+        Ok(Some(settings)) => accept(app, settings),
+        Ok(None) => {
+            let (settings, problem) = first_run(app);
+            accept(app, settings);
+            app.problems.borrow_mut().extend(problem);
+        }
+        Err(problems) => reject(app, problems),
+    }
+}
+
+/// Picks up hand edits without a restart (polled every few seconds).
+pub fn reload_settings_if_changed(app: &Rc<App>) {
+    let stamp = store::modified(&app.settings_path);
+    if stamp == app.settings_stamp.get() {
+        return;
+    }
+    app.settings_stamp.set(stamp);
+    let before = app.config.borrow().clone();
+    let problems_before = app.problems.borrow().clone();
+    match store::read(&app.settings_path) {
+        Ok(Some(settings)) => accept(app, settings),
+        // Deleted while running: keep what we have, recreate on next write.
+        Ok(None) => {}
+        Err(problems) => reject(app, problems),
+    }
+    if *app.config.borrow() != before || *app.problems.borrow() != problems_before {
+        settings_changed(app);
+    }
+}
+
+fn first_run(app: &Rc<App>) -> (Settings, Option<String>) {
+    let kotlin_path = migrate::kotlin_settings_path();
+    let kotlin_root = std::fs::read_to_string(&kotlin_path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')).ok());
+    let Some(root) = kotlin_root else {
+        let settings = Settings::default();
+        let problem = if app.persist {
+            write_first(app, &settings, &["No Kotlin settings found; started from defaults.".to_string()])
+        } else {
+            None
+        };
+        return (settings, problem);
+    };
+    if !app.persist {
+        // A preview of the import that touches no secret store.
+        return (migrate::from_kotlin(&root, &crate::secrets::NoSecrets, &crate::secrets::NoSecrets).settings, None);
+    }
+    let outcome = migrate::from_kotlin(&root, &crate::secrets::CredentialStore::kotlin(), app.secrets.as_ref());
+    let mut notes = vec![format!("Imported once from {}.", kotlin_path.display())];
+    notes.extend(outcome.notes);
+    let problem = write_first(app, &outcome.settings, &notes);
+    (outcome.settings, problem)
+}
+
+/// Writes the new settings file and migration.txt; a problem if it failed.
+fn write_first(app: &Rc<App>, settings: &Settings, notes: &[String]) -> Option<String> {
+    if let Err(error) = store::write_new(&app.settings_path, settings) {
+        return Some(format!("couldn't create {}: {error}", app.settings_path.display()));
+    }
+    app.settings_stamp.set(store::modified(&app.settings_path));
+    let report = app.data_dir.join("migration.txt");
+    let mut text = String::from("Dwell first run\n\n");
+    for note in notes {
+        text.push_str("- ");
+        text.push_str(note);
+        text.push('\n');
+    }
+    let _ = store::write_atomic(&report, &text);
+    None
+}
+
+/// Validates freshly read settings and makes them current, or keeps the
+/// last good ones and reports why.
+fn accept(app: &Rc<App>, mut settings: Settings) {
+    let mut problems = Vec::new();
+    if app.persist {
+        let (moved, failed) = settings::seal_secrets(&mut settings, app.secrets.as_ref());
+        problems.extend(failed);
+        if !moved.is_empty() {
+            let patched = store::patch(&app.settings_path, |root| {
+                for secret in &moved {
+                    if let Some(slice) = root
+                        .get_mut("widgets")
+                        .and_then(|widgets| widgets.get_mut(&secret.widget))
+                        .and_then(|slice| slice.as_object_mut())
+                    {
+                        slice.insert(secret.field.clone(), crate::secrets::reference(&secret.id));
+                    }
+                }
+            });
+            match patched {
+                Ok(()) => app.settings_stamp.set(store::modified(&app.settings_path)),
+                Err(error) => problems.push(format!("couldn't replace a plain-text secret in settings.json: {error}")),
+            }
+        }
+    }
+    match Config::validate(settings) {
+        Ok(config) => {
+            *app.config.borrow_mut() = config;
+            app.file_invalid.set(false);
+            *app.problems.borrow_mut() = problems;
+        }
+        Err(invalid) => {
+            problems.splice(0..0, invalid);
+            reject(app, problems);
+        }
+    }
+}
+
+fn reject(app: &Rc<App>, problems: Vec<String>) {
+    app.file_invalid.set(true);
+    *app.problems.borrow_mut() = problems;
+}
+
+fn settings_changed(app: &Rc<App>) {
+    apply_layout(app, true);
+    tray::sync(app);
+}
+
+/// `--dev <layout>`: starts on that layout, in memory only.
+pub fn apply_dev_layout(app: &Rc<App>) {
+    let Some(id) = app.launch.layout.clone() else {
+        return;
+    };
+    if app.config.borrow().layout(&id).is_some() {
+        let mut config = app.config.borrow_mut();
+        config.settings.active_layout = id;
+        config.settings.active_since = Some(now());
+    } else {
+        app.problems.borrow_mut().push(format!("--dev: there is no layout named \"{id}\""));
+    }
+}
+
+fn now() -> NaiveDateTime {
+    let now = chrono::Local::now().naive_local();
+    now.with_nanosecond(0).unwrap_or(now)
+}
+
+/// Shows whichever layout the manual choice and schedule call for now.
+/// Cheap when nothing changed, so it runs every tick.
+pub fn apply_layout(app: &Rc<App>, force: bool) {
+    let resolved = app.config.borrow().resolve(now()).to_string();
+    if !force && *app.shown_layout.borrow() == resolved {
+        return;
+    }
+    let changed = *app.shown_layout.borrow() != resolved;
+    *app.shown_layout.borrow_mut() = resolved;
+    tray::sync(app);
+    if app.visible.get() {
+        push_to_dashboard(app);
+        crate::fit_to_window(app);
+        pump_widgets(app, false, changed || force);
+    }
+}
+
+/// A switch by hand (tray, `V`, ⋮). Wins until the next schedule boundary.
+pub fn choose_layout(app: &Rc<App>, id: &str) {
+    if app.config.borrow().layout(id).is_none() {
+        return;
+    }
+    let since = now();
+    {
+        let mut config = app.config.borrow_mut();
+        config.settings.active_layout = id.to_string();
+        config.settings.active_since = Some(since);
+    }
+    // Never write over a file the user is in the middle of fixing.
+    if app.persist && !app.file_invalid.get() && app.settings_path.exists() {
+        let written = store::patch(&app.settings_path, |root| {
+            root.insert("activeLayout".into(), id.into());
+            root.insert("activeSince".into(), serde_json::to_value(since).unwrap_or_default());
+        });
+        if written.is_ok() {
+            app.settings_stamp.set(store::modified(&app.settings_path));
+        }
+    }
+    apply_layout(app, false);
+}
+
+/// Next layout in tray-menu order, after the one on screen.
+pub fn cycle_layout(app: &Rc<App>) {
+    let next = {
+        let config = app.config.borrow();
+        let shown = app.shown_layout.borrow();
+        let ids: Vec<&str> = config.layouts.iter().map(|entry| entry.layout.id.as_str()).collect();
+        let at = ids.iter().position(|id| *id == shown.as_str()).unwrap_or(ids.len() - 1);
+        ids[(at + 1) % ids.len()].to_string()
+    };
+    choose_layout(app, &next);
+}
+
+/// The entry the tray "Edit layouts" action copies into settings.json.
+pub fn shown_entry_needs_copy(app: &Rc<App>) -> Option<Layout> {
+    let config = app.config.borrow();
+    let entry = config.layout(&app.shown_layout.borrow())?;
+    (entry.origin == Origin::BuiltIn).then(|| entry.layout.clone())
+}
+
+pub fn canvas(app: &Rc<App>) -> stage::Canvas {
+    let config = app.config.borrow();
+    let rect = config.layout(&app.shown_layout.borrow()).map(|entry| entry.layout.canvas()).unwrap_or_else(|| {
+        Layout { id: String::new(), name: String::new(), tiles: Vec::new() }.canvas()
+    });
+    stage::Canvas { width: rect.width, height: rect.height }
+}
+
+/// A tile as the dashboard draws it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Placement {
+    pub widget: String,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub variant: usize,
+    pub slot: usize,
+    pub title: String,
+}
+
+/// Tiles in canvas coordinates. Widgets that aren't ported yet become
+/// placeholders that keep the layout's shape.
+pub fn placements(layout: &Layout) -> Vec<Placement> {
+    let origin = layout.canvas();
+    let mut seen: Vec<&str> = Vec::new();
+    layout
+        .tiles
+        .iter()
+        .filter_map(|tile| {
+            let spec = widgets::spec(&tile.widget)?;
+            let slot = seen.iter().filter(|id| **id == spec.id).count();
+            seen.push(spec.id);
+            let rect = tile.rect();
+            Some(Placement {
+                widget: if spec.available { spec.id.to_string() } else { "placeholder".to_string() },
+                x: rect.x - origin.x,
+                y: rect.y - origin.y,
+                width: rect.width,
+                height: rect.height,
+                variant: spec.variant(tile.variant_id()).map_or(0, |(index, _)| index),
+                slot,
+                title: spec.name.to_string(),
+            })
+        })
+        .collect()
+}
+
+/// Pushes the layout, banner and display settings into the dashboard.
+pub fn push_to_dashboard(app: &Rc<App>) {
+    let Some(ui) = app.dashboard() else {
+        return;
+    };
+    let config = app.config.borrow();
+    ui.set_right_click_hides(config.settings.right_click_hides);
+    let host = ui.global::<Host>();
+    host.set_banner(banner(&app.problems.borrow(), app.file_invalid.get()).into());
+    let Some(entry) = config.layout(&app.shown_layout.borrow()) else {
+        return;
+    };
+    let canvas = entry.layout.canvas();
+    host.set_canvas_width(canvas.width);
+    host.set_canvas_height(canvas.height);
+    let tiles: Vec<TileData> = placements(&entry.layout)
+        .into_iter()
+        .map(|tile| TileData {
+            widget: tile.widget.into(),
+            x: tile.x,
+            y: tile.y,
+            width: tile.width,
+            height: tile.height,
+            variant: tile.variant as i32,
+            slot: tile.slot as i32,
+            title: tile.title.into(),
+        })
+        .collect();
+    host.set_tiles(ModelRc::new(VecModel::from(tiles)));
+}
+
+fn banner(problems: &[String], invalid: bool) -> String {
+    if problems.is_empty() {
+        return String::new();
+    }
+    let mut text = String::from("settings.json: ");
+    text.push_str(&problems.iter().take(4).cloned().collect::<Vec<_>>().join("\n"));
+    if problems.len() > 4 {
+        text.push_str(&format!("\n(+{} more)", problems.len() - 4));
+    }
+    if invalid {
+        text.push_str("\nShowing the last valid settings until the file is fixed; Dwell reloads it on save.");
+    }
+    text
+}
+
+/// Tray tooltip: the layout on screen and when the schedule next changes it.
+pub fn tray_status(app: &Rc<App>) -> String {
+    let config = app.config.borrow();
+    let shown = app.shown_layout.borrow();
+    let name = config.layout(&shown).map_or(shown.as_str(), |entry| entry.layout.name.as_str());
+    status_line(name, crate::schedule::next_boundary(&config.rules, now()), now())
+}
+
+fn status_line(layout: &str, next: Option<NaiveDateTime>, now: NaiveDateTime) -> String {
+    match next {
+        Some(at) if at.date() == now.date() => format!("Dwell · {layout} · next change {}", at.format("%H:%M")),
+        Some(at) => format!("Dwell · {layout} · next change {}", at.format("%a %H:%M")),
+        None => format!("Dwell · {layout}"),
+    }
+}
+
+/// One-line summary for the tray menu.
+pub fn tray_problem(app: &Rc<App>) -> String {
+    let problems = app.problems.borrow();
+    let Some(first) = problems.first() else {
+        return String::new();
+    };
+    let mut text: String = first.chars().take(90).collect();
+    if first.chars().count() > 90 {
+        text.push('…');
+    }
+    if problems.len() > 1 {
+        text.push_str(&format!(" (+{} more)", problems.len() - 1));
+    }
+    text
+}
+
+/// Runs `update` and `render` for every widget with a tile on screen.
+/// `force` is Ctrl+R; `full` re-pushes everything (new window or layout).
+pub fn pump_widgets(app: &Rc<App>, force: bool, full: bool) {
+    let Some(ui) = app.dashboard() else {
+        return;
+    };
+    let config = app.config.borrow();
+    let Some(entry) = config.layout(&app.shown_layout.borrow()) else {
+        return;
+    };
+    let mut widgets = app.widgets.borrow_mut();
+    for widget in widgets.iter_mut() {
+        let spec = widget.spec();
+        let tiles: Vec<TileUse> = entry
+            .layout
+            .tiles
+            .iter()
+            .filter(|tile| tile.widget == spec.id)
+            .map(|tile| TileUse {
+                variant: spec.variant(tile.variant_id()).map_or(&spec.variants[0], |(_, variant)| variant),
+                options: &tile.options,
+            })
+            .collect();
+        if tiles.is_empty() {
+            continue;
+        }
+        let env = Env {
+            settings: &config.settings,
+            options: config.settings.widget_options(spec.id),
+            secrets: app.secrets.as_ref(),
+            data_dir: &app.data_dir,
+            persist: app.persist,
+            wake: &app.wake,
+        };
+        widget.update(&env, &tiles, force);
+        widget.render(&ui, &env, &tiles, full);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn builtin(id: &str) -> Layout {
+        crate::layout::builtins().into_iter().find(|layout| layout.id == id).unwrap()
+    }
+
+    #[test]
+    fn single_widget_layout_is_one_full_size_tile() {
+        let tiles = placements(&builtin("console"));
+        assert_eq!(tiles.len(), 1);
+        let tile = &tiles[0];
+        assert_eq!((tile.widget.as_str(), tile.variant), ("time-weather", 1));
+        assert_eq!((tile.x, tile.y, tile.width, tile.height), (0.0, 0.0, 604.0, 748.0));
+    }
+
+    #[test]
+    fn unported_widgets_become_named_placeholders() {
+        let tiles = placements(&builtin("everyday"));
+        let kinds: Vec<(&str, &str)> = tiles.iter().map(|tile| (tile.widget.as_str(), tile.title.as_str())).collect();
+        assert_eq!(kinds, [("time-weather", "Time + weather"), ("placeholder", "Calendar"), ("placeholder", "Todos")]);
+        assert_eq!((tiles[1].x, tiles[1].width), (624.0, 508.0));
+    }
+
+    #[test]
+    fn repeated_widgets_get_their_own_slots() {
+        let mut layout = builtin("sidecar");
+        let mut second = layout.tiles[0].clone();
+        second.col = 13;
+        layout.tiles.push(second);
+        let slots: Vec<usize> = placements(&layout).iter().map(|tile| tile.slot).collect();
+        assert_eq!(slots, [0, 1]);
+    }
+
+    #[test]
+    fn tray_status_names_the_next_change() {
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 12, 7).unwrap();
+        let now = day.and_hms_opt(10, 0, 0).unwrap();
+        assert_eq!(status_line("Focus", None, now), "Dwell · Focus");
+        assert_eq!(status_line("Focus", day.and_hms_opt(12, 0, 0), now), "Dwell · Focus · next change 12:00");
+        let tomorrow = day.succ_opt().unwrap().and_hms_opt(9, 0, 0);
+        assert_eq!(status_line("Clock", tomorrow, now), "Dwell · Clock · next change Tue 09:00");
+    }
+
+    #[test]
+    fn banner_lists_problems_and_says_what_happens() {
+        assert_eq!(banner(&[], true), "");
+        let text = banner(&["a".into(), "b".into(), "c".into(), "d".into(), "e".into()], true);
+        assert!(text.starts_with("settings.json: a\nb"));
+        assert!(text.contains("(+1 more)"));
+        assert!(text.contains("last valid settings"));
+    }
+}

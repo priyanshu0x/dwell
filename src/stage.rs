@@ -1,4 +1,4 @@
-//! How big the widget stage is drawn on a given screen.
+//! How big the layout stage is drawn on a given screen.
 //!
 //! Everything is decided in Windows "effective pixels" (physical pixels
 //! divided by the monitor's display-scale setting). The scale setting is the
@@ -6,10 +6,16 @@
 //! effective pixel looks roughly the same size on a laptop and on a desk
 //! monitor; working in physical pixels instead made the widget grow with
 //! resolution alone.
+//!
+//! The stage is the active layout's canvas (its tiles' bounding box in
+//! design pixels, see `layout`); the whole canvas is scaled as one.
 
-/// The tallest variant (Sidecar) in mockup pixels. Fitting against the
-/// tallest keeps the scale steady when the variant changes.
+/// The single-widget canvas: the tallest time + weather variant (Sidecar)
+/// in mockup pixels. Single-widget layouts are this size whatever their
+/// variant, which keeps the scale steady when switching between them.
+#[cfg(test)]
 pub const STAGE_WIDTH: f32 = 604.0;
+#[cfg(test)]
 pub const STAGE_HEIGHT: f32 = 748.0;
 
 /// Largest effective scale. Past this the widget stops growing and the
@@ -33,20 +39,29 @@ const WIDTH_SHARE: f32 = 0.92;
 /// below it the layout itself breaks down.
 const MIN_SCALE: f32 = 0.25;
 
+/// Design-pixel size of what is being fitted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Canvas {
+    pub width: f32,
+    pub height: f32,
+}
+
 /// Stage scale in effective pixels for a screen of the given effective size.
-pub fn effective_scale(width: f32, height: f32) -> f32 {
+pub fn effective_scale(width: f32, height: f32, canvas: Canvas) -> f32 {
+    let canvas_w = canvas.width.max(1.0);
+    let canvas_h = canvas.height.max(1.0);
     let t = ((height - SHORT_SCREEN) / (TALL_SCREEN - SHORT_SCREEN)).clamp(0.0, 1.0);
     let height_share = SHORT_HEIGHT_SHARE + (TALL_HEIGHT_SHARE - SHORT_HEIGHT_SHARE) * t;
-    let fit_height = height * height_share / STAGE_HEIGHT;
-    let fit_width = width * WIDTH_SHARE / STAGE_WIDTH;
+    let fit_height = height * height_share / canvas_h;
+    let fit_width = width * WIDTH_SHARE / canvas_w;
     fit_height.min(fit_width).min(MAX_SCALE).max(MIN_SCALE)
 }
 
 /// The Slint scale factor for a window of `width` x `height` physical
 /// pixels on a monitor whose Windows display scale is `system_scale`.
-pub fn window_scale(width: f32, height: f32, system_scale: f32) -> f32 {
+pub fn window_scale(width: f32, height: f32, system_scale: f32, canvas: Canvas) -> f32 {
     let system_scale = if system_scale.is_finite() && system_scale > 0.0 { system_scale } else { 1.0 };
-    effective_scale(width / system_scale, height / system_scale) * system_scale
+    effective_scale(width / system_scale, height / system_scale, canvas) * system_scale
 }
 
 #[cfg(test)]
@@ -75,6 +90,44 @@ mod tests {
         Display { name: "27\" portrait 1440x2560 @150%", width: 1440.0, height: 2560.0, scale: 1.5 },
         Display { name: "10\" portrait 800x1280 @100%", width: 800.0, height: 1280.0, scale: 1.0 },
     ];
+
+    const SINGLE: Canvas = Canvas { width: STAGE_WIDTH, height: STAGE_HEIGHT };
+
+    fn window_scale(width: f32, height: f32, system_scale: f32) -> f32 {
+        super::window_scale(width, height, system_scale, SINGLE)
+    }
+
+    fn effective_scale(width: f32, height: f32) -> f32 {
+        super::effective_scale(width, height, SINGLE)
+    }
+
+    #[test]
+    fn every_builtin_layout_fits_every_display() {
+        for layout in crate::layout::builtins() {
+            let rect = layout.canvas();
+            let canvas = Canvas { width: rect.width, height: rect.height };
+            for display in &DISPLAYS {
+                let slint = super::window_scale(display.width, display.height, display.scale, canvas);
+                let effective = slint / display.scale;
+                let what = format!("{} on {}", layout.id, display.name);
+                assert!(canvas.width * slint <= display.width * 0.98, "{what}: too wide");
+                assert!(canvas.height * slint <= display.height * 0.98, "{what}: too tall");
+                // Multi-widget layouts are wider than they are tall; only a
+                // portrait 10" tablet pushes them below the legible band.
+                let portrait = display.height > display.width;
+                let floor = if portrait && canvas.width > STAGE_WIDTH { 0.6 } else { 0.75 };
+                assert!(effective >= floor, "{what}: effective scale {effective}");
+            }
+        }
+    }
+
+    #[test]
+    fn single_widget_layouts_keep_the_original_scale() {
+        for layout in crate::layout::builtins().iter().filter(|layout| layout.tiles.len() == 1) {
+            let rect = layout.canvas();
+            assert_eq!(Canvas { width: rect.width, height: rect.height }, SINGLE, "{}", layout.id);
+        }
+    }
 
     #[test]
     fn stage_fits_and_stays_in_a_legible_band_on_real_displays() {

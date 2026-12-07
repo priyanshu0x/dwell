@@ -1,0 +1,114 @@
+//! The tray icon and its menu: show, the Layout submenu, editing layouts,
+//! settings problems, start at login, about, quit.
+
+use crate::{host, settings::store, win, App, Tray, TrayLayout};
+use slint::{ModelRc, VecModel};
+use std::rc::Rc;
+
+pub fn install(app: &Rc<App>) -> Result<(), slint::PlatformError> {
+    let tray = Tray::new()?;
+    let weak = || Rc::downgrade(app);
+
+    tray.on_show({
+        let app = weak();
+        move || {
+            if let Some(app) = app.upgrade() {
+                crate::show_dashboard(&app);
+            }
+        }
+    });
+    tray.on_set_layout({
+        let app = weak();
+        move |id| {
+            if let Some(app) = app.upgrade() {
+                host::choose_layout(&app, &id);
+                // The click toggled the item's own checkmark; restore truth.
+                sync(&app);
+            }
+        }
+    });
+    tray.on_edit_layouts({
+        let app = weak();
+        move || {
+            if let Some(app) = app.upgrade() {
+                edit_layouts(&app);
+            }
+        }
+    });
+    tray.on_open_settings({
+        let app = weak();
+        move || {
+            if let Some(app) = app.upgrade() {
+                win::open_in_editor(&app.settings_path);
+            }
+        }
+    });
+    tray.on_toggle_start_at_login({
+        let app = weak();
+        move || {
+            win::set_start_at_login(!win::start_at_login_enabled());
+            if let Some(app) = app.upgrade() {
+                sync(&app);
+            }
+        }
+    });
+    tray.on_about(win::show_about);
+    tray.on_quit(|| {
+        let _ = slint::quit_event_loop();
+    });
+
+    *app.tray.borrow_mut() = Some(tray);
+    sync(app);
+    Ok(())
+}
+
+/// Menu state always reflects real state: the layout on screen, the
+/// settings problems and the actual registry entry.
+pub fn sync(app: &Rc<App>) {
+    let tray = app.tray.borrow();
+    let Some(tray) = tray.as_ref() else {
+        return;
+    };
+    let shown = app.shown_layout.borrow();
+    let layouts: Vec<TrayLayout> = app
+        .config
+        .borrow()
+        .layouts
+        .iter()
+        .map(|entry| TrayLayout {
+            id: entry.layout.id.as_str().into(),
+            name: entry.layout.name.as_str().into(),
+            active: entry.layout.id == *shown,
+        })
+        .collect();
+    tray.set_layouts(ModelRc::new(VecModel::from(layouts)));
+    tray.set_status(host::tray_status(app).into());
+    tray.set_problem(host::tray_problem(app).into());
+    tray.set_start_at_login(win::start_at_login_enabled());
+}
+
+/// Makes the layout on screen editable and opens settings.json. A built-in
+/// is copied into the file first (same id, so the copy replaces it;
+/// deleting the copy restores the original).
+fn edit_layouts(app: &Rc<App>) {
+    if !app.persist {
+        return;
+    }
+    if !app.settings_path.exists() {
+        let _ = store::write_new(&app.settings_path, &app.config.borrow().settings);
+    }
+    if !app.file_invalid.get() {
+        if let Some(layout) = host::shown_entry_needs_copy(app) {
+            let copied = store::patch(&app.settings_path, |root| {
+                let layouts = root.entry("layouts").or_insert_with(|| serde_json::Value::Array(Vec::new()));
+                if let (Some(list), Ok(value)) = (layouts.as_array_mut(), serde_json::to_value(&layout)) {
+                    list.push(value);
+                }
+            });
+            if copied.is_ok() {
+                host::reload_settings_if_changed(app);
+            }
+        }
+    }
+    win::open_in_editor(&app.settings_path);
+}

@@ -1,0 +1,750 @@
+// Time + weather widget, ported from mockups/combined-widget-v2. Each
+// variant has a fixed mockup size and is centred in its tile.
+
+import { T, HostApi, Mono, PulseDot, Panel, Topbar } from "../widget_api.slint";
+
+export struct WeatherData {
+    live: bool,
+    temp: string,
+    condition: string,
+    quiet: string,
+    feels: string,
+    humidity: string,
+    wind: string,
+    visibility: string,
+    source: string,
+    details: string,
+    subtitle: string,
+    sync: string,
+    kind: int,
+}
+
+export struct ForecastDay {
+    name: string,
+    high: string,
+    low: string,
+    kind: int,
+    today: bool,
+}
+
+// Weather icon kinds, shared with weather.rs.
+// 0 sun · 1 partly cloudy · 2 cloud · 3 fog · 4 rain · 5 snow · 6 thunder
+
+// Filled by src/widgets/time_weather. One instance serves every tile of this
+// widget: there is one location, so all tiles show the same data.
+export global TimeWeatherView {
+    in property <string> time: "00:00";
+    // 1.0 for a five-glyph "HH:MM"; smaller when seconds / AM-PM widen the text.
+    in property <float> time-fit: 1.0;
+    in property <string> weekday: "";
+    in property <string> date: "";
+    in property <string> date-pretty: "";
+    in property <bool> show-date: true;
+    in property <string> place: "";
+    in property <string> zone-short: "";
+    in property <string> zone-long: "";
+    in property <WeatherData> weather;
+    in property <[ForecastDay]> days;
+    in property <string> status: "";
+}
+
+// ── weather icons ───────────────────────────────────────────────────
+
+component SunIcon inherits Rectangle {
+    width: 38px;
+    height: 38px;
+    Rectangle {
+        border-radius: 19px;
+        background: @radial-gradient(circle 19px, #ffd46d 0%, #ffd46d 44%, #ff913e 48%, #ff913e 100%);
+        drop-shadow-blur: 22px;
+        drop-shadow-color: #f7b35d6b;
+    }
+    Rectangle {
+        x: 32px;
+        y: -2px;
+        width: 6px;
+        height: 6px;
+        border-radius: 1.5px;
+        background: #f7b35dc2;
+        transform-rotation: 45deg;
+    }
+}
+
+component CloudShape inherits Rectangle {
+    in property <color> a: T.rain;
+    in property <color> b: T.rain2;
+    width: 46px;
+    height: 34px;
+    Rectangle { x: 3px; y: 11px; width: 18px; height: 18px; border-radius: 9px; background: a; }
+    Rectangle { x: 25px; y: 11px; width: 18px; height: 18px; border-radius: 9px; background: a; }
+    Rectangle { x: 12px; y: 3px; width: 22px; height: 22px; border-radius: 11px; background: b; }
+    Rectangle {
+        x: 8px;
+        y: 15px;
+        width: 30px;
+        height: 12px;
+        border-radius: 6px;
+        background: @linear-gradient(90deg, a 0%, b 100%);
+    }
+}
+
+component RainIcon inherits Rectangle {
+    width: 46px;
+    height: 38px;
+    CloudShape { x: 0px; y: 0px; }
+    Rectangle { x: 12px; y: 28px; width: 3px; height: 10px; border-radius: 1.5px; background: #a9dfade0; }
+    Rectangle { x: 22px; y: 25px; width: 3px; height: 13px; border-radius: 1.5px; background: #a9dfade0; }
+    Rectangle { x: 33px; y: 28px; width: 3px; height: 10px; border-radius: 1.5px; background: #a9dfade0; }
+}
+
+component SnowIcon inherits Rectangle {
+    width: 46px;
+    height: 38px;
+    CloudShape { x: 0px; y: 0px; a: #8f9bb8; b: #c3cbe0; }
+    Rectangle { x: 11px; y: 31px; width: 5px; height: 5px; border-radius: 2.5px; background: #f6f7f9; }
+    Rectangle { x: 21px; y: 33px; width: 5px; height: 5px; border-radius: 2.5px; background: #f6f7f9; }
+    Rectangle { x: 31px; y: 31px; width: 5px; height: 5px; border-radius: 2.5px; background: #f6f7f9; }
+}
+
+component ThunderIcon inherits Rectangle {
+    width: 46px;
+    height: 38px;
+    CloudShape { x: 0px; y: 0px; a: #6a6fd6; b: #9a68c2; }
+    Path {
+        x: 17px;
+        y: 22px;
+        width: 12px;
+        height: 16px;
+        viewbox-width: 12;
+        viewbox-height: 16;
+        commands: "M 7 0 L 1 9 L 5 9 L 4 16 L 11 6 L 7 6 Z";
+        fill: T.amber;
+    }
+}
+
+component CloudIcon inherits Rectangle {
+    width: 46px;
+    height: 38px;
+    CloudShape { x: 0px; y: 2px; a: #7d879d; b: #a7afc2; }
+}
+
+component PartlyIcon inherits Rectangle {
+    width: 46px;
+    height: 38px;
+    Rectangle {
+        x: 22px;
+        y: 0px;
+        width: 22px;
+        height: 22px;
+        border-radius: 11px;
+        background: @radial-gradient(circle 11px, #ffd46d 0%, #ffd46d 44%, #ff913e 48%, #ff913e 100%);
+        drop-shadow-blur: 14px;
+        drop-shadow-color: #f7b35d6b;
+    }
+    CloudShape { x: 0px; y: 4px; a: #7d879d; b: #a7afc2; }
+}
+
+component FogMark inherits Rectangle {
+    width: 132px;
+    height: 44px;
+    Rectangle { x: 0px; y: 4px; width: 78px; height: 4px; border-radius: 2px; background: #a9dfadc7; }
+    Rectangle { x: 0px; y: 18px; width: 122px; height: 4px; border-radius: 2px; background: #a9dfadc7; opacity: 0.52; }
+    Rectangle { x: 0px; y: 32px; width: 62px; height: 4px; border-radius: 2px; background: #a9dfadc7; opacity: 0.34; }
+}
+
+component WeatherIcon inherits Rectangle {
+    in property <int> kind;
+    width: 46px;
+    height: 38px;
+    if kind == 0: SunIcon { }
+    if kind == 1: PartlyIcon { }
+    if kind == 2: CloudIcon { }
+    if kind == 3: Rectangle {
+        Rectangle { x: 6px; y: 9px; width: 22px; height: 3px; border-radius: 1.5px; background: #a9dfadc7; }
+        Rectangle { x: 6px; y: 17px; width: 34px; height: 3px; border-radius: 1.5px; background: #a9dfad85; }
+        Rectangle { x: 6px; y: 25px; width: 18px; height: 3px; border-radius: 1.5px; background: #a9dfad57; }
+    }
+    if kind == 4: RainIcon { }
+    if kind == 5: SnowIcon { }
+    if kind == 6: ThunderIcon { }
+}
+
+// The hero "weather mark": fog keeps the mockup's three bars, everything
+// else shows the condition icon in the same slot.
+component WeatherMark inherits Rectangle {
+    in property <int> kind;
+    in property <bool> live: true;
+    width: 132px;
+    height: 44px;
+    opacity: live ? 1 : 0.4;
+    if kind == 3: FogMark { x: 0px; y: 0px; }
+    if kind != 3: WeatherIcon {
+        x: 5px;
+        y: 3px;
+        kind: root.kind;
+        transform-scale: 1.2;
+    }
+}
+
+// ── shared pieces ───────────────────────────────────────────────────
+
+component Shell inherits Rectangle {
+    in property <bool> blue: false;
+    width: 604px;
+    Panel {
+        blue: root.blue;
+        @children
+        if TimeWeatherView.status != "": Text {
+            x: 22px;
+            y: parent.height - 18px;
+            text: TimeWeatherView.status;
+            color: T.amber;
+            font-size: 10px;
+            font-family: T.sans;
+        }
+    }
+}
+
+component DateRow inherits HorizontalLayout {
+    in property <string> quiet;
+    alignment: start;
+    spacing: 14px;
+    if TimeWeatherView.show-date: Mono {
+        text: TimeWeatherView.weekday;
+        font-size: 16px;
+        font-weight: 700;
+        letter-spacing: 2.56px;
+        vertical-alignment: bottom;
+    }
+    if TimeWeatherView.show-date: Mono {
+        text: TimeWeatherView.date;
+        font-size: 16px;
+        font-weight: 700;
+        letter-spacing: 2.56px;
+        vertical-alignment: bottom;
+    }
+    Mono {
+        text: root.quiet;
+        color: T.faint;
+        font-size: 14px;
+        font-weight: 500;
+        letter-spacing: 0.56px;
+        vertical-alignment: bottom;
+    }
+}
+
+component DayCell inherits Rectangle {
+    in property <ForecastDay> day;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+    height: 126px;
+    card := Rectangle {
+        y: ta.has-hover ? -2px : 0px;
+        animate y { duration: 200ms; }
+        border-radius: 14px;
+        background: day.today ? #a9dfad14 : #05050757;
+        drop-shadow-blur: day.today ? 20px : 0px;
+        drop-shadow-color: day.today ? #a9dfad33 : transparent;
+        if day.today: Rectangle {
+            border-radius: 14px;
+            background: @radial-gradient(circle 90px at parent.width / 2 0px, #a9dfad24 0%, #a9dfad00 72%);
+        }
+        Rectangle {
+            border-radius: 14px;
+            border-width: 1px;
+            border-color: day.today ? #a9dfad75 : (ta.has-hover ? #969dad47 : T.stroke-line);
+            animate border-color { duration: 200ms; }
+        }
+        Mono {
+            y: 14px;
+            text: day.name;
+            color: day.today ? T.mint : T.muted;
+            font-size: 10px;
+            letter-spacing: 2.2px;
+            horizontal-alignment: center;
+        }
+        WeatherIcon {
+            y: 40px;
+            kind: day.kind;
+        }
+        HorizontalLayout {
+            y: parent.height - 13px - self.height;
+            height: 22px;
+            alignment: center;
+            spacing: 8px;
+            Text {
+                text: day.high;
+                font-family: T.mono;
+                font-weight: 700;
+                font-size: 18px;
+                color: T.text-strong;
+                vertical-alignment: bottom;
+            }
+            Text {
+                text: day.low;
+                font-family: T.mono;
+                font-size: 14px;
+                color: T.faint;
+                vertical-alignment: bottom;
+            }
+        }
+    }
+    ta := TouchArea { }
+}
+
+component ForecastRow inherits HorizontalLayout {
+    spacing: 10px;
+    for d in TimeWeatherView.days: DayCell { day: d; }
+}
+
+component Metric inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+    min-height: 66px;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: T.stroke-line;
+    background: #ffffff05;
+    Mono {
+        x: 14px;
+        y: 12px;
+        text: root.label;
+        font-size: 9.5px;
+        letter-spacing: 2.66px;
+    }
+    Text {
+        x: 14px;
+        y: 32px;
+        text: root.value;
+        font-family: T.sans;
+        font-size: 21px;
+        font-weight: 600;
+        color: T.text-strong;
+    }
+}
+
+// ── SIDECAR · default combined ──────────────────────────────────────
+
+component Sidecar inherits Shell {
+    height: 748px;
+    VerticalLayout {
+        padding-top: 24px;
+        padding-left: 22px;
+        padding-right: 22px;
+        padding-bottom: 22px;
+        spacing: 18px;
+        Topbar {
+            eyebrow: "TIME + WEATHER";
+            place: TimeWeatherView.place;
+        }
+        HorizontalLayout {
+            height: 198px;
+            spacing: 20px;
+            Rectangle {
+                horizontal-stretch: 1;
+                preferred-width: 0px;
+                // Impact digits with CSS line-height 0.84: the glyph box is
+                // taller than the slot, so centre it by hand.
+                time := Text {
+                    x: 0px;
+                    y: (parent.height - 24px - 20px - self.font-size * 0.84) / 2 + (self.font-size * 0.84 - self.height) / 2;
+                    text: TimeWeatherView.time;
+                    font-family: "Impact";
+                    font-size: 158px * TimeWeatherView.time-fit;
+                    letter-spacing: 1.58px * TimeWeatherView.time-fit;
+                    color: #f1f1f1;
+                }
+                DateRow {
+                    x: 0px;
+                    y: (parent.height - 24px - 20px - time.font-size * 0.84) / 2 + time.font-size * 0.84 + 24px;
+                    height: 20px;
+                    quiet: TimeWeatherView.weather.quiet;
+                }
+            }
+            Rectangle {
+                width: 184px;
+                border-radius: 16px;
+                background: @linear-gradient(180deg, #a9dfad14 0%, #ffffff05 100%);
+                Rectangle {
+                    border-radius: 16px;
+                    background: @radial-gradient(circle 247px at 147px 0px, #a9dfad33 0%, #a9dfad00 70%);
+                }
+                Rectangle {
+                    border-radius: 16px;
+                    border-width: 1px;
+                    border-color: #a9dfad3d;
+                }
+                WeatherMark {
+                    x: 18px;
+                    y: 18px;
+                    kind: TimeWeatherView.weather.kind;
+                    live: TimeWeatherView.weather.live;
+                }
+                temp := Text {
+                    x: 18px;
+                    y: parent.height - 18px - 20px - 12px - 86px + (86px - self.height) / 2;
+                    text: TimeWeatherView.weather.temp;
+                    font-family: T.sans;
+                    font-weight: 300;
+                    font-size: TimeWeatherView.weather.temp.character-count > 3 ? 72px : 100px;
+                    letter-spacing: -3.5px;
+                    color: TimeWeatherView.weather.live ? T.mint : T.text;
+                }
+                Text {
+                    x: 18px;
+                    y: parent.height - 18px - self.height;
+                    width: parent.width - 36px;
+                    text: TimeWeatherView.weather.condition;
+                    font-family: T.sans;
+                    font-size: 17px;
+                    color: T.muted;
+                    overflow: elide;
+                }
+            }
+        }
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 10px;
+            Metric { label: "FEELS"; value: TimeWeatherView.weather.feels; }
+            Metric { label: "HUMIDITY"; value: TimeWeatherView.weather.humidity; }
+            Metric { label: "WIND"; value: TimeWeatherView.weather.wind; }
+        }
+        if TimeWeatherView.days.length > 0: ForecastRow { }
+    }
+}
+
+// ── CONSOLE · developer variant ─────────────────────────────────────
+
+component DevMetric inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+    border-radius: 11px;
+    border-width: 1px;
+    border-color: T.stroke-line;
+    background: #ffffff05;
+    Mono {
+        x: 12px;
+        y: 12px;
+        text: root.label;
+        color: T.faint;
+        font-size: 9.5px;
+        letter-spacing: 1.71px;
+    }
+    Text {
+        x: 12px;
+        y: 34px;
+        width: parent.width - 20px;
+        text: root.value;
+        font-family: T.mono;
+        font-size: 15px;
+        font-weight: 700;
+        letter-spacing: 0.15px;
+        color: T.text;
+        overflow: elide;
+    }
+}
+
+component ConsoleDay inherits Rectangle {
+    in property <ForecastDay> day;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+    height: 96px;
+    border-radius: 14px;
+    background: day.today ? #0505075c : #05050757;
+    if day.today: Rectangle {
+        border-radius: 14px;
+        background: @linear-gradient(180deg, #8ab4ff24 0%, #a9dfad0b 100%);
+    }
+    Rectangle {
+        border-radius: 14px;
+        border-width: 1px;
+        border-color: day.today ? #8ab4ff75 : T.stroke-line;
+    }
+    Mono {
+        x: 12px;
+        y: 12px;
+        text: day.name;
+        color: day.today ? T.text : T.muted;
+        font-size: 10.5px;
+        font-weight: day.today ? 700 : 400;
+        letter-spacing: 1.89px;
+    }
+    HorizontalLayout {
+        x: 12px;
+        y: parent.height - 12px - self.height;
+        height: 24px;
+        alignment: start;
+        spacing: 8px;
+        Text {
+            text: day.high;
+            font-family: T.mono;
+            font-weight: 700;
+            font-size: 22px;
+            color: T.mint;
+            vertical-alignment: bottom;
+        }
+        Text {
+            text: day.low;
+            font-family: T.mono;
+            font-size: 13px;
+            color: T.faint;
+            vertical-alignment: bottom;
+        }
+    }
+}
+
+component Console inherits Shell {
+    blue: true;
+    height: 670px;
+    VerticalLayout {
+        padding-top: 24px;
+        padding-left: 22px;
+        padding-right: 22px;
+        padding-bottom: 22px;
+        spacing: 16px;
+        Rectangle {
+            height: 51px;
+            Topbar {
+                y: 0px;
+                eyebrow: "SYSTEM VIEW";
+                place: TimeWeatherView.place + " · " + TimeWeatherView.zone-short;
+                tint: T.blue;
+                glow: #8db5ff80;
+            }
+            Rectangle {
+                y: parent.height - 1px;
+                height: 1px;
+                background: T.stroke-line;
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: 14px;
+            background: #0505075c;
+            Rectangle {
+                border-radius: 14px;
+                background: @linear-gradient(180deg, #ffffff0a 0%, #ffffff04 100%);
+            }
+            Rectangle {
+                border-radius: 14px;
+                border-width: 1px;
+                border-color: T.stroke-line;
+            }
+            VerticalLayout {
+                padding: 18px;
+                spacing: 14px;
+                HorizontalLayout {
+                    vertical-stretch: 1;
+                    spacing: 16px;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        preferred-width: 0px;
+                        Mono {
+                            x: 0px;
+                            y: 0px;
+                            text: "LOCAL TIME";
+                            color: T.faint;
+                            font-size: 10.5px;
+                            letter-spacing: 2.31px;
+                        }
+                        ctime := Text {
+                            x: -4px;
+                            y: 26px + (self.font-size * 0.92 - self.height) / 2;
+                            text: TimeWeatherView.time;
+                            font-family: T.mono;
+                            font-weight: 800;
+                            font-size: 132px * TimeWeatherView.time-fit;
+                            letter-spacing: -9.9px * TimeWeatherView.time-fit;
+                            color: #f5f6f8;
+                        }
+                        PulseDot {
+                            x: 0px;
+                            y: 26px + ctime.font-size * 0.92 + 10px + 6px;
+                            tint: T.blue;
+                            glow: #8db5ff8c;
+                        }
+                        Mono {
+                            x: 13px;
+                            y: 26px + ctime.font-size * 0.92 + 10px;
+                            width: parent.width - 13px;
+                            text: (TimeWeatherView.show-date ? TimeWeatherView.date-pretty + "  ·  " : "") + TimeWeatherView.weather.sync;
+                            font-size: 12.5px;
+                            letter-spacing: 0.25px;
+                            overflow: elide;
+                        }
+                    }
+                    Rectangle {
+                        width: 178px;
+                        border-radius: 12px;
+                        border-width: 1px;
+                        border-color: T.stroke-line;
+                        background: #ffffff06;
+                        Mono {
+                            x: 14px;
+                            y: 14px;
+                            text: "WEATHER";
+                            color: T.faint;
+                            font-size: 10.5px;
+                            letter-spacing: 2.31px;
+                        }
+                        ctemp := Text {
+                            x: 12px;
+                            y: 40px + (72px - self.height) / 2;
+                            text: TimeWeatherView.weather.temp;
+                            font-family: T.mono;
+                            font-weight: 700;
+                            font-size: TimeWeatherView.weather.temp.character-count > 3 ? 60px : 80px;
+                            letter-spacing: -3.2px;
+                            color: TimeWeatherView.weather.live ? T.mint : T.text;
+                        }
+                        pill := Rectangle {
+                            x: 14px;
+                            y: 124px;
+                            width: min(parent.width - 28px, pill-text.preferred-width + 44px);
+                            height: 28px;
+                            border-radius: 14px;
+                            border-width: 1px;
+                            border-color: #a9dfad47;
+                            background: #a9dfad14;
+                            Rectangle {
+                                x: 12px;
+                                width: 8px;
+                                height: 8px;
+                                border-radius: 4px;
+                                background: TimeWeatherView.weather.live ? T.mint : T.faint;
+                                drop-shadow-blur: 12px;
+                                drop-shadow-color: TimeWeatherView.weather.live ? T.mint-glow : transparent;
+                            }
+                            pill-text := Text {
+                                x: 28px;
+                                width: parent.width - 40px;
+                                text: TimeWeatherView.weather.condition;
+                                font-family: T.mono;
+                                font-weight: 700;
+                                font-size: 12px;
+                                letter-spacing: 0.96px;
+                                color: T.text;
+                                overflow: elide;
+                            }
+                        }
+                        Mono {
+                            x: 14px;
+                            y: 162px;
+                            width: parent.width - 28px;
+                            text: TimeWeatherView.weather.details;
+                            font-size: 12.5px;
+                            letter-spacing: 0.25px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    height: 124px;
+                    spacing: 8px;
+                    DevMetric { label: "HUMIDITY"; value: TimeWeatherView.weather.humidity; }
+                    DevMetric { label: "WIND"; value: TimeWeatherView.weather.wind; }
+                    DevMetric { label: "VISIBILITY"; value: TimeWeatherView.weather.visibility; }
+                    DevMetric { label: "SOURCE"; value: TimeWeatherView.weather.source; }
+                }
+            }
+        }
+        if TimeWeatherView.days.length > 0: HorizontalLayout {
+            spacing: 8px;
+            for d in TimeWeatherView.days: ConsoleDay { day: d; }
+        }
+    }
+}
+
+// ── CLOCK-ONLY ──────────────────────────────────────────────────────
+
+component ClockOnly inherits Shell {
+    height: 580px;
+    VerticalLayout {
+        padding-top: 24px;
+        padding-left: 22px;
+        padding-right: 22px;
+        padding-bottom: 22px;
+        spacing: 18px;
+        Topbar {
+            eyebrow: "TIME · " + TimeWeatherView.place;
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            Text {
+                text: TimeWeatherView.time;
+                font-family: "Impact";
+                font-size: 200px * TimeWeatherView.time-fit;
+                letter-spacing: 2px * TimeWeatherView.time-fit;
+                color: #f1f1f1;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        DateRow {
+            height: 20px;
+            quiet: TimeWeatherView.zone-long;
+        }
+    }
+}
+
+// ── WEATHER-ONLY ────────────────────────────────────────────────────
+
+component WeatherOnly inherits Shell {
+    height: 640px;
+    VerticalLayout {
+        padding-top: 24px;
+        padding-left: 22px;
+        padding-right: 22px;
+        padding-bottom: 22px;
+        spacing: 18px;
+        Topbar {
+            eyebrow: "WEATHER · " + TimeWeatherView.place;
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            wtemp := Text {
+                x: 0px;
+                y: (parent.height - 146px - 16px - 24px) / 2 + (146px - self.height) / 2;
+                text: TimeWeatherView.weather.temp;
+                font-family: T.sans;
+                font-weight: 400;
+                font-size: 174px;
+                letter-spacing: -6.1px;
+                color: TimeWeatherView.weather.live ? T.mint : T.text;
+            }
+            Text {
+                x: 0px;
+                y: (parent.height - 146px - 16px - 24px) / 2 + 146px + 16px;
+                width: parent.width;
+                text: TimeWeatherView.weather.subtitle;
+                font-family: T.sans;
+                font-size: 18px;
+                color: T.muted;
+                overflow: elide;
+            }
+            WeatherMark {
+                x: parent.width - 30px - 168px;
+                y: (parent.height - self.height) / 2;
+                kind: TimeWeatherView.weather.kind;
+                live: TimeWeatherView.weather.live;
+                transform-scale: 1.18;
+            }
+        }
+        if TimeWeatherView.days.length > 0: ForecastRow { }
+    }
+}
+
+// The tile: the chosen variant at its natural size, centred in whatever
+// rectangle the host gives it (at least the variant's minimum).
+// variant: 0 sidecar · 1 console · 2 clock · 3 weather (SPEC order).
+export component TimeWeatherTile inherits Rectangle {
+    in property <int> variant;
+    if variant == 0: Sidecar { }
+    if variant == 1: Console { }
+    if variant == 2: ClockOnly { }
+    if variant == 3: WeatherOnly { }
+}
