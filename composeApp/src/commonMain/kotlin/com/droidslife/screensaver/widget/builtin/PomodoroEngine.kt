@@ -47,6 +47,18 @@ object PomodoroEngine {
             paused = false,
         )
 
+    /**
+     * Device locked: stop work time, but let breaks (rest) keep running.
+     * Only a running Work phase pauses; everything else passes through, and
+     * unlocking never auto-resumes — the user resumes explicitly.
+     */
+    fun onDeviceLocked(state: PomodoroState, locked: Boolean): PomodoroState =
+        if (locked && state.phase == PomodoroPhase.Work && !state.paused) {
+            state.copy(paused = true)
+        } else {
+            state
+        }
+
     /** No-op on Idle; otherwise flips the paused flag. */
     fun pauseResume(state: PomodoroState): PomodoroState =
         if (state.phase == PomodoroPhase.Idle) state else state.copy(paused = !state.paused)

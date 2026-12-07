@@ -105,6 +105,31 @@ class PomodoroEngineTest {
     }
 
     @Test
+    fun deviceLockPausesRunningWork() {
+        val work = PomodoroEngine.start(PomodoroState(), S).copy(remainingSeconds = 123)
+        val s = PomodoroEngine.onDeviceLocked(work, locked = true)
+        assertTrue(s.paused)
+        assertEquals(PomodoroPhase.Work, s.phase)
+        assertEquals(123, s.remainingSeconds)
+    }
+
+    @Test
+    fun deviceLockLeavesBreaksIdleAndUnlockedAlone() {
+        val brk = PomodoroState(phase = PomodoroPhase.ShortBreak, remainingSeconds = 60)
+        assertEquals(brk, PomodoroEngine.onDeviceLocked(brk, locked = true))
+        val idle = PomodoroState()
+        assertEquals(idle, PomodoroEngine.onDeviceLocked(idle, locked = true))
+        val work = PomodoroEngine.start(PomodoroState(), S)
+        assertEquals(work, PomodoroEngine.onDeviceLocked(work, locked = false))
+    }
+
+    @Test
+    fun deviceLockKeepsAlreadyPausedWorkPaused() {
+        val paused = PomodoroEngine.start(PomodoroState(), S).copy(paused = true)
+        assertEquals(paused, PomodoroEngine.onDeviceLocked(paused, locked = true))
+    }
+
+    @Test
     fun idlePhaseCompletionIsNoOp() {
         val t = PomodoroEngine.complete(PomodoroState(), S)
         assertEquals(PomodoroPhase.Idle, t.state.phase)

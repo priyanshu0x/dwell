@@ -35,6 +35,7 @@ import com.droidslife.screensaver.di.initKoin
 import com.droidslife.screensaver.settings.SettingsViewModel
 import com.droidslife.screensaver.ui.DwellIconLoader
 import com.droidslife.screensaver.ui.LinuxWindowManagerHints
+import com.droidslife.screensaver.widget.builtin.PomodoroVisibility
 import com.droidslife.screensaver.widget.host.WidgetRegistry
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.Dispatchers
@@ -205,6 +206,12 @@ private fun ApplicationScope.runDwellContent(
                 onQuit = { exitApplication() },
             )
         }
+    }
+
+    // Pomodoro must not auto-burn a fresh Work phase while the dashboard
+    // is open (idle auto-show) — the widget holds it paused instead.
+    LaunchedEffect(dashboardVisible) {
+        PomodoroVisibility.dashboardOpen = dashboardVisible
     }
 
     LaunchedEffect(keepRunningInTray, settings.idleTimeoutSeconds, settings.suppressWhenFullscreen) {

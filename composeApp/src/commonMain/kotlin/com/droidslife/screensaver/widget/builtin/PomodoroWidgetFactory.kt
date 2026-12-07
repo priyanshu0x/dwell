@@ -191,6 +191,16 @@ private class PomodoroWidget(
         persist()
     }
 
+    /** A locked device stops work time; breaks keep running, so the ticker continues. */
+    private fun pauseWorkWhileLocked(): Boolean {
+        if (state.paused || state.phase != PomodoroPhase.Work) return false
+        if (!isDeviceLocked()) return false
+        state = PomodoroEngine.onDeviceLocked(state, locked = true)
+        endEpochMillis = null
+        persist()
+        return true
+    }
+
     private fun skip() { state = PomodoroEngine.skip(state, settings).state; enterRunning() }
 
     private fun reset() {
@@ -219,6 +229,7 @@ private class PomodoroWidget(
         if (state.phase == PomodoroPhase.Idle || state.paused) return
         tickerJob = scope.coroutineScope.launch {
             while (isActive) {
+                if (pauseWorkWhileLocked()) break
                 val end = endEpochMillis ?: break
                 val remaining = ceil((end - nowMs()) / 1000.0).toInt().coerceAtLeast(0)
                 if (remaining <= 0) { onPhaseElapsed(); break }
@@ -237,6 +248,16 @@ private class PomodoroWidget(
         state = transition.state
         if (transition.workCycleCompleted) recordSession(before)
         transition.alert?.let { fire(it) }
+        // A fresh Work phase must not burn while nobody is there to work:
+        // hold it paused when the device is locked or the dashboard (idle
+        // auto-show) is open, so the user resumes it explicitly.
+        val held = holdWorkIfAway(transition.state)
+        if (held != transition.state) {
+            state = held
+            endEpochMillis = null
+            persist()
+            return
+        }
         endEpochMillis = nowMs() + state.remainingSeconds * 1000L
         persist()
         restartTicker()
@@ -249,6 +270,13 @@ private class PomodoroWidget(
     private fun reconcileAfterLoad() {
         if (state.phase == PomodoroPhase.Idle || state.paused) return
         val end = endEpochMillis ?: return
+        val held = holdWorkIfAway(state)
+        if (held != state) {
+            state = held
+            endEpochMillis = null
+            persist()
+            return
+        }
         if (nowMs() >= end) onPhaseElapsed() else restartTicker()
     }
 
@@ -263,6 +291,9 @@ private class PomodoroWidget(
     }
 
     private fun fire(alert: PhaseAlert) {
+        // The OS queues toasts posted while locked and replays the whole pile
+        // on unlock; the live widget is the source of truth, so drop them.
+        if (isDeviceLocked()) return
         firePomodoroAlert(
             PomodoroAlert(
                 title = alert.title,
