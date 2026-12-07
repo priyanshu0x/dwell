@@ -1,9 +1,11 @@
 {
-  "subtitle": "front page · 4 stories",
-  "stories": [
-    { "id": "1", "title": "Show HN: A calm dashboard for idle screens", "points": 412, "comments": 128, "age": "3h", "url": "https://news.ycombinator.com/item?id=1", "hot": true },
-    { "id": "2", "title": "The software renderer that could", "points": 187, "comments": 54, "age": "5h", "url": "https://news.ycombinator.com/item?id=2", "hot": false },
-    { "id": "3", "title": "Why job objects are underrated on Windows", "points": 96, "comments": 31, "age": "7h", "url": "https://news.ycombinator.com/item?id=3", "hot": false },
-    { "id": "4", "title": "Ask HN: What do you show on your second monitor?", "points": 44, "comments": 72, "age": "9h", "url": "https://news.ycombinator.com/item?id=4", "hot": false }
-  ]
+  "hits": [
+    { "objectID": "1", "title": "Show HN: A calm dashboard for idle screens", "url": "https://example.org/calm-dashboard", "points": 412, "num_comments": 128, "created_at_i": 1796623200 },
+    { "objectID": "2", "title": "The software renderer that could", "url": "https://example.org/software-renderer", "points": 187, "num_comments": 54, "created_at_i": 1796616000 },
+    { "objectID": "3", "title": "Why job objects are underrated on Windows", "url": "https://example.org/job-objects", "points": 96, "num_comments": 31, "created_at_i": 1796608800 },
+    { "objectID": "4", "title": "Ask HN: What do you show on your second monitor?", "url": null, "points": 44, "num_comments": null, "created_at_i": 1796605200 }
+  ],
+  "nbHits": 4,
+  "page": 0,
+  "hitsPerPage": 30
 }

@@ -4,9 +4,11 @@
 import { T, Mono, Panel, Topbar } from "../widget_api.slint";
 
 export component PlaceholderTile inherits Rectangle {
+    in property <int> pulse-group;
     in property <string> title;
     Panel {
         Topbar {
+            pulse-group: root.pulse-group;
             x: 22px;
             y: 24px;
             width: parent.width - 44px;

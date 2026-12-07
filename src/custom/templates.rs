@@ -9,6 +9,15 @@ pub struct Template {
 
 pub const TEMPLATES: &[Template] = &[
     Template {
+        name: "url",
+        about: "a list from a JSON API that Dwell fetches itself, no script (no approval needed)",
+        files: &[
+            ("widget.json", include_str!("templates/url/widget.json")),
+            ("widget.slint", include_str!("templates/url/widget.slint")),
+            ("sample.json", include_str!("templates/url/sample.json")),
+        ],
+    },
+    Template {
         name: "list",
         about: "rows of items (time, text, note, link), whole rows only, \"+N more\"",
         files: &[
@@ -85,7 +94,7 @@ mod tests {
     #[test]
     fn names_and_templates() {
         assert_eq!(default_name("github-prs"), "Github prs");
-        assert!(find("list").is_some() && find("kv").is_some() && find("stat").is_some() && find("blank").is_some());
+        assert!(find("url").is_some() && find("list").is_some() && find("kv").is_some() && find("stat").is_some() && find("blank").is_some());
         assert!(find("nope").is_none());
     }
 

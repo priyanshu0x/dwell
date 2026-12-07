@@ -6,16 +6,22 @@
 //! - `manifest`: widget.json
 //! - `fingerprint`: what an approval is tied to
 //! - `runner`: running a widget's command (no shell, job object, limits)
+//! - `http`: the URL source (Dwell fetches JSON itself, hosts enforced)
+//! - `extract`: the manifest's `map`, from a response to the properties
 //! - `mapping`: JSON onto the component's properties
 //! - `slint_rt`: the runtime Slint compiler and the experimental embedding API
 //! - `runtime`: custom tiles on the dashboard
+//! - `repo`: installing and updating widgets from git repositories
 //! - `cli`: `dwell widget ...`
 
 pub mod cli;
+pub mod extract;
 mod fingerprint;
+pub mod http;
 pub mod manifest;
 pub mod mapping;
 pub mod problem;
+mod repo;
 pub mod runner;
 pub mod runtime;
 pub mod slint_rt;
@@ -206,6 +212,21 @@ pub fn parse_output(bytes: &[u8]) -> Result<serde_json::Value, (String, String)>
             "Print only the JSON to standard output: send progress and errors to standard error ([Console]::Error.WriteLine or Write-Error; never Write-Host or Write-Output for messages), and use ConvertTo-Json -Depth 6 so nested data isn't cut off.".into(),
         )
     })
+}
+
+/// The source's JSON through the manifest's `map`, if it has one.
+pub fn reshape(manifest: &Manifest, data: serde_json::Value, hour24: bool) -> Result<serde_json::Value, Vec<extract::MapError>> {
+    match &manifest.map {
+        None => Ok(data),
+        Some(map) => {
+            let (out, errors) = extract::apply(map, &data, &extract::Context::now(hour24));
+            if errors.is_empty() {
+                Ok(out)
+            } else {
+                Err(errors)
+            }
+        }
+    }
 }
 
 /// What a command needs besides its spec: secrets already read from the

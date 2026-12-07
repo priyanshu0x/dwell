@@ -49,6 +49,11 @@ iana-time-zone = "0.1"
 # needed and no bundled TLS stack in the binary.
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
 native-tls = "0.2"
+# `dwell widget install <repository>` reads GitHub/GitLab .tar.gz archives.
+# Both pure Rust: flate2 (on miniz_oxide) is already in the binary through
+# Slint's SVG support; tar is small and new.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+tar = { version = "0.4", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

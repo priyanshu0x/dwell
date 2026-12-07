@@ -23,7 +23,7 @@ the same Windows 11 laptop (1920x1200, release builds):
 | Memory, dashboard visible | ~550 MB | 33 MB |
 | CPU, hidden | — | under 1% of one core |
 | Hotkey to first paint | — | ~0.2-0.3 s |
-| Shipped size | bundled JVM runtime image | one exe (18.2 MB with the runtime Slint compiler for custom widgets; 12.4 MB without) |
+| Shipped size | bundled JVM runtime image | one exe (18.5 MB with the runtime Slint compiler for custom widgets; 12.4 MB without) |
 
 The Kotlin column measures the full app with every widget; the Rust column
 was measured with the time + weather widget only, so the gap will narrow
@@ -262,14 +262,18 @@ calendar, `webcal://` links).
 
 Widgets anyone can add without rebuilding Dwell: a folder in
 `%APPDATA%\Dwell\widgets` (or a folder you choose, such as a git checkout or
-OneDrive) with a `widget.json` manifest, a Slint UI file compiled at run
-time, and usually a script that prints JSON. They use the built-in widgets'
-design tokens and controls, sit in layout tiles as `"custom:<id>"`, and run
-nothing until you press ALLOW on their tile (again after any edit). Secrets
-go to Credential Manager, never the folder.
+OneDrive) with a `widget.json` manifest and a Slint UI file compiled at run
+time. Data usually comes from a URL that Dwell fetches itself (only from the
+hosts in the manifest), reshaped by a declarative `map` in the manifest; a
+PowerShell script that prints JSON covers the rest. They use the built-in
+widgets' design tokens and controls and sit in layout tiles as
+`"custom:<id>"`. A widget that runs a script or sends a secret does nothing
+until you press ALLOW on its tile (again after any edit). Secrets go to
+Credential Manager, never the folder.
 
-`dwell widget new | check | preview --shot | list | install | secret` is the
-toolchain; [`skills/dwell-widget/`](skills/dwell-widget/SKILL.md) teaches an
+`dwell widget new | check | preview --shot | list | install | update | secret`
+is the toolchain (`install` also takes a GitHub or GitLab repository
+address); [`skills/dwell-widget/`](skills/dwell-widget/SKILL.md) teaches an
 AI assistant to go from "make a Dwell widget that shows ..." to a checked
 widget and a screenshot. Examples in [`examples/widgets/`](examples/widgets/).
 Format, data mapping, the `@dwell` Slint API and the safety model (and its
@@ -478,9 +482,11 @@ src/win.rs                  Win32: idle time, hotkey, fullscreen check, Run
                             notifications
 ui/app.slint                the host: window, stage, tray
 src/custom/                 custom widgets: manifest, fingerprint, runner (job
-                            objects, limits), JSON mapping, the runtime Slint
-                            compiler (slint_rt.rs: all experimental API),
-                            tiles on the dashboard, `dwell widget` CLI
+                            objects, limits), URL source (http.rs), the
+                            manifest's map (extract.rs), JSON mapping, the
+                            runtime Slint compiler (slint_rt.rs: all
+                            experimental API), tiles on the dashboard,
+                            repository installs (repo.rs), `dwell widget` CLI
 ui/widget_api.slint         what widgets may use: theme, chrome, HostApi
 ui/custom_api.slint         the public `@dwell` API for custom widgets
 ui/widgets/                 one Slint file per widget, plus the placeholder

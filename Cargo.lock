@@ -934,6 +934,7 @@ name = "dwell"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "flate2",
  "i-slint-compiler",
  "iana-time-zone",
  "native-tls",
@@ -944,6 +945,7 @@ dependencies = [
  "slint-build",
  "slint-interpreter",
  "spin_on",
+ "tar",
  "ureq",
  "windows-sys 0.61.2",
 ]

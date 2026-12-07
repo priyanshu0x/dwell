@@ -5,8 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
-const MAX_FILES: usize = 400;
-const MAX_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_FILES: usize = 400;
+pub const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 /// `skip` is the file source's data file, which may change all day without
 /// being code.

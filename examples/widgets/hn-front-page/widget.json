@@ -2,22 +2,28 @@
   "apiVersion": 1,
   "id": "hn-front-page",
   "name": "Hacker News",
-  "description": "The Hacker News front page from the public Algolia HN API (no key). Click a story to open it; HIDE drops it from the list.",
+  "description": "The Hacker News front page from the public Algolia HN API. Dwell fetches it itself: no key, no script, nothing about you is sent. Click a story to open it.",
   "variants": [
     { "id": "list", "minCols": 8, "minRows": 6 }
   ],
   "source": {
-    "command": "powershell",
-    "args": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "data.ps1"],
-    "timeoutSeconds": 20,
-    "refreshSeconds": 900
+    "url": "https://hn.algolia.com/api/v1/search",
+    "query": { "tags": "front_page", "hitsPerPage": "20" },
+    "refreshSeconds": 900,
+    "timeoutSeconds": 15
   },
-  "network": ["hn.algolia.com"],
-  "actions": {
-    "hide": {
-      "command": "powershell",
-      "args": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "hide.ps1"],
-      "timeoutSeconds": 10
+  "map": {
+    "subtitle": { "path": "/hits", "count": true, "prefix": "front page · ", "suffix": " stories" },
+    "stories": {
+      "each": "/hits",
+      "fields": {
+        "id": "/objectID",
+        "title": "/title",
+        "points": "/points",
+        "comments": { "path": "/num_comments", "default": 0 },
+        "age": { "path": "/created_at_i", "format": "age" },
+        "url": { "path": "/url", "default": "" }
+      }
     }
   },
   "sample": "sample.json"

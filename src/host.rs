@@ -496,6 +496,7 @@ pub fn pump_widgets(app: &Rc<App>, force: bool, full: bool) {
             options: &config.settings.widgets,
             data_dir: &app.data_dir,
             persist: app.persist,
+            hour24: config.settings.clock.hour24,
         };
         let effects = custom.pump(&ui.global::<crate::CustomView>(), &context, force, full);
         let changed = custom.take_changed();

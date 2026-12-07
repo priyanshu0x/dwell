@@ -3,6 +3,8 @@
 //! `Problem` that names the field, says what is wrong and how to fix it, with
 //! a line and column when the key can be found in the text.
 
+use super::extract::DataMap;
+use super::http::UrlSpec;
 use super::problem::{Problem, Severity};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
@@ -16,6 +18,7 @@ pub const DEFAULT_UI: &str = "widget.slint";
 const ID_MAX: usize = 40;
 const MIN_COMMAND_REFRESH: u64 = 10;
 const MIN_FILE_REFRESH: u64 = 2;
+const MIN_URL_REFRESH: u64 = 30;
 const MAX_TIMEOUT: u64 = 120;
 const MAX_STEPS: u32 = 64;
 
@@ -31,11 +34,16 @@ pub struct Manifest {
     pub variants: Vec<Variant>,
     pub source: Source,
     pub secrets: Vec<SecretDecl>,
-    /// Hosts the widget says it contacts. Shown on the approval screen; not enforced.
+    /// Hosts the widget contacts. For a script, a declaration shown on the
+    /// approval screen; for a URL source, the only hosts besides the URL's
+    /// own that a redirect may lead to (enforced).
     pub network: Vec<String>,
     pub actions: Vec<Action>,
     /// Sample output (a JSON file in the folder) for `check --sample` and previews.
     pub sample: Option<String>,
+    /// Picks the properties out of the source's JSON; without it, the JSON's
+    /// top-level keys are the properties.
+    pub map: Option<DataMap>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -52,6 +60,8 @@ pub enum Source {
     /// A JSON file, re-read every `refresh`. Relative paths are in the widget folder.
     File { path: String, refresh: Duration },
     Command { run: CommandSpec, refresh: Duration },
+    /// Dwell fetches JSON over HTTPS itself; runs nothing.
+    Url { request: UrlSpec, refresh: Duration },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -82,6 +92,24 @@ pub struct Action {
 impl Manifest {
     pub fn runs_commands(&self) -> bool {
         matches!(self.source, Source::Command { .. }) || !self.actions.is_empty()
+    }
+
+    /// A URL source that sends no secret runs nothing and can only reach its
+    /// own host, so it needs no more trust than a UI-only widget.
+    pub fn sends_secrets(&self) -> bool {
+        matches!(&self.source, Source::Url { request, .. } if !request.secret_uses().is_empty())
+    }
+
+    /// The user must press ALLOW before anything of it runs or is sent.
+    pub fn needs_approval(&self) -> bool {
+        self.runs_commands() || self.sends_secrets()
+    }
+
+    pub fn url(&self) -> Option<&UrlSpec> {
+        match &self.source {
+            Source::Url { request, .. } => Some(request),
+            _ => None,
+        }
     }
 
     pub fn variant(&self, id: Option<&str>) -> Option<(usize, &Variant)> {
@@ -213,8 +241,8 @@ struct Reader<'a> {
 }
 
 const TOP_KEYS: &[&str] =
-    &["$schema", "apiVersion", "id", "name", "description", "ui", "variants", "source", "secrets", "network", "actions", "sample"];
-const SOURCE_KEYS: &[&str] = &["command", "args", "timeoutSeconds", "refreshSeconds", "file"];
+    &["$schema", "apiVersion", "id", "name", "description", "ui", "variants", "source", "map", "secrets", "network", "actions", "sample"];
+const SOURCE_KEYS: &[&str] = &["command", "args", "timeoutSeconds", "refreshSeconds", "file", "url", "method", "query", "headers", "body"];
 const ACTION_KEYS: &[&str] = &["command", "args", "timeoutSeconds", "refresh"];
 
 impl Reader<'_> {
@@ -345,8 +373,17 @@ impl Reader<'_> {
             self.error("manifest.ui", &["ui"], format!("\"ui\" is \"{ui}\"; it must be a .slint file inside the widget folder"), "Use a relative path such as \"widget.slint\".");
         }
         let variants = self.variants(object.get("variants"));
-        let source = self.source(object.get("source"));
         let secrets = self.secrets(object.get("secrets"));
+        let source = self.source(object.get("source"), &secrets);
+        let map = object.get("map").and_then(|map| {
+            let mut problems = Vec::new();
+            let parsed = super::extract::parse(map, &mut problems);
+            for problem in problems {
+                let at: Vec<&str> = problem.at.iter().map(String::as_str).collect();
+                self.error("manifest.map", &at, problem.message, problem.fix);
+            }
+            parsed
+        });
         let network = self.network(object.get("network"));
         let actions = self.actions(object.get("actions"));
         let sample = self.string(object, "sample", &["sample"], false);
@@ -355,10 +392,22 @@ impl Reader<'_> {
                 self.error("manifest.sample", &["sample"], format!("\"sample\" is \"{sample}\"; it must be a .json file inside the widget folder"), "Use a relative path such as \"sample.json\".");
             }
         }
-        if !secrets.is_empty() && !matches!(source, Source::Command { .. }) && actions.is_empty() {
-            self.warn("manifest.unused-secrets", &["secrets"], "secrets are declared but nothing runs a command to receive them", "Remove \"secrets\", or add a \"source\" with a \"command\".");
+        let used_by_url: Vec<String> = match &source {
+            Source::Url { request, .. } => request.secret_uses().into_iter().map(|used| used.name).collect(),
+            _ => Vec::new(),
+        };
+        let receives_all = matches!(source, Source::Command { .. }) || !actions.is_empty();
+        for secret in &secrets {
+            if !receives_all && !used_by_url.contains(&secret.name) {
+                self.warn(
+                    "manifest.unused-secrets",
+                    &["secrets"],
+                    format!("secret {} is declared but nothing uses it", secret.name),
+                    "Use it in the URL source (e.g. \"headers\": { \"Authorization\": \"Bearer {{secret.NAME}}\" }), or remove it from \"secrets\".",
+                );
+            }
         }
-        Some(Manifest { api_version, id, name, description, ui, variants, source, secrets, network, actions, sample })
+        Some(Manifest { api_version, id, name, description, ui, variants, source, secrets, network, actions, sample, map })
     }
 
     fn variants(&mut self, value: Option<&Value>) -> Vec<Variant> {
@@ -449,7 +498,7 @@ impl Reader<'_> {
         Some(CommandSpec { command, args, timeout: Duration::from_secs(timeout) })
     }
 
-    fn source(&mut self, value: Option<&Value>) -> Source {
+    fn source(&mut self, value: Option<&Value>, secrets: &[SecretDecl]) -> Source {
         let Some(value) = value else {
             return Source::None;
         };
@@ -457,15 +506,45 @@ impl Reader<'_> {
             return Source::None;
         }
         let Some(object) = value.as_object() else {
-            self.error("manifest.source", &["source"], "\"source\" must be an object", "Use { \"command\": \"powershell\", \"args\": [...] } or { \"file\": \"data.json\" }, or leave \"source\" out for a widget with no data.");
+            self.error(
+                "manifest.source",
+                &["source"],
+                "\"source\" must be an object",
+                "Use { \"url\": \"https://...\" }, { \"command\": \"powershell\", \"args\": [...] } or { \"file\": \"data.json\" }, or leave \"source\" out for a widget with no data.",
+            );
             return Source::None;
         };
         self.unknown_keys(object, SOURCE_KEYS, &["source"]);
-        match (object.get("command"), object.get("file")) {
-            (Some(_), Some(_)) => {
-                self.error("manifest.source", &["source"], "\"source\" has both \"command\" and \"file\"", "Keep one: a command that prints JSON, or a JSON file to read.");
-                Source::None
+        let kinds: Vec<&str> = ["url", "command", "file"].into_iter().filter(|key| object.contains_key(*key)).collect();
+        if kinds.len() > 1 {
+            self.error("manifest.source", &["source"], format!("\"source\" has both \"{}\" and \"{}\"", kinds[0], kinds[1]), "Keep one: a URL Dwell fetches, a command that prints JSON, or a JSON file to read.");
+            return Source::None;
+        }
+        if object.contains_key("url") {
+            for key in ["command", "args"] {
+                if object.contains_key(key) {
+                    self.warn("manifest.unused", &["source", key], format!("\"source.{key}\" only applies to commands"), "Remove it.");
+                }
             }
+            let declared: Vec<String> = secrets.iter().map(|secret| secret.name.clone()).collect();
+            let refresh = self.seconds(object, "refreshSeconds", &["source", "refreshSeconds"], MIN_URL_REFRESH..=86_400, 300);
+            return match super::http::parse_spec(object, &declared) {
+                Ok(request) => Source::Url { request, refresh: Duration::from_secs(refresh) },
+                Err(errors) => {
+                    for (path, message, fix) in errors {
+                        self.error("manifest.url", &path, message, fix);
+                    }
+                    Source::None
+                }
+            };
+        }
+        for key in ["method", "query", "headers", "body"] {
+            if object.contains_key(key) {
+                self.warn("manifest.unused", &["source", key], format!("\"source.{key}\" only applies to a \"url\" source"), "Remove it.");
+            }
+        }
+        match (object.get("command"), object.get("file")) {
+            (Some(_), Some(_)) => Source::None,
             (None, Some(_)) => {
                 let path = self.string(object, "file", &["source", "file"], true).unwrap_or_default();
                 if path.trim().is_empty() || !path.to_ascii_lowercase().ends_with(".json") {
@@ -488,7 +567,12 @@ impl Reader<'_> {
                 }
             }
             (None, None) => {
-                self.error("manifest.source", &["source"], "\"source\" has neither \"command\" nor \"file\"", "Add \"command\" (a program that prints JSON) or \"file\" (a JSON file), or remove \"source\" for a widget with no data.");
+                self.error(
+                    "manifest.source",
+                    &["source"],
+                    "\"source\" has none of \"url\", \"command\" or \"file\"",
+                    "Add \"url\" (an https API Dwell fetches), \"command\" (a program that prints JSON) or \"file\" (a JSON file), or remove \"source\" for a widget with no data.",
+                );
                 Source::None
             }
         }
@@ -597,7 +681,7 @@ pub fn is_inside_relative(path: &str) -> bool {
 }
 
 /// The known key nearest to a typo, if one is close.
-fn closest<'a>(key: &str, known: &[&'a str]) -> Option<&'a str> {
+pub(super) fn closest<'a>(key: &str, known: &[&'a str]) -> Option<&'a str> {
     let lower = key.to_ascii_lowercase();
     known
         .iter()
@@ -726,6 +810,44 @@ mod tests {
         let manifest = manifest.unwrap();
         assert!(matches!(manifest.source, Source::File { .. }));
         assert!(!manifest.runs_commands());
+    }
+
+    #[test]
+    fn url_sources_need_approval_only_when_they_send_a_secret() {
+        let open = r#"{ "apiVersion": 1, "id": "hn", "name": "HN", "variants": [ { "id": "list", "minCols": 8, "minRows": 6 } ],
+            "source": { "url": "https://hn.algolia.com/api/v1/search", "query": { "tags": "front_page" }, "refreshSeconds": 900 },
+            "map": { "stories": { "each": "/hits", "fields": { "title": "/title" } } } }"#;
+        let (manifest, problems) = parse(open, "hn");
+        assert!(problems.is_empty(), "{problems:?}");
+        let manifest = manifest.unwrap();
+        assert!(!manifest.runs_commands() && !manifest.sends_secrets() && !manifest.needs_approval());
+        assert_eq!(manifest.url().unwrap().host, "hn.algolia.com");
+        assert_eq!(manifest.map.as_ref().unwrap().entries[0].0, "stories");
+
+        let secret = r#"{ "apiVersion": 1, "id": "prs", "name": "PRs", "variants": [ { "id": "list", "minCols": 8, "minRows": 6 } ],
+            "source": { "url": "https://api.github.com/graphql", "method": "POST", "headers": { "Authorization": "Bearer {{secret.GITHUB_TOKEN}}" }, "body": { "query": "{ viewer { login } }" } },
+            "secrets": [ { "name": "GITHUB_TOKEN" }, { "name": "SPARE" } ] }"#;
+        let (manifest, problems) = parse(secret, "prs");
+        let manifest = manifest.unwrap();
+        assert!(manifest.sends_secrets() && manifest.needs_approval());
+        // A declared secret nothing uses is worth a warning.
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].code == "manifest.unused-secrets" && problems[0].message.contains("SPARE"));
+    }
+
+    #[test]
+    fn url_and_map_mistakes_are_located() {
+        let text = "{\n  \"apiVersion\": 1,\n  \"id\": \"ww\",\n  \"name\": \"W\",\n  \"variants\": [ { \"id\": \"list\", \"minCols\": 6, \"minRows\": 4 } ],\n  \"source\": { \"url\": \"http://example.org/x\", \"refreshSeconds\": 5 },\n  \"map\": {\n    \"items\": { \"each\": \"/x\", \"fields\": { \"when\": { \"path\": \"/t\", \"format\": \"relative\" } } }\n  }\n}";
+        let (manifest, problems) = parse(text, "ww");
+        assert!(manifest.is_none());
+        let rendered: Vec<String> = problems.iter().map(Problem::render).collect();
+        assert!(rendered.iter().any(|text| text.starts_with("widget.json:6:") && text.contains("only fetches https")), "{rendered:#?}");
+        assert!(rendered.iter().any(|text| text.contains("\"source.refreshSeconds\" is 5")), "{rendered:#?}");
+        assert!(rendered.iter().any(|text| text.starts_with("widget.json:8:") && text.contains("\"relative\" is not a format")), "{rendered:#?}");
+        let (_, problems) = parse(&text.replace("http://", "https://"), "ww");
+        assert!(problems.iter().all(|problem| !problem.message.contains("https")), "{problems:?}");
+        let both = r#"{ "apiVersion": 1, "id": "ww", "name": "W", "variants": [ { "id": "d", "minCols": 6, "minRows": 4 } ], "source": { "url": "https://a.org", "file": "x.json" } }"#;
+        assert!(parse(both, "ww").1.iter().any(|problem| problem.message.contains("both \"url\" and \"file\"")));
     }
 
     #[test]

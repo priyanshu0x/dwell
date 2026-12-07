@@ -45,6 +45,8 @@ pub struct Context<'a> {
     pub options: &'a Map<String, Json>,
     pub data_dir: &'a Path,
     pub persist: bool,
+    /// For times a `map` formats.
+    pub hour24: bool,
 }
 
 /// A custom tile of the layout on screen.
@@ -238,7 +240,7 @@ impl WidgetRt {
     fn refresh_interval(&self) -> Option<Duration> {
         match &self.manifest()?.source {
             Source::None => None,
-            Source::File { refresh, .. } | Source::Command { refresh, .. } => Some(*refresh),
+            Source::File { refresh, .. } | Source::Command { refresh, .. } | Source::Url { refresh, .. } => Some(*refresh),
         }
     }
 
@@ -524,7 +526,7 @@ impl CustomHost {
         let Some(compiled) = widget.compiled() else {
             return loading_state(&name, &format!("Loading {name}…"));
         };
-        if manifest.runs_commands() && !self.is_approved(index, context) {
+        if manifest.needs_approval() && !self.is_approved(index, context) {
             return approval_state(widget, manifest, context);
         }
         let missing = missing_secrets(widget.id(), manifest, context.secrets);
@@ -532,8 +534,9 @@ impl CustomHost {
             let mut state = base_state(&name, 4, 1);
             state.title = format!("{name} needs {}", if missing.len() == 1 { "a secret" } else { "secrets" }).into();
             state.body = format!(
-                "Saved in Windows Credential Manager (as Dwell:widget.{}.NAME), never in the widget folder or settings.json, and passed only to this widget's command.{}{}",
+                "Saved in Windows Credential Manager (as Dwell:widget.{}.NAME), never in the widget folder or settings.json, and used only by this widget{}.{}{}",
                 widget.id(),
+                manifest.url().map(|request| format!(" (sent only to {})", request.host)).unwrap_or_default(),
                 if context.persist { "" } else { " This --dev window keeps it in memory only." },
                 widget.note.as_ref().map(|note| format!("\n{note}")).unwrap_or_default()
             )
@@ -634,7 +637,7 @@ fn advance(widget: &mut WidgetRt, context: &Context, approved: bool, preflight: 
     let Some(manifest) = widget.manifest().cloned() else {
         return;
     };
-    if manifest.runs_commands() && !approved {
+    if manifest.needs_approval() && !approved {
         return;
     }
     if !missing_secrets(widget.id(), &manifest, context.secrets).is_empty() {
@@ -667,6 +670,10 @@ fn advance(widget: &mut WidgetRt, context: &Context, approved: bool, preflight: 
     if let Some(result) = finished {
         widget.running = None;
         let outcome = result.and_then(|json| {
+            let json = super::reshape(&manifest, json, context.hour24).map_err(|errors| {
+                let first = &errors[0];
+                (format!("the data doesn't fit the map: {}: {}", first.key, first.message), first.fix.clone())
+            })?;
             let mapped = mapping::map(&json, &compiled.props, &widget.installed.dir);
             let first = mapped.errors().next().map(|first| (format!("the data doesn't fit the widget: {}: {}", first.path, first.message), first.fix.clone()));
             match first {
@@ -741,6 +748,18 @@ fn start_run(widget: &mut WidgetRt, manifest: &Manifest, context: &Context) {
                     Ok(bytes) => super::parse_output(&bytes),
                     Err(error) => Err((format!("couldn't read {}: {error}", path.display()), String::new())),
                 };
+                if let Ok(mut slot) = slot.lock() {
+                    *slot = Some(result);
+                }
+                wake.wake();
+            });
+        }
+        Source::Url { request, .. } => {
+            let secrets = run_context(widget, manifest, context, None).secrets;
+            let options = context.options.get(&super::layout_id(widget.id())).and_then(Json::as_object).cloned().unwrap_or_default();
+            let prepared = super::http::prepare(request, &manifest.network, &super::http::Values { widget: widget.id(), options: &options, secrets: &secrets });
+            std::thread::spawn(move || {
+                let result = prepared.and_then(|prepared| super::http::fetch(&prepared).and_then(|fetched| super::http::parse_response(&fetched, &prepared)));
                 if let Ok(mut slot) = slot.lock() {
                     *slot = Some(result);
                 }
@@ -908,10 +927,32 @@ fn approval_state(widget: &WidgetRt, manifest: &Manifest, context: &Context) -> 
     let name = &manifest.name;
     let mut state = base_state(name, 3, 1);
     let changed = context.approved.contains_key(widget.id());
-    state.title = if changed { format!("{name} changed since you allowed it") } else { format!("Allow {name} to run?") }.into();
-    state.body = "These commands run with your Windows account's permissions: they can read and change your files and use the network. Dwell can't sandbox them. Allow only widgets you trust; any edit to the folder asks again.".into();
+    let runs = manifest.runs_commands();
+    state.title = if changed {
+        format!("{name} changed since you allowed it")
+    } else if runs {
+        format!("Allow {name} to run?")
+    } else {
+        format!("Allow {name} to use your secret?")
+    }
+    .into();
+    state.body = if runs {
+        "These commands run with your Windows account's permissions: they can read and change your files and use the network. Dwell can't sandbox them. Allow only widgets you trust; any edit to the folder asks again."
+    } else {
+        "Nothing runs on your PC: Dwell itself fetches the data, and sends the secret only to the host shown, over https. Allow only if you trust this widget with that secret; any edit to the folder asks again."
+    }
+    .into();
     let mut lines = Vec::new();
     let dir = &widget.installed.dir;
+    if let Source::Url { request, refresh } = &manifest.source {
+        lines.push(CustomLine {
+            label: "FETCHES".into(),
+            value: format!("{} {} when the dashboard opens and every {} while it is open", request.method.as_str(), request.display_url(), every(*refresh)).into(),
+        });
+        for used in request.secret_uses() {
+            lines.push(CustomLine { label: "SENDS".into(), value: format!("{} in {}, only to {}", used.name, used.place, request.host).into() });
+        }
+    }
     if let Source::Command { run, refresh } = &manifest.source {
         let program = runner::resolve_program(&run.command, dir);
         state.command = match &program {
@@ -929,10 +970,12 @@ fn approval_state(widget: &WidgetRt, manifest: &Manifest, context: &Context) -> 
         let names: Vec<&str> = manifest.secrets.iter().map(|secret| secret.name.as_str()).collect();
         lines.push(CustomLine { label: "SECRETS".into(), value: format!("{} (you enter them next; kept in Credential Manager)", names.join(", ")).into() });
     }
-    lines.push(CustomLine {
-        label: "NETWORK".into(),
-        value: if manifest.network.is_empty() { "None declared (declarations are not enforced)".to_string() } else { format!("{} (declared by the widget, not enforced)", manifest.network.join(", ")) }.into(),
-    });
+    let network = match (&manifest.source, runs) {
+        (Source::Url { request, .. }, false) => format!("{} only (enforced: Dwell refuses any other host, and plain http)", request.allowed_hosts(&manifest.network).join(", ")),
+        _ if manifest.network.is_empty() => "None declared (declarations are not enforced)".to_string(),
+        _ => format!("{} (declared by the widget, not enforced)", manifest.network.join(", ")),
+    };
+    lines.push(CustomLine { label: "NETWORK".into(), value: network.into() });
     lines.push(CustomLine { label: "FOLDER".into(), value: dir.display().to_string().into() });
     state.lines = ModelRc::new(VecModel::from(lines));
     state.action = "Allow".into();

@@ -26,8 +26,27 @@ export global T {
     out property <color> rain2: #bd79df;
     out property <string> mono: "JetBrains Mono";
     out property <string> sans: "Inter Tight";
-    // 0..1 breathing phase for status dots, stepped by the host's timer.
-    in-out property <float> pulse: 1.0;
+    // 0..1 breathing phases of the header dots, one per group of up to three
+    // tiles; the dashboard's timer steps one group at a time (see app.slint).
+    in-out property <float> pulse0: 1.0;
+    in-out property <float> pulse1: 1.0;
+    in-out property <float> pulse2: 1.0;
+    in-out property <float> pulse3: 1.0;
+    in-out property <float> pulse4: 1.0;
+    in-out property <float> pulse5: 1.0;
+    // A dot reads only its own group's phase, so stepping one group leaves
+    // the other dots untouched.
+    public pure function pulse(group: int) -> float {
+        return group == 0 ? pulse0 : (group == 1 ? pulse1 : (group == 2 ? pulse2 : (group == 3 ? pulse3 : (group == 4 ? pulse4 : pulse5))));
+    }
+    public function set-pulse(group: int, value: float) {
+        if (group == 0) { pulse0 = value; }
+        if (group == 1) { pulse1 = value; }
+        if (group == 2) { pulse2 = value; }
+        if (group == 3) { pulse3 = value; }
+        if (group == 4) { pulse4 = value; }
+        if (group == 5) { pulse5 = value; }
+    }
 }
 
 export global HostApi {
@@ -50,13 +69,15 @@ export component Mono inherits Text {
 export component PulseDot inherits Rectangle {
     in property <color> tint: T.mint;
     in property <color> glow: T.mint-glow;
+    // The tile's pulse group (Dashboard passes it to every tile).
+    in property <int> group;
     width: 6px;
     height: 6px;
     border-radius: 3px;
     background: tint;
     drop-shadow-blur: 9px;
     drop-shadow-color: glow;
-    opacity: 0.45 + 0.55 * T.pulse;
+    opacity: 0.45 + 0.55 * T.pulse(root.group);
 }
 
 // The ⋮ button every tile header carries.
@@ -250,8 +271,9 @@ export component Topbar inherits Rectangle {
     in property <string> place;
     in property <color> tint: T.mint;
     in property <color> glow: T.mint-glow;
+    in property <int> pulse-group;
     height: 36px;
-    PulseDot { x: 0px; y: 4px; tint: root.tint; glow: root.glow; }
+    PulseDot { x: 0px; y: 4px; tint: root.tint; glow: root.glow; group: root.pulse-group; }
     Mono {
         x: 15px;
         y: 0px;

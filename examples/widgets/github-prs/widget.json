@@ -2,15 +2,42 @@
   "apiVersion": 1,
   "id": "github-prs",
   "name": "Pull requests",
-  "description": "Your open GitHub pull requests and the ones waiting for your review. Needs a GitHub token (read-only is enough).",
+  "description": "Your open GitHub pull requests and the ones waiting for your review, in one GraphQL request that Dwell sends itself. The token goes only to api.github.com (enforced).",
   "variants": [
     { "id": "list", "minCols": 8, "minRows": 6 }
   ],
   "source": {
-    "command": "powershell",
-    "args": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "data.ps1"],
-    "timeoutSeconds": 25,
-    "refreshSeconds": 600
+    "url": "https://api.github.com/graphql",
+    "method": "POST",
+    "headers": { "Authorization": "Bearer {{secret.GITHUB_TOKEN}}" },
+    "body": {
+      "query": "query { review: search(query: \"is:open is:pr archived:false review-requested:@me sort:updated-desc\", type: ISSUE, first: 20) { issueCount nodes { ... on PullRequest { number title url isDraft updatedAt repository { nameWithOwner } } } } mine: search(query: \"is:open is:pr archived:false author:@me sort:updated-desc\", type: ISSUE, first: 20) { issueCount nodes { ... on PullRequest { number title url isDraft updatedAt repository { nameWithOwner } } } } }"
+    },
+    "refreshSeconds": 600,
+    "timeoutSeconds": 20
+  },
+  "map": {
+    "subtitle": { "text": "{/data/mine/issueCount} open · {/data/review/issueCount} to review" },
+    "review": {
+      "each": "/data/review/nodes",
+      "fields": {
+        "lead": { "path": "/number", "prefix": "#" },
+        "text": "/title",
+        "meta": { "concat": ["/repository/nameWithOwner", { "path": "/updatedAt", "format": "age" }], "separator": " · " },
+        "draft": "/isDraft",
+        "url": "/url"
+      }
+    },
+    "mine": {
+      "each": "/data/mine/nodes",
+      "fields": {
+        "lead": { "path": "/number", "prefix": "#" },
+        "text": "/title",
+        "meta": { "concat": ["/repository/nameWithOwner", { "path": "/updatedAt", "format": "age" }], "separator": " · " },
+        "draft": "/isDraft",
+        "url": "/url"
+      }
+    }
   },
   "secrets": [
     {
@@ -18,6 +45,5 @@
       "description": "A GitHub personal access token. A fine-grained token with read-only \"Pull requests\" and \"Metadata\" access to your repositories is enough (github.com > Settings > Developer settings)."
     }
   ],
-  "network": ["api.github.com"],
   "sample": "sample.json"
 }

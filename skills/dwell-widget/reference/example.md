@@ -1,126 +1,98 @@
-# A complete widget, annotated
+# Complete widgets, annotated
 
-The Hacker News front page (in Dwell's repository at
-`examples/widgets/hn-front-page/`): a public API without a key, a list, a
-click that opens a link, and an action.
+## A public API: Hacker News (URL source, no script)
 
-## widget.json
+In Dwell's repository at `examples/widgets/hn-front-page/`. Dwell fetches
+the API itself; the `map` turns the response into the widget's data; Slint
+handles presentation. No script, no secret, so no approval is needed.
+
+### widget.json
 
 ```json
 {
   "apiVersion": 1,
   "id": "hn-front-page",                       // = folder name
   "name": "Hacker News",                       // tile header
-  "description": "The Hacker News front page from the public Algolia HN API (no key).",
+  "description": "The Hacker News front page from the public Algolia HN API.",
   "variants": [ { "id": "list", "minCols": 8, "minRows": 6 } ],   // 364 x 268 px at least
   "source": {
-    "command": "powershell",
-    "args": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "data.ps1"],
-    "timeoutSeconds": 20,
-    "refreshSeconds": 900                      // 15 min: front pages change slowly
+    "url": "https://hn.algolia.com/api/v1/search",                // https; the only host it can reach
+    "query": { "tags": "front_page", "hitsPerPage": "20" },        // 20: the most a tall tile shows
+    "refreshSeconds": 900,                     // 15 min: front pages change slowly
+    "timeoutSeconds": 15
   },
-  "network": ["hn.algolia.com"],               // every host data.ps1 contacts
-  "actions": {
-    "hide": { "command": "powershell",
-              "args": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", "hide.ps1"],
-              "timeoutSeconds": 10 }           // refreshes the data afterwards (default)
+  "map": {
+    "subtitle": { "path": "/hits", "count": true, "prefix": "front page · ", "suffix": " stories" },
+    "stories": {
+      "each": "/hits",                         // one Story per element of the hits array
+      "fields": {                              // pointers relative to each hit
+        "id": "/objectID",
+        "title": "/title",
+        "points": "/points",
+        "comments": { "path": "/num_comments", "default": 0 },
+        "age": { "path": "/created_at_i", "format": "age" },     // unix seconds -> "3h"
+        "url": { "path": "/url", "default": "" }                 // Ask HN posts have no url
+      }
+    }
   },
-  "sample": "sample.json"
+  "sample": "sample.json"                      // a made-up response with the real shape
 }
 ```
 (The comments are for this page only; JSON has none.)
 
-## data.ps1
+### sample.json (the raw response's shape, invented values)
 
-```powershell
-$ErrorActionPreference = 'Stop'
-[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)          # UTF-8 to Dwell
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-
-# State lives in the cache folder, never in the widget folder.
-$hiddenFile = Join-Path $env:DWELL_CACHE_DIR 'hidden.txt'
-$hidden = @()
-if ($env:DWELL_CACHE_DIR -and (Test-Path $hiddenFile)) { $hidden = @(Get-Content $hiddenFile) }
-
-try {
-    $reply = Invoke-RestMethod -Uri 'https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=30' -TimeoutSec 15 -UseBasicParsing
-} catch {
-    [Console]::Error.WriteLine("Can't reach hn.algolia.com: $($_.Exception.Message)")   # shown on the tile
-    exit 1
+```json
+{
+  "hits": [
+    { "objectID": "1", "title": "Show HN: A calm dashboard for idle screens", "url": "https://example.org/calm-dashboard",
+      "points": 412, "num_comments": 128, "created_at_i": 1796623200 },
+    { "objectID": "4", "title": "Ask HN: What do you show on your second monitor?", "url": null,
+      "points": 44, "num_comments": null, "created_at_i": 1796605200 }
+  ],
+  "nbHits": 2, "page": 0, "hitsPerPage": 30
 }
-
-$stories = @($reply.hits | Where-Object { $hidden -notcontains $_.objectID } | ForEach-Object {
-    [pscustomobject]@{
-        id       = "$($_.objectID)"        # string, for the action's argument
-        title    = "$($_.title)"
-        points   = [int]$_.points          # numbers stay numbers
-        comments = [int]$_.num_comments
-        age      = '...'                   # formatted in the script, not in Slint
-        url      = if ($_.url) { $_.url } else { "https://news.ycombinator.com/item?id=$($_.objectID)" }
-        hot      = ([int]$_.points -ge 300)
-    }
-})
-
-$data = [ordered]@{
-    subtitle = "front page · $($stories.Count) stories"   # non-ASCII: file saved as UTF-8 with BOM
-    stories  = @($stories)                                # @() keeps one story an array
-}
-[Console]::Out.Write((ConvertTo-Json -InputObject $data -Depth 6 -Compress))
 ```
 
-## hide.ps1 (the action)
-
-```powershell
-$ErrorActionPreference = 'Stop'
-$id = "$env:DWELL_ACTION_ARG"                 # text from the UI: validate it
-if ($id -notmatch '^\d{1,12}$') { [Console]::Error.WriteLine("Not a story id: '$id'"); exit 1 }
-New-Item -ItemType Directory -Force -Path $env:DWELL_CACHE_DIR | Out-Null   # Out-Null: nothing on stdout
-Add-Content -Path (Join-Path $env:DWELL_CACHE_DIR 'hidden.txt') -Value $id
-```
-
-## widget.slint
+### widget.slint
 
 ```slint
-import { T, Tone, Dwell, Meta, EmptyState } from "@dwell";
+import { T, Dwell, Meta, EmptyState } from "@dwell";
 
-export struct Story {                 // fields = the JSON object's keys
-    id: string, title: string, points: int, comments: int, age: string, url: string, hot: bool,
+export struct Story {                 // fields = the map's "fields"
+    id: string, title: string, points: int, comments: int, age: string, url: string,
 }
 
 component StoryRow inherits Rectangle {
     in property <Story> story;
+    // Presentation logic belongs here, not in the map:
+    property <bool> hot: root.story.points >= 300;
+    property <string> link: root.story.url != "" ? root.story.url : "https://news.ycombinator.com/item?id=" + root.story.id;
     height: 40px;
-    property <bool> hover: touch.has-hover || hide-touch.has-hover;
-    background: root.hover ? #ffffff06 : transparent;
+    background: touch.has-hover ? #ffffff06 : transparent;
     border-radius: 8px;
     Text {                                        // points, right-aligned in a fixed column
         x: 0px; width: 44px;
         text: root.story.points;
         font-family: T.mono; font-size: 12px;
-        color: root.story.hot ? T.amber : T.muted;
+        color: root.hot ? T.amber : T.muted;
         horizontal-alignment: right; vertical-alignment: center;
     }
     Text {                                        // title: explicit width + elide
-        x: 58px; width: parent.width - self.x - meta.width - 18px;
+        x: 58px; width: parent.width - self.x - 114px;
         text: root.story.title;
         font-family: T.sans; font-size: 15px;
-        color: root.hover ? T.text-strong : T.text;
+        color: touch.has-hover ? T.text-strong : T.text;
         overflow: elide; vertical-alignment: center;
+    }
+    Meta {                                        // right column: fixed width, aligned right
+        x: parent.width - self.width; width: 96px;
+        horizontal-alignment: right; vertical-alignment: center;
+        text: root.story.comments + " · " + root.story.age;
     }
     touch := TouchArea {
         mouse-cursor: pointer;
-        clicked => { Dwell.open-url(root.story.url); }        // http(s) only
-    }
-    meta := Rectangle {                           // declared after `touch`, so it is on top
-        x: parent.width - self.width; width: 96px;
-        if !root.hover: Meta { width: parent.width; horizontal-alignment: right; text: root.story.comments + " · " + root.story.age; }
-        if root.hover: Text { width: parent.width; horizontal-alignment: right; vertical-alignment: center;
-            text: "HIDE"; font-family: T.mono; font-size: 10.5px; font-weight: 700; color: T.rose; }
-        hide-touch := TouchArea {
-            x: parent.width - 48px; width: 48px;
-            mouse-cursor: pointer;
-            clicked => { Dwell.run("hide", root.story.id); }  // the manifest's "hide" action
-        }
+        clicked => { Dwell.open-url(root.link); }  // http(s) only
     }
 }
 
@@ -130,7 +102,7 @@ export component HackerNews inherits Rectangle {     // last exported = the widg
     property <length> row-height: 40px;
     property <int> fits: max(0, floor(root.height / root.row-height));   // whole rows only
 
-    if root.stories.length == 0: EmptyState { title: "Nothing here"; body: "Every story on the front page is hidden."; }
+    if root.stories.length == 0: EmptyState { title: "Nothing here"; body: "The front page came back empty; Dwell tries again in 15 minutes."; }
     for story[i] in root.stories: StoryRow {
         y: i * root.row-height;
         width: root.width;
@@ -140,9 +112,48 @@ export component HackerNews inherits Rectangle {     // last exported = the widg
 }
 ```
 
-## Checking it
+## A token: GitHub pull requests (URL source + secret)
+
+`examples/widgets/github-prs/`. One GraphQL POST returns both lists; the
+token is sent only to api.github.com, which the approval screen shows.
+
+```json
+"source": {
+  "url": "https://api.github.com/graphql",
+  "method": "POST",
+  "headers": { "Authorization": "Bearer {{secret.GITHUB_TOKEN}}" },
+  "body": { "query": "query { review: search(query: \"is:open is:pr review-requested:@me\", type: ISSUE, first: 20) { issueCount nodes { ... on PullRequest { number title url isDraft updatedAt repository { nameWithOwner } } } } mine: search(...) { ... } }" },
+  "refreshSeconds": 600
+},
+"map": {
+  "subtitle": { "text": "{/data/mine/issueCount} open · {/data/review/issueCount} to review" },
+  "review": { "each": "/data/review/nodes", "fields": {
+    "lead": { "path": "/number", "prefix": "#" },
+    "text": "/title",
+    "meta": { "concat": ["/repository/nameWithOwner", { "path": "/updatedAt", "format": "age" }], "separator": " · " },
+    "draft": "/isDraft",
+    "url": "/url"
+  } },
+  "mine": { ... }
+},
+"secrets": [ { "name": "GITHUB_TOKEN", "description": "A fine-grained token with read-only Pull requests and Metadata access." } ]
+```
+
+and in the Slint file `tone: pr.draft ? 0 : 2;`. Without the token,
+`check` can still check everything with the sample:
+`dwell widget check github-prs --sample`.
+
+## Local data: disk space (script)
+
+`examples/widgets/disk-space/`: free space per drive comes from Windows
+(`Get-CimInstance Win32_LogicalDisk`), which no URL can give, so it is a
+PowerShell script that prints the data (see [data.md](data.md)). Being a
+command, it needs the user's approval.
+
+## Checking
 
 ```powershell
-& $dwell widget check "<folder>" --json | Out-String      # runs data.ps1 once
+& $dwell widget check "<folder>" --json | Out-String                      # fetches once
+& $dwell widget check "<folder>" --save "$env:TEMP\response.json" | Out-String
 & $dwell widget preview "<folder>" --shot "$env:TEMP\hn.png" | Out-String
 ```
