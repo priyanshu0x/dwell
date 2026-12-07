@@ -202,6 +202,44 @@ fn find_own_window(name: &str, by_class: bool) -> HWND {
     search.found
 }
 
+/// Largest window side, in physical pixels, that Dwell lets Windows give it.
+/// Slint 1.19's software renderer keeps physical coordinates in `i16` and
+/// panics (`euclid` `cast::<i16>().unwrap()` in `render_buffer_impl`) on the
+/// first paint of a window over 32767 px; Windows allows 65535. Twice an 8K
+/// screen is far beyond any real use and leaves margin for drawing past the
+/// edges.
+pub const MAX_WINDOW_SIDE: i32 = 16384;
+
+/// Clamps a requested window size to what the renderer can draw.
+pub fn clamp_window_size(width: i32, height: i32) -> (i32, i32) {
+    (width.min(MAX_WINDOW_SIDE), height.min(MAX_WINDOW_SIDE))
+}
+
+/// Makes Windows refuse any size for this window that the renderer can't
+/// draw, whoever asks (a drag, SetWindowPos from another program). It has
+/// to be a window hook: the panic comes on the paint right after the
+/// resize, before Dwell's own code runs. Safe to call again.
+pub fn cap_own_window_size(title: &str) {
+    use windows_sys::Win32::Foundation::{LRESULT, WPARAM};
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SWP_NOSIZE, WINDOWPOS, WM_WINDOWPOSCHANGING};
+
+    unsafe extern "system" fn cap(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize) -> LRESULT {
+        if msg == WM_WINDOWPOSCHANGING && lparam != 0 {
+            let pos = &mut *(lparam as *mut WINDOWPOS);
+            if pos.flags & SWP_NOSIZE == 0 {
+                (pos.cx, pos.cy) = clamp_window_size(pos.cx, pos.cy);
+            }
+        }
+        DefSubclassProc(hwnd, msg, wparam, lparam)
+    }
+
+    let hwnd = own_window(title);
+    if !hwnd.is_null() {
+        unsafe { SetWindowSubclass(hwnd, Some(cap), 0x4457, 0) };
+    }
+}
+
 /// Windows display scale (1.0 = 100%) of the monitor holding this process's
 /// window titled `title`.
 pub fn window_display_scale(title: &str) -> Option<f32> {
@@ -423,4 +461,19 @@ pub fn show_about() {
     std::thread::spawn(move || unsafe {
         MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONINFORMATION);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_sizes_stay_inside_the_renderers_i16_range() {
+        assert_eq!(clamp_window_size(1400, 1000), (1400, 1000));
+        assert_eq!(clamp_window_size(7680, 4320), (7680, 4320));
+        // The sizes that crashed: past i16::MAX, and Windows' own 65535 cap.
+        assert_eq!(clamp_window_size(1400, 33_000), (1400, MAX_WINDOW_SIDE));
+        assert_eq!(clamp_window_size(1_000_000, 65_535), (MAX_WINDOW_SIDE, MAX_WINDOW_SIDE));
+        assert!(MAX_WINDOW_SIDE < i16::MAX as i32);
+    }
 }

@@ -72,7 +72,9 @@ What made the difference:
   dashboard is open; Open-Meteo gives a five-day forecast, wttr.in three.
   `weather-cache.json` in the data directory keeps the last good reading
   (shown, marked stale, when both services are unreachable) and the city's
-  geocoded coordinates, so the place search runs once per city.
+  geocoded coordinates, so the place search runs once per city. With no
+  `location.city` set nothing is fetched: the clock runs and the weather part
+  says "Set your location" with a button that opens settings.json.
 - Tray menu: show, a warning item when settings.json has a problem (opens
   the file), the pomodoro's next step (start, pause, resume, skip a break), a
   Layout submenu (every layout, the one on screen checked, plus "Edit layouts
@@ -230,7 +232,9 @@ calendar, `webcal://` links).
   the next launch and stay up offline with an amber "showing events from
   2 h ago" footer and Retry.
 - Every state says what to do: connect a calendar, link refused (HTTP 401,
-  403, 404, 410, or a page that isn't a calendar), can't reach the server,
+  403, 404, 410, or a page that isn't a calendar), a plain `http://` link
+  (refused without a request, since the link's token would travel
+  unencrypted: use its `https://` address), can't reach the server,
   nothing coming up in the next 60 days.
 - Times are right across time zones: UTC, floating and `TZID` times
   (resolved through the feed's own `VTIMEZONE`, then Windows' zone rules by
@@ -248,7 +252,7 @@ calendar, `webcal://` links).
 
 | Field | Meaning |
 |---|---|
-| `icsUrl` | The feed's address; it contains a private token, so Dwell moves it into Credential Manager on save and never writes it to logs, caches or messages |
+| `icsUrl` | The feed's `https://` or `webcal://` address (plain `http://` is refused); it contains a private token, so Dwell moves it into Credential Manager on save and never writes it to logs, caches or messages |
 | `provider` | `"ics"` (default) or `"none"` (no feed: the month variant draws a plain calendar) |
 | `refreshInterval` | `"5m"`, `"15m"` (default), `"1h"`, or minutes as a number; at least 5 minutes |
 | `heatmap` | Tint month days by booked hours (default `true`) |
@@ -282,7 +286,7 @@ from `%LOCALAPPDATA%\Dwell`, where the Kotlin installer puts its program).
 ```jsonc
 {
   "version": 1,                         // files from newer builds are refused, not guessed at
-  "location": { "city": "Springfield" },// the one place every widget uses
+  "location": { "city": "Springfield" },// the one place every widget uses; empty: no weather
   "clock": { "hour24": true, "seconds": false, "date": true },
   "idle": { "timeoutSeconds": 300, "suppressWhenFullscreen": true },
   "trayIcon": true,
@@ -311,7 +315,8 @@ warning item and tooltip. It never writes over a broken file. Fix and save;
 the change is picked up within a few seconds.
 
 **First run.** With no `settings.json` yet, Dwell reads the Kotlin app's
-`~/.screensaver/settings.json` once and never again. It imports the city,
+`~/.screensaver/settings.json` once and never again. It imports the city
+(left empty if the Kotlin app had none),
 clock format, idle timeout, fullscreen suppression, tray icon and
 right-click preferences; the time + weather variant becomes the active
 layout; the todos, calendar and pomodoro options become `widgets.*` slices;
@@ -435,6 +440,7 @@ src/settings/mod.rs         settings model and validation
 src/settings/store.rs       data directory, reading, atomic writes, patches
 src/settings/migrate.rs     one-time import from the Kotlin app
 src/secrets.rs              Credential Manager secret store
+src/net.rs                  the shared HTTPS client setup (Windows cert store)
 src/layout.rs               layouts, grid geometry, built-ins + user catalog
 src/builtin_layouts.json    the built-in layouts, as data
 src/schedule.rs             time-based layout rules

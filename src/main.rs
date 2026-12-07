@@ -5,6 +5,7 @@ mod alerts;
 mod fallback;
 mod host;
 mod layout;
+mod net;
 mod schedule;
 mod secrets;
 mod settings;
@@ -352,8 +353,9 @@ fn show_dashboard(app: &Rc<App>) {
         let app = Rc::downgrade(app);
         move || {
             if let Some(app) = app.upgrade() {
-                fit_to_window(&app);
                 // A freshly created window is not findable until it is mapped.
+                win::cap_own_window_size(WINDOW_TITLE);
+                fit_to_window(&app);
                 win::focus_own_window(WINDOW_TITLE);
             }
         }

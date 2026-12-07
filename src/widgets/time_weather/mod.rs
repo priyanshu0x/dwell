@@ -127,18 +127,20 @@ impl Widget for TimeWeather {
         }
         self.collect(env);
 
-        let wanted = tiles.iter().any(|tile| tile.variant.id != "clock");
-        if !wanted && !force {
-            return;
-        }
         let city = env.settings.location.city.trim().to_string();
         let cache = &mut self.cache;
         if cache.loading {
             return;
         }
+        // Also when the city is cleared, so no other place's reading stays up.
         if cache.city != city {
             *cache = WeatherCache { city: city.clone(), ..WeatherCache::default() };
             self.forecast_changed = true;
+        }
+        let wanted = tiles.iter().any(|tile| tile.variant.id != "clock");
+        // No city, no request: the tile asks for one instead of guessing.
+        if city.is_empty() || (!wanted && !force) {
+            return;
         }
         let fresh = cache.fetched_at.is_some_and(|at| age_of(at) < WEATHER_TTL);
         let backing_off = cache.last_attempt.is_some_and(|at| at.elapsed() < WEATHER_RETRY);
@@ -163,7 +165,12 @@ impl Widget for TimeWeather {
         let settings = env.settings;
         let data = ui.global::<TimeWeatherView>();
         data.set_show_date(settings.clock.date);
-        data.set_place(settings.location.city.trim().to_uppercase().into());
+        let city = settings.location.city.trim();
+        data.set_place(city.to_uppercase().into());
+        let notice = if city.is_empty() { view::location_notice() } else { view::Notice::default() };
+        data.set_notice(notice.title.into());
+        data.set_notice_body(notice.body.into());
+        data.set_notice_action(notice.action.into());
 
         let now = chrono::Local::now();
         let clock = view::clock(now.naive_local(), settings.clock.hour24, settings.clock.seconds);
@@ -177,6 +184,7 @@ impl Widget for TimeWeather {
 
         let cache = &self.cache;
         let feed = match (&cache.report, &cache.error) {
+            _ if city.is_empty() => view::Feed::Unset,
             (Some(report), error) => view::Feed::Ready {
                 report,
                 age: cache.fetched_at.map_or(Duration::ZERO, age_of),
@@ -210,6 +218,7 @@ impl Widget for TimeWeather {
             let days: Vec<ForecastDay> = cache
                 .report
                 .as_ref()
+                .filter(|_| !city.is_empty())
                 .map(|report| view::forecast(&report.days))
                 .unwrap_or_default()
                 .into_iter()
@@ -223,5 +232,45 @@ impl Widget for TimeWeather {
                 .collect();
             data.set_days(ModelRc::new(VecModel::from(days)));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::secrets::MemoryStore;
+    use crate::settings::Settings;
+    use crate::widgets::Wake;
+    use serde_json::Map;
+
+    #[test]
+    fn without_a_city_nothing_is_fetched_and_no_old_reading_shows() {
+        let dir = std::env::temp_dir().join(format!("dwell-time-weather-unset-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let report = weather::Report {
+            current: weather::Current {
+                temp_c: 20.0,
+                feels_like_c: None,
+                humidity: None,
+                wind_kph: None,
+                vis_km: None,
+                kind: weather::Kind::Sun,
+                condition: "Sunny".into(),
+            },
+            days: Vec::new(),
+            source: "Open-Meteo".into(),
+        };
+        let saved = weather::Saved { city: "Springfield".into(), fetched_at: SystemTime::now(), report, location: None };
+        weather::save(&dir.join(weather::CACHE_FILE), &saved);
+
+        let (settings, options, secrets, wake) = (Settings::default(), Map::new(), MemoryStore::default(), Wake::new(|| {}));
+        let env = Env { settings: &settings, options: &options, secrets: &secrets, data_dir: &dir, persist: false, daemon: false, wake: &wake };
+        let tiles: Vec<TileUse> = SPEC.variants.iter().map(|variant| TileUse { variant, options: &options }).collect();
+        let mut widget = TimeWeather::new();
+        widget.update(&env, &tiles, true);
+        assert!(!widget.cache.loading && widget.cache.last_attempt.is_none(), "no request without a city");
+        assert!(widget.cache.report.is_none(), "another city's reading must not stay up");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

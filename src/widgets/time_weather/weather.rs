@@ -103,14 +103,7 @@ pub struct Fetched {
 
 /// Blocking; run it off the UI thread.
 pub fn fetch(city: &str, known: Option<&Location>) -> Fetched {
-    let tls = ureq::tls::TlsConfig::builder()
-        .provider(ureq::tls::TlsProvider::NativeTls)
-        .build();
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(REQUEST_TIMEOUT))
-        .tls_config(tls)
-        .build()
-        .into();
+    let agent: ureq::Agent = crate::net::agent_config().timeout_global(Some(REQUEST_TIMEOUT)).build().into();
 
     let primary = open_meteo::fetch(&agent, city, known);
     let report = match primary.report {

@@ -567,6 +567,16 @@ fn notice(blocker: &Blocker) -> CalNotice {
             "",
             0,
         ),
+        Blocker::Rejected(message) if message == feed::INSECURE => (
+            "The calendar link isn't encrypted",
+            format!(
+                "{message}. Use the https:// address instead (most calendars serve the same link over https://; webcal:// works too) in {where_}."
+            ),
+            settings,
+            ACTION_SETTINGS,
+            "",
+            0,
+        ),
         Blocker::Rejected(message) => (
             "The calendar link doesn't work",
             format!(
@@ -738,6 +748,19 @@ mod tests {
         harness.settle(&mut widget);
         assert!(matches!(widget.blocker, Some(Blocker::Rejected(_))));
         assert!(script.asked.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_plain_http_link_is_refused_and_explained_without_the_link() {
+        let harness = Harness::new("http", json!({ "icsUrl": "http://calendar.example.invalid/private-made-up-token/basic.ics" }));
+        let (mut widget, script) = scripted(vec![]);
+        harness.settle(&mut widget);
+        assert_eq!(widget.blocker, Some(Blocker::Rejected(feed::INSECURE.into())));
+        assert!(script.asked.lock().unwrap().is_empty());
+        let shown = notice(widget.blocker.as_ref().unwrap());
+        assert_eq!(shown.action_id, ACTION_SETTINGS);
+        assert!(shown.body.contains("https://") && shown.body.contains("icsUrl"));
+        assert!(!shown.title.contains("example.invalid") && !shown.body.contains("example.invalid") && !shown.body.contains("token"));
     }
 
     #[test]

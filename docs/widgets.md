@@ -136,7 +136,7 @@ view: there is no Undo in a menu.
 
 | Field | Use |
 |---|---|
-| `settings` | Global settings: `location.city` (the one shared location), `clock` (12/24 h, seconds, date). Never keep your own city. |
+| `settings` | Global settings: `location.city` (the one shared location; empty until the user sets it, and then the tile says so and offers `HostApi.open-settings()` instead of guessing a place), `clock` (12/24 h, seconds, date). Never keep your own city. |
 | `options` | This widget's global slice, `widgets.<id>` in settings.json (things that are not per-tile, e.g. the todo provider). Empty object when absent. |
 | `secrets` | The secret store. Read a secret field with `secrets::resolve(env.secrets, value)`. |
 | `data_dir` | Dwell's data directory for caches and widget data; name files after your widget (`todos-*.json`). |
@@ -181,13 +181,16 @@ view: there is no Undo in a menu.
 
 ## HTTPS
 
-Use ureq with `TlsProvider::NativeTls` (SChannel) and
+Build every HTTP client from `crate::net::agent_config()`, then add your
+timeouts and options (`.timeout_global(..)`, `.http_status_as_error(false)`)
+and `.build()`. It uses ureq with `TlsProvider::NativeTls` (SChannel) and
 `RootCerts::PlatformVerifier`, so the Windows certificate store decides.
-ureq's default root list (`RootCerts::WebPki`) is handed to SChannel as the
-*only* trusted roots and refuses some major hosts: Google Calendar fails with
-"unable to find any user-specified roots in the final cert chain". The
-calendar widget does this; time + weather and todos still use the default
-(Open-Meteo is fine with it).
+Don't call `ureq::Agent::config_builder()` yourself: ureq's default root
+list (`RootCerts::WebPki`) is handed to SChannel as the *only* trusted roots
+and refuses some major hosts (Google Calendar fails with "unable to find any
+user-specified roots in the final cert chain"). All built-in widgets use it.
+A URL that carries a secret must be `https://` only, redirects included
+(`.https_only(true)`, as the calendar does).
 
 ## Your own files
 

@@ -25,6 +25,8 @@ pub enum Transport {
     Tls,
     BadAddress,
     TooLarge,
+    /// The server redirected to a plain `http://` address.
+    Insecure,
 }
 
 /// One GET: `(status, body)`. Behind a trait so every path is testable.
@@ -49,15 +51,22 @@ impl Failure {
     }
 }
 
+/// Why an `http://` link is refused. The notice matches on it to explain
+/// the fix instead of suggesting the link was mistyped.
+pub const INSECURE: &str = "The calendar link starts with http://, which would send its private address unencrypted";
+
 /// `webcal://` (what "subscribe" buttons hand out) is HTTPS underneath.
-/// Anything but HTTP(S) is refused, so a pasted `file://` can't read disks.
+/// Plain `http://` is refused: the link carries a private token. Other
+/// schemes are refused too, so a pasted `file://` can't read disks.
 pub fn normalize(url: &str) -> Result<String, Failure> {
     let url = url.trim();
     let lower = url.to_ascii_lowercase();
-    let rest = ["webcals://", "webcal://", "https://", "http://"].iter().find_map(|scheme| lower.starts_with(scheme).then(|| &url[scheme.len()..]));
+    if lower.starts_with("http://") {
+        return Err(Failure::Rejected(INSECURE.into()));
+    }
+    let rest = ["webcals://", "webcal://", "https://"].iter().find_map(|scheme| lower.starts_with(scheme).then(|| &url[scheme.len()..]));
     match rest {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => Err(Failure::Rejected("The calendar link has no server name".into())),
-        Some(rest) if lower.starts_with("http://") => Ok(format!("http://{rest}")),
         Some(rest) => Ok(format!("https://{rest}")),
         None => Err(Failure::Rejected("The calendar link must start with https:// or webcal://".into())),
     }
@@ -85,6 +94,7 @@ pub fn fetch(http: &dyn Http, url: &str) -> Result<Vec<u8>, Failure> {
         Transport::Tls => Failure::Offline("Couldn't open a secure connection to the calendar server".into()),
         Transport::BadAddress => Failure::Rejected("The calendar link isn't a valid web address".into()),
         Transport::TooLarge => Failure::Rejected(format!("The feed is larger than {} MB", MAX_BYTES / 1024 / 1024)),
+        Transport::Insecure => Failure::Rejected("The calendar server redirected to an unencrypted http:// address".into()),
     })?;
     match status {
         200..=299 => {}
@@ -101,25 +111,19 @@ pub fn fetch(http: &dyn Http, url: &str) -> Result<Vec<u8>, Failure> {
     Ok(body)
 }
 
-/// ureq with the system TLS stack, as the other widgets use.
+/// ureq through `crate::net`, like every widget.
 pub struct Ureq {
     agent: ureq::Agent,
 }
 
 impl Ureq {
     pub fn new() -> Ureq {
-        // Windows' own root store: ureq's default hands SChannel a bundled
-        // Mozilla list as the only roots, which refuses Google Calendar's
-        // chain ("unable to find any user-specified roots").
-        let tls = ureq::tls::TlsConfig::builder()
-            .provider(ureq::tls::TlsProvider::NativeTls)
-            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-            .build();
-        let agent = ureq::Agent::config_builder()
+        let agent = crate::net::agent_config()
             .timeout_global(Some(TIMEOUT))
             .http_status_as_error(false)
             .user_agent(USER_AGENT)
-            .tls_config(tls)
+            // Redirects too: the token must never leave over plain HTTP.
+            .https_only(true)
             .build()
             .into();
         Ureq { agent }
@@ -135,6 +139,7 @@ impl Http for Ureq {
             ureq::Error::HostNotFound => Transport::NoHost,
             ureq::Error::Tls(_) | ureq::Error::TlsRequired | ureq::Error::NativeTls(_) => Transport::Tls,
             ureq::Error::BadUri(_) | ureq::Error::Http(_) => Transport::BadAddress,
+            ureq::Error::RequireHttpsOnly(_) => Transport::Insecure,
             _ => Transport::Unreachable,
         };
         let mut response = self.agent.get(url).call().map_err(classify)?;
@@ -198,10 +203,23 @@ pub mod tests {
     fn urls_are_normalised_and_unsafe_schemes_refused() {
         assert_eq!(normalize("webcal://cal.example.invalid/x.ics").unwrap(), "https://cal.example.invalid/x.ics");
         assert_eq!(normalize(" WEBCALS://cal.example.invalid/x ").unwrap(), "https://cal.example.invalid/x");
-        assert_eq!(normalize("http://cal.example.invalid/x").unwrap(), "http://cal.example.invalid/x");
         for bad in ["file:///C:/Windows/win.ini", "ftp://x/y", "calendar.example.invalid/x.ics", "https://", "https:///path"] {
             assert!(matches!(normalize(bad), Err(Failure::Rejected(_))), "{bad}");
         }
+    }
+
+    #[test]
+    fn plain_http_links_are_refused_without_a_request() {
+        for insecure in ["http://calendar.example.invalid/private-made-up-token/basic.ics", " HTTP://calendar.example.invalid/x "] {
+            assert_eq!(normalize(insecure), Err(Failure::Rejected(INSECURE.into())), "{insecure}");
+            let script = Script::new(vec![]);
+            let failure = fetch(&script, insecure).unwrap_err();
+            assert!(script.asked.lock().unwrap().is_empty());
+            assert!(failure.message().contains("http://") && !failure.message().contains("example.invalid"));
+        }
+        // A server bouncing an HTTPS link to plain HTTP is refused too.
+        let failure = fetch(&Script::new(vec![Err(Transport::Insecure)]), URL).unwrap_err();
+        assert!(matches!(failure, Failure::Rejected(_)) && !failure.message().contains("example.invalid"));
     }
 
     #[test]
