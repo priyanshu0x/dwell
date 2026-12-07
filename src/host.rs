@@ -5,7 +5,8 @@
 use crate::layout::{Layout, Origin};
 use crate::settings::{self, migrate, store, Config, Settings};
 use crate::widgets::{self, Beat, Env, Outbox, Presence, TileUse};
-use crate::{alerts, stage, tray, win, App, Host, TileData};
+use crate::recovery::crumb::{self, Kind, Phase};
+use crate::{alerts, stage, tray, win, App, Host, NoticeState, RecoveryTileState, RecoveryView, TileData};
 use chrono::{NaiveDateTime, Timelike};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::rc::Rc;
@@ -330,8 +331,18 @@ pub fn push_to_dashboard(app: &Rc<App>) {
     let canvas = layout.canvas();
     host.set_canvas_width(canvas.width);
     host.set_canvas_height(canvas.height);
-    let placed = placements(layout);
+    let (placed, paused) = pause_crashed(placements(layout), &app.recovery.borrow());
+    ui.global::<RecoveryView>().set_tiles(ModelRc::new(VecModel::from(paused)));
+    host.set_notice(notice(app));
     let custom_uses: Vec<_> = placed.iter().filter_map(|tile| tile.custom.clone()).collect();
+    if app.visible.get() {
+        let ids: Vec<String> = custom_uses.iter().map(|tile| tile.id.clone()).collect();
+        crumb::custom_on_screen(&ids);
+        // New tiles mean new component instances at the next paint.
+        for id in &ids {
+            crumb::custom_changed(id);
+        }
+    }
     let factories = app.custom.borrow_mut().set_tiles(custom_uses);
     let tiles: Vec<TileData> = placed
         .into_iter()
@@ -360,6 +371,173 @@ fn all_problems(app: &App) -> Vec<String> {
     let mut problems = app.problems.borrow().clone();
     problems.extend(app.custom_problems.borrow().iter().cloned());
     problems
+}
+
+/// Swaps tiles Dwell won't run after a crash for a tile that says why: a
+/// quarantined custom widget, every custom widget in safe mode, a built-in
+/// paused in safe mode. Custom tiles left are renumbered, since their slot
+/// is their index in `CustomView.tiles`.
+pub fn pause_crashed(placed: Vec<Placement>, state: &crate::recovery::policy::State) -> (Vec<Placement>, Vec<RecoveryTileState>) {
+    let mut paused = Vec::new();
+    let mut custom = 0;
+    let tiles = placed
+        .into_iter()
+        .map(|mut tile| {
+            let state_tile = match &tile.custom {
+                Some(custom) => match state.quarantined.get(&custom.id) {
+                    Some(quarantine) => Some(RecoveryTileState {
+                        name: custom.id.as_str().into(),
+                        title: format!("{} crashed Dwell", custom.id).into(),
+                        body: format!(
+                            "It crashed Dwell {}, so it isn't loaded. The other widgets are fine. Try again after fixing or updating the widget; if it crashes again, Dwell restarts and turns it off again.",
+                            times(quarantine.crashes)
+                        )
+                        .into(),
+                        action: "Try again".into(),
+                        action_id: 1,
+                        second: "Open folder".into(),
+                        second_id: 2,
+                        key: custom.id.as_str().into(),
+                    }),
+                    None if state.in_safe_mode() => Some(RecoveryTileState {
+                        name: custom.id.as_str().into(),
+                        title: "Off in safe mode".into(),
+                        body: "Dwell crashed several times, so custom widgets aren't loaded until you choose Try again normally.".into(),
+                        action: "Try again normally".into(),
+                        action_id: 3,
+                        second: "Crash log".into(),
+                        second_id: 4,
+                        key: custom.id.as_str().into(),
+                    }),
+                    None => None,
+                },
+                None if state.is_suspended(&tile.widget) => Some(RecoveryTileState {
+                    name: tile.title.as_str().into(),
+                    title: format!("{} is paused", tile.title).into(),
+                    body: format!("Dwell crashed while the {} widget was working, so it is paused in safe mode. The other widgets keep running.", tile.title).into(),
+                    action: "Try again normally".into(),
+                    action_id: 3,
+                    second: "Crash log".into(),
+                    second_id: 4,
+                    key: tile.widget.as_str().into(),
+                }),
+                None => None,
+            };
+            match state_tile {
+                Some(state_tile) => {
+                    tile.widget = "recovery".into();
+                    tile.custom = None;
+                    tile.slot = paused.len();
+                    paused.push(state_tile);
+                }
+                None if tile.custom.is_some() => {
+                    tile.slot = custom;
+                    custom += 1;
+                }
+                None => {}
+            }
+            tile
+        })
+        .collect();
+    (tiles, paused)
+}
+
+fn times(count: u32) -> String {
+    match count {
+        0 | 1 => "once".into(),
+        2 => "twice".into(),
+        n => format!("{n} times"),
+    }
+}
+
+/// The dashboard's notice line: safe mode while it lasts, then a one-time
+/// message (a restart, an update), then an update on offer.
+pub fn notice(app: &App) -> NoticeState {
+    if let Some(safe) = &app.recovery.borrow().safe {
+        return NoticeState {
+            title: "Safe mode".into(),
+            body: format!("Dwell crashed repeatedly ({}). Custom widgets are off{}.", safe.reason, if safe.no_auto_show { " and the dashboard opens only when you ask" } else { "" }).into(),
+            tone: 1,
+            action: "Try again normally".into(),
+            action_id: 2,
+            second: "Crash log".into(),
+            second_id: 4,
+        };
+    }
+    if let Some((title, body, attention)) = app.notice.borrow().clone() {
+        return NoticeState {
+            title: title.into(),
+            body: body.into(),
+            tone: attention as i32,
+            action: "OK".into(),
+            action_id: 1,
+            second: if attention { "Crash log".into() } else { Default::default() },
+            second_id: 4,
+        };
+    }
+    if let Some((title, body, button)) = app.updater.borrow().notice() {
+        return NoticeState { title: title.into(), body: body.into(), tone: 0, action: button.as_str().into(), action_id: 3, ..Default::default() };
+    }
+    NoticeState::default()
+}
+
+/// A button of the dashboard notice.
+pub fn notice_action(app: &Rc<App>, action: i32) {
+    match action {
+        1 => {
+            app.notice.borrow_mut().take();
+        }
+        2 => crate::leave_safe_mode(app),
+        3 => {
+            app.updater.borrow_mut().request();
+            // It installs once the dashboard is hidden.
+            if let Some(ui) = app.dashboard() {
+                ui.invoke_dismiss();
+            }
+        }
+        4 => open_crash_log(app),
+        _ => {}
+    }
+    refresh_notice(app);
+}
+
+pub fn refresh_notice(app: &Rc<App>) {
+    if let Some(ui) = app.dashboard() {
+        ui.global::<Host>().set_notice(notice(app));
+    }
+    tray::sync(app);
+}
+
+pub fn open_crash_log(app: &Rc<App>) {
+    let path = crate::recovery::log::path(&app.data_dir);
+    if path.exists() {
+        leave_dashboard_for(app);
+        win::open_in_editor(&path);
+    }
+}
+
+/// A button on a paused tile.
+pub fn recovery_action(app: &Rc<App>, key: &str, action: i32) {
+    match action {
+        1 => {
+            let mut state = crate::recovery::load(&app.data_dir);
+            state.release(key);
+            if app.persist {
+                let _ = crate::recovery::save(&app.data_dir, &state);
+            }
+            app.recovery.borrow_mut().release(key);
+            push_to_dashboard(app);
+            pump_widgets(app, false, true);
+        }
+        2 => {
+            let dir = crate::custom::widgets_dir(app.config.borrow().settings.custom_widgets.folder.as_deref(), &app.data_dir).join(key);
+            leave_dashboard_for(app);
+            win::open_folder(&dir);
+        }
+        3 => crate::leave_safe_mode(app),
+        4 => open_crash_log(app),
+        _ => {}
+    }
 }
 
 /// Re-reads the widgets folder and re-checks custom tiles in every layout.
@@ -409,6 +587,13 @@ pub fn tray_status(app: &Rc<App>) -> String {
         name.push_str(" (simplified for this screen)");
     }
     let mut text = status_line(&name, crate::schedule::next_boundary(&config.rules, now()), now());
+    if app.recovery.borrow().in_safe_mode() {
+        text.push_str("\nSafe mode: custom widgets are off");
+    }
+    if let Some(line) = app.updater.borrow().tooltip() {
+        text.push('\n');
+        text.push_str(&line);
+    }
     for (_, part) in app.tray_parts.borrow().iter().filter(|(_, part)| !part.status.is_empty()) {
         text.push('\n');
         text.push_str(&part.status);
@@ -474,11 +659,15 @@ pub fn pump_widgets(app: &Rc<App>, force: bool, full: bool) {
                 options: &tile.options,
             })
             .collect();
-        if tiles.is_empty() {
+        if tiles.is_empty() || app.recovery.borrow().is_suspended(spec.id) {
             continue;
         }
         let env = env(app, &config, spec.id);
-        widget.update(&env, &tiles, force);
+        {
+            let _crumb = crumb::enter(Kind::BuiltIn, spec.id, Phase::Update);
+            widget.update(&env, &tiles, force);
+        }
+        let _crumb = crumb::enter(Kind::BuiltIn, spec.id, Phase::Render);
         widget.render(&ui, &env, &tiles, full);
     }
     drop(widgets);
@@ -555,7 +744,7 @@ fn custom_effect(app: &Rc<App>, effect: crate::custom::runtime::Effect) {
 
 /// The fullscreen dashboard is always on top: anything opened for the user
 /// would appear behind it. The `--dev` window is ordinary and stays.
-fn leave_dashboard_for(app: &Rc<App>) {
+pub fn leave_dashboard_for(app: &Rc<App>) {
     if app.launch.mode != crate::LaunchMode::Dev {
         if let Some(ui) = app.dashboard() {
             ui.invoke_dismiss();
@@ -572,7 +761,11 @@ pub fn pulse_widgets(app: &Rc<App>, beat: &Beat) {
         let mut widgets = app.widgets.borrow_mut();
         for widget in widgets.iter_mut() {
             let spec = widget.spec();
+            if app.recovery.borrow().is_suspended(spec.id) {
+                continue;
+            }
             let mut out = Outbox::default();
+            let _crumb = crumb::enter(Kind::BuiltIn, spec.id, Phase::Background);
             widget.background(&env(app, &config, spec.id), beat, &mut out);
             raised.extend(out.alerts.into_iter().map(|alert| (spec.id, alert)));
         }
@@ -625,7 +818,8 @@ pub fn tray_action(app: &Rc<App>, widget: &str, id: &str) {
         let Ok(mut widgets) = app.widgets.try_borrow_mut() else {
             return;
         };
-        if let Some(target) = widgets.iter_mut().find(|candidate| candidate.spec().id == widget) {
+        if let Some(target) = widgets.iter_mut().find(|candidate| candidate.spec().id == widget && !app.recovery.borrow().is_suspended(widget)) {
+            let _crumb = crumb::enter(Kind::BuiltIn, target.spec().id, Phase::Action);
             target.tray_action(id, &env(app, &config, widget));
         }
     }
@@ -678,6 +872,27 @@ mod tests {
         assert_eq!(status_line("Focus", day.and_hms_opt(12, 0, 0), now), "Dwell · Focus · next change 12:00");
         let tomorrow = day.succ_opt().unwrap().and_hms_opt(9, 0, 0);
         assert_eq!(status_line("Clock", tomorrow, now), "Dwell · Clock · next change Tue 09:00");
+    }
+
+    #[test]
+    fn crashed_widgets_get_a_paused_tile_and_the_rest_keep_their_slots() {
+        use crate::layout::Tile;
+        use crate::recovery::policy::{Quarantine, SafeMode, State};
+        let tile = |widget: &str, col| Tile { widget: widget.into(), col, row: 0, cols: 7, rows: 6, options: Default::default() };
+        let layout = Layout { id: "x".into(), name: "X".into(), tiles: vec![tile("custom:boom", 0), tile("todos", 7), tile("custom:fine", 14)], fallback: None };
+        let mut state = State::default();
+        state.quarantined.insert("boom".into(), Quarantine { crashes: 2, since: 0 });
+        let (tiles, paused) = pause_crashed(placements(&layout), &state);
+        assert_eq!(tiles.iter().map(|tile| (tile.widget.as_str(), tile.slot)).collect::<Vec<_>>(), [("recovery", 0), ("todos", 0), ("custom", 0)]);
+        assert_eq!(paused[0].title, "boom crashed Dwell");
+        assert!(paused[0].body.contains("twice"));
+        assert_eq!((paused[0].action_id, paused[0].key.as_str()), (1, "boom"));
+
+        state.safe = Some(SafeMode { suspended: vec!["todos".into()], ..SafeMode::default() });
+        let (tiles, paused) = pause_crashed(placements(&layout), &state);
+        assert!(tiles.iter().all(|tile| tile.widget == "recovery"));
+        assert_eq!(paused.iter().map(|tile| tile.title.to_string()).collect::<Vec<_>>(), ["boom crashed Dwell", "Todos is paused", "Off in safe mode"]);
+        assert_eq!(paused[2].action_id, 3);
     }
 
     #[test]

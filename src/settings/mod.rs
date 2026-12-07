@@ -47,6 +47,33 @@ pub struct Settings {
     /// Where custom widgets live and which versions the user allowed to run.
     #[serde(skip_serializing_if = "CustomWidgets::is_empty")]
     pub custom_widgets: CustomWidgets,
+    /// Self-update from GitHub releases (docs/updates.md).
+    #[serde(skip_serializing_if = "Updates::is_default")]
+    pub updates: Updates,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Updates {
+    /// Look for a new release about once a day.
+    pub auto_check: bool,
+    /// Offer pre-releases too.
+    pub prerelease: bool,
+    /// Install a found update without the click (still never while the
+    /// dashboard is up, a focus round runs or a fullscreen app has the screen).
+    pub auto_install: bool,
+}
+
+impl Default for Updates {
+    fn default() -> Self {
+        Updates { auto_check: true, prerelease: false, auto_install: false }
+    }
+}
+
+impl Updates {
+    pub fn is_default(&self) -> bool {
+        *self == Updates::default()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -117,6 +144,7 @@ impl Default for Settings {
             schedule: Vec::new(),
             widgets: Map::new(),
             custom_widgets: CustomWidgets::default(),
+            updates: Updates::default(),
         }
     }
 }
@@ -301,6 +329,14 @@ mod tests {
     fn no_city_is_a_valid_unset_location_not_a_guess() {
         assert_eq!(Settings::default().location.city, "");
         assert!(Config::validate(settings(json!({ "location": { "city": " " } }))).is_ok());
+    }
+
+    #[test]
+    fn updates_are_checked_by_default_and_never_installed_unasked() {
+        let parsed = settings(json!({}));
+        assert!(parsed.updates.auto_check && !parsed.updates.auto_install && !parsed.updates.prerelease);
+        assert!(!serde_json::to_string(&parsed).unwrap().contains("updates"), "defaults aren't written");
+        assert!(settings(json!({ "updates": { "autoInstall": true } })).updates.auto_install);
     }
 
     #[test]

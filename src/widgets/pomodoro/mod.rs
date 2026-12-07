@@ -419,6 +419,11 @@ impl Widget for Pomodoro {
         }
     }
 
+    fn busy(&self) -> Option<&'static str> {
+        // A restart brings focus back paused; breaks carry on, so they don't count.
+        (self.timer.phase == engine::Phase::Focus && self.timer.run == Run::Running).then_some("the focus round")
+    }
+
     fn tray(&self) -> Option<TrayPart> {
         let now = chrono::Local::now().naive_local();
         let badge = match self.timer.run {

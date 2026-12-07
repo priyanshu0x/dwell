@@ -1,0 +1,145 @@
+// Stands in for a widget Dwell isn't running because of a crash: a custom
+// widget that was turned off after crashing Dwell, every custom widget in
+// safe mode, or a built-in paused in safe mode. Says what happened, calmly,
+// and offers the way back. Filled by src/host.rs.
+
+import { T, Mono, Panel, Topbar, PillButton } from "../widget_api.slint";
+
+export struct RecoveryTileState {
+    // The widget's name as the tile header shows it.
+    name: string,
+    title: string,
+    body: string,
+    // Button labels ("" for none) and ids for Host.recovery-action:
+    // 1 try again (this widget) · 2 open its folder · 3 try again normally
+    // (leave safe mode) · 4 open the crash log
+    action: string,
+    action-id: int,
+    second: string,
+    second-id: int,
+    // Which widget: custom id or built-in id.
+    key: string,
+}
+
+export global RecoveryView {
+    in property <[RecoveryTileState]> tiles;
+    callback act(string, int);
+}
+
+export component RecoveryTile inherits Rectangle {
+    in property <int> index;
+    property <RecoveryTileState> s: RecoveryView.tiles[root.index];
+    Panel {
+        Topbar {
+            x: 22px;
+            y: 24px;
+            width: parent.width - 44px;
+            eyebrow: root.s.name.to-uppercase();
+            place: "PAUSED";
+            tint: T.amber;
+            glow: transparent;
+        }
+        VerticalLayout {
+            x: 22px;
+            y: 84px;
+            width: parent.width - 44px;
+            height: parent.height - 84px - 22px;
+            spacing: 12px;
+            alignment: start;
+            Text {
+                text: root.s.title;
+                wrap: word-wrap;
+                font-family: T.sans;
+                font-size: 17px;
+                font-weight: 600;
+                color: T.text-strong;
+            }
+            Text {
+                text: root.s.body;
+                wrap: word-wrap;
+                font-family: T.sans;
+                font-size: 13px;
+                color: T.muted;
+            }
+            HorizontalLayout {
+                padding-top: 4px;
+                spacing: 10px;
+                alignment: start;
+                if root.s.action != "": PillButton {
+                    text: root.s.action.to-uppercase();
+                    primary: true;
+                    clicked => { RecoveryView.act(root.s.key, root.s.action-id); }
+                }
+                if root.s.second != "": PillButton {
+                    text: root.s.second.to-uppercase();
+                    clicked => { RecoveryView.act(root.s.key, root.s.second-id); }
+                }
+            }
+        }
+    }
+}
+
+// One calm line of news at the bottom of the dashboard: safe mode, a
+// restart after a crash, an update. Plain text only.
+export struct NoticeState {
+    title: string,
+    body: string,
+    // 0 calm (mint) · 1 attention (amber)
+    tone: int,
+    // Buttons: same ids as Host.notice-action; "" for none.
+    action: string,
+    action-id: int,
+    second: string,
+    second-id: int,
+}
+
+export component NoticeCard inherits Rectangle {
+    in property <NoticeState> s;
+    callback act(int);
+    height: row.preferred-height + 16px;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: root.s.tone == 1 ? #f7b35d55 : T.stroke-soft;
+    background: root.s.tone == 1 ? #1a140bf0 : #101014f0;
+    row := HorizontalLayout {
+        x: 14px;
+        y: 8px;
+        width: parent.width - 28px;
+        spacing: 14px;
+        VerticalLayout {
+            spacing: 2px;
+            alignment: center;
+            Text {
+                text: root.s.title;
+                font-family: T.sans;
+                font-size: 12px;
+                font-weight: 600;
+                color: root.s.tone == 1 ? T.amber : T.text-strong;
+                wrap: word-wrap;
+            }
+            if root.s.body != "": Text {
+                text: root.s.body;
+                font-family: T.sans;
+                font-size: 11px;
+                color: T.muted;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                if root.s.action != "": PillButton {
+                    text: root.s.action.to-uppercase();
+                    primary: true;
+                    clicked => { root.act(root.s.action-id); }
+                }
+                if root.s.second != "": PillButton {
+                    text: root.s.second.to-uppercase();
+                    clicked => { root.act(root.s.second-id); }
+                }
+            }
+        }
+    }
+}

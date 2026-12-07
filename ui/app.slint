@@ -20,15 +20,18 @@ import { PomodoroTile, PomodoroView } from "widgets/pomodoro.slint";
 import { CalendarTile, CalendarView, CalHero, CalRow, CalDay, CalNotice } from "widgets/calendar.slint";
 import { PlaceholderTile } from "widgets/placeholder.slint";
 import { CustomTile, CustomView, CustomTileState, CustomLine, CustomSecretAsk } from "widgets/custom.slint";
+import { RecoveryTile, RecoveryView, RecoveryTileState, NoticeCard, NoticeState } from "widgets/recovery.slint";
 
 // Re-exported so Rust can reach them.
 export { HostApi, TimeWeatherView, WeatherData, ForecastDay, TodosView, TodoRow, TodoCell, TodoNotice, PomodoroView }
 export { CalendarView, CalHero, CalRow, CalDay, CalNotice }
 export { CustomView, CustomTileState, CustomLine, CustomSecretAsk }
+export { RecoveryView, RecoveryTileState, NoticeState }
 
 // One tile of the active layout, already in design pixels.
 export struct TileData {
-    // A widget id from src/widgets, or "placeholder".
+    // A widget id from src/widgets, "placeholder", "custom", or "recovery"
+    // (a widget paused after a crash; `slot` indexes RecoveryView.tiles).
     widget: string,
     x: length,
     y: length,
@@ -55,8 +58,12 @@ export global Host {
     in property <string> banner: "";
     // Set while a simpler layout stands in for one too big for this screen.
     in property <string> fallback-note: "";
+    // Safe mode, a restart after a crash, an update; title "" for none.
+    in property <NoticeState> notice;
     callback cycle-layout();
     callback refresh();
+    // 1 dismiss · 2 try again normally · 3 update · 4 open the crash log
+    callback notice-action(int);
 }
 
 // Fades and lifts a freshly shown tile into place (mockup's `rise`).
@@ -249,6 +256,11 @@ export component Dashboard inherits Window {
                     index: tile.custom;
                     factory: tile.factory;
                 }
+                if tile.widget == "recovery": RecoveryTile {
+                    width: tile.width;
+                    height: tile.height;
+                    index: tile.slot;
+                }
                 if tile.widget == "placeholder": PlaceholderTile {
                     width: tile.width;
                     height: tile.height;
@@ -264,6 +276,16 @@ export component Dashboard inherits Window {
             color: T.faint;
             font-size: 10px;
             letter-spacing: 1.6px;
+        }
+
+        if Host.notice.title != "": NoticeCard {
+            x: (root.width - self.width) / 2;
+            // In the margin under the stage; it only covers tiles on a
+            // screen too small to leave one.
+            y: root.height - self.height - 8px;
+            width: min(root.width - 48px, 720px);
+            s: Host.notice;
+            act(id) => { Host.notice-action(id); }
         }
 
         // Widgets' modal sheets, drawn over the whole stage.
@@ -389,6 +411,11 @@ export component Tray inherits SystemTrayIcon {
     // "Dwell · Focus · next change 12:00"
     in property <string> status: "Dwell";
     in-out property <bool> start-at-login;
+    // "Update to v0.2.0…", "Downloading v0.2.0 … 40%"; "" for none.
+    in property <string> update-item: "";
+    in property <bool> update-enabled: true;
+    in property <bool> safe-mode: false;
+    in property <bool> crash-log: false;
     callback show();
     callback set-layout(string);
     callback edit-layouts();
@@ -397,6 +424,10 @@ export component Tray inherits SystemTrayIcon {
     callback toggle-start-at-login();
     callback widget-action(string, string);
     callback about();
+    callback check-updates();
+    callback update();
+    callback leave-safe-mode();
+    callback open-crash-log();
     callback quit();
 
     icon: root.badge == 2 ? @image-url("icons/tray-attention.png") : (root.badge == 1 ? @image-url("icons/tray-active.png") : @image-url("icons/tray.png"));
@@ -408,9 +439,18 @@ export component Tray inherits SystemTrayIcon {
             title: "Show now (Ctrl+Alt+Space)";
             activated => { root.show(); }
         }
+        if root.safe-mode: MenuItem {
+            title: "Safe mode · Try again normally";
+            activated => { root.leave-safe-mode(); }
+        }
         if root.problem != "": MenuItem {
             title: "⚠ " + root.problem;
             activated => { root.open-settings(); }
+        }
+        if root.update-item != "": MenuItem {
+            title: root.update-item;
+            enabled: root.update-enabled;
+            activated => { root.update(); }
         }
         if root.widget-items.length > 0: MenuSeparator { }
         for item in root.widget-items: MenuItem {
@@ -443,6 +483,14 @@ export component Tray inherits SystemTrayIcon {
             checkable: true;
             checked <=> root.start-at-login;
             activated => { root.toggle-start-at-login(); }
+        }
+        MenuItem {
+            title: "Check for updates…";
+            activated => { root.check-updates(); }
+        }
+        if root.crash-log: MenuItem {
+            title: "Open crash log";
+            activated => { root.open-crash-log(); }
         }
         MenuItem {
             title: "About Dwell…";

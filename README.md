@@ -75,11 +75,23 @@ What made the difference:
   geocoded coordinates, so the place search runs once per city. With no
   `location.city` set nothing is fetched: the clock runs and the weather part
   says "Set your location" with a button that opens settings.json.
+- Restarts itself after a crash, within a second or two, through a small
+  supervisor process of the same exe; a custom widget that crashes it is
+  turned off (its tile says so, with Try again), and repeated crashes lead
+  to a safe mode instead of a crash loop. `crash-log.txt` records each crash.
+  See [docs/recovery.md](docs/recovery.md).
+- Updates itself from GitHub releases when you click *Update to vX…* in the
+  tray: downloads, checks an Ed25519 signature, swaps the exe, restarts,
+  and rolls back if the new version doesn't start. Builds without the
+  owner's signing key say updates are not configured. See
+  [docs/updates.md](docs/updates.md).
 - Tray menu: show, a warning item when settings.json has a problem (opens
   the file), the pomodoro's next step (start, pause, resume, skip a break), a
   Layout submenu (every layout, the one on screen checked, plus "Edit layouts
   in settings.json…"), start at login (its own `DwellRs` Run-key value,
-  separate from the Kotlin build's), about, quit. The tooltip names the
+  separate from the Kotlin build's), check for updates (and the update
+  itself when there is one), safe mode's Try again normally, the crash log
+  once there is one, about, quit. The tooltip names the
   layout on screen, the next scheduled change and a running pomodoro; a dot
   on the icon marks a running timer (white) or one waiting for you (amber).
 
@@ -299,6 +311,11 @@ from `%LOCALAPPDATA%\Dwell`, where the Kotlin installer puts its program).
 | `pomodoro-log.json` | Completed focus rounds, kept 30 days. |
 | `calendar-cache.json` | The last good calendar feed, keyed by a fingerprint of its URL (never the URL). |
 | `migration.txt` | What the first-run import took from the Kotlin app and what it left. |
+| `crash-log.txt` | One entry per crash (time, version, exit code, what Dwell was doing, scrubbed panic message), capped at 64 KB. Never sent anywhere. |
+| `recovery.json` | Crash-recovery state: recent crashes, quarantined custom widgets, safe mode. Deleting it resets them. |
+| `update-check.json` | When updates were last checked, the version last announced, a version that was rolled back. |
+| `update-install.json` | The last install: from/to version, trial, confirmed or rolled back. |
+| `updates\` | A downloaded, verified update waiting to install. |
 
 ```jsonc
 {
@@ -437,7 +454,19 @@ cargo run -- --dev everyday   # start on a given layout
 cargo run -- --show           # fullscreen dashboard + tray
 cargo run --release           # tray daemon (same as `--daemon`)
 cargo test
+dwell update check --json     # see docs/updates.md
+dwell version
 ```
+
+A daemon launch runs as two processes: the supervisor (holds the
+single-instance claim, restarts the daemon after a crash) and the daemon it
+starts with `--child`. Ending either one stops Dwell: the daemon quits when
+its supervisor goes, and an exit with code 1 (Task Manager, `taskkill`) is
+not restarted.
+
+`cargo build --profile testhooks --features test-hooks` builds the crash
+triggers and update test overrides into `target	esthooks\dwell.exe`,
+never into a normal build (docs/recovery.md, docs/updates.md).
 
 Launch arguments match the Kotlin app: `--show`, `--daemon`, `/s`, `/p`, `/c`.
 
@@ -472,6 +501,14 @@ src/widgets/pomodoro/       the pomodoro widget: timer rules (engine), the
                             session log, wording
 src/widgets/calendar/       the calendar widget: ICS parser, RRULE engine,
                             time zones, feed + cache, view-model
+src/recovery/               crash recovery: the supervisor process, restart /
+                            safe-mode / quarantine rules, breadcrumbs in
+                            shared memory, the crash log
+src/update/                 self-update: GitHub releases, Ed25519 signed
+                            statements, download + verify, exe swap and
+                            rollback, `dwell update` CLI
+scripts/release.ps1         release build + signing (key stays outside the repo)
+.github/workflows/          unsigned draft-release build (untested)
 src/win.rs                  Win32: idle time, hotkey, fullscreen check, Run
                             key, display scale, single instance, open file,
                             lock state, sleep-aware clocks, sound, tray
@@ -486,6 +523,8 @@ ui/custom_api.slint         the public `@dwell` API for custom widgets
 ui/widgets/                 one Slint file per widget, plus the placeholder
 docs/widgets.md             how to write a widget
 docs/custom-widgets.md      custom widgets: format, API, safety, CLI
+docs/recovery.md            crash recovery, safe mode, crash log
+docs/updates.md             updates: checks, signatures, install, releasing
 skills/dwell-widget/        the authoring skill for AI assistants
 examples/widgets/           example custom widgets
 dwell-kt/                   the Kotlin app, with its own README and AGENTS.md

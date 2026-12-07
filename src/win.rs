@@ -261,6 +261,7 @@ pub fn window_display_scale(title: &str) -> Option<f32> {
 // Session-local names: each signed-in user gets their own daemon.
 const INSTANCE_MUTEX: &str = "Local\\DwellRs.Instance";
 const SHOW_EVENT: &str = "Local\\DwellRs.Show";
+const UPDATE_EVENT: &str = "Local\\DwellRs.Update";
 
 /// Claims the single-instance mutex. False when another instance already
 /// holds it. The handle is deliberately leaked: the OS releases it when the
@@ -276,26 +277,35 @@ pub fn claim_single_instance() -> bool {
     }
 }
 
-/// Auto-reset, so one signal shows the dashboard once. Created or opened by
-/// whichever side gets there first, which closes the race where a second
-/// launch signals before the first has started listening.
-fn show_event() -> windows_sys::Win32::Foundation::HANDLE {
+/// True when a Dwell daemon (its supervisor) runs in this session.
+pub fn daemon_running() -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+    let name = wide(INSTANCE_MUTEX);
+    unsafe {
+        let handle = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr());
+        if handle.is_null() {
+            return false;
+        }
+        CloseHandle(handle);
+        true
+    }
+}
+
+/// Auto-reset, so one signal acts once. Created or opened by whichever side
+/// gets there first, which closes the race where a second launch signals
+/// before the first has started listening.
+fn named_event(name: &str) -> windows_sys::Win32::Foundation::HANDLE {
     use windows_sys::Win32::System::Threading::CreateEventW;
-    let name = wide(SHOW_EVENT);
+    let name = wide(name);
     unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) }
 }
 
-/// Asks the running instance to show its dashboard.
-pub fn signal_show() {
+fn signal(name: &str) {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::SetEvent;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
     unsafe {
-        // This launch was started by the user and so may hand the
-        // foreground on; without it the dashboard opens behind the
-        // active window, unfocused.
-        AllowSetForegroundWindow(ASFW_ANY);
-        let event = show_event();
+        let event = named_event(name);
         if !event.is_null() {
             SetEvent(event);
             CloseHandle(event);
@@ -303,24 +313,95 @@ pub fn signal_show() {
     }
 }
 
-/// Calls `on_show` (on a worker thread) each time another launch asks this
-/// instance to show itself.
-pub fn spawn_show_listener(on_show: impl Fn() + Send + 'static) {
+/// Calls `on_signal` (on a worker thread) every time `name` is signalled.
+fn spawn_listener(name: &str, thread: &str, on_signal: impl Fn() + Send + 'static) {
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
     use windows_sys::Win32::System::Threading::{WaitForSingleObject, INFINITE};
-    let event = show_event();
+    let event = named_event(name);
     if event.is_null() {
         return;
     }
     // HANDLE is a raw pointer and not Send; the event lives for the process.
     let event = event as usize;
-    let spawned = std::thread::Builder::new().name("dwell-instance".into()).spawn(move || loop {
+    let spawned = std::thread::Builder::new().name(thread.into()).spawn(move || loop {
         if unsafe { WaitForSingleObject(event as _, INFINITE) } != WAIT_OBJECT_0 {
             return;
         }
-        on_show();
+        on_signal();
     });
     drop(spawned);
+}
+
+/// `dwell update install` left a verified update for the running daemon.
+pub fn signal_update() {
+    signal(UPDATE_EVENT);
+}
+
+pub fn spawn_update_listener(on_signal: impl Fn() + Send + 'static) {
+    spawn_listener(UPDATE_EVENT, "dwell-update", on_signal);
+}
+
+/// Calls `on_exit` (on a worker thread) when process `pid` ends.
+pub fn spawn_process_watch(pid: u32, on_exit: impl FnOnce() + Send + 'static) {
+    use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject, INFINITE, PROCESS_SYNCHRONIZE};
+    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    if handle.is_null() {
+        return;
+    }
+    let handle = handle as usize;
+    let spawned = std::thread::Builder::new().name("dwell-supervisor-watch".into()).spawn(move || {
+        unsafe { WaitForSingleObject(handle as _, INFINITE) };
+        on_exit();
+    });
+    drop(spawned);
+}
+
+/// Whether the internet looks reachable, from Windows' own connectivity
+/// hint (no request sent). Unknown counts as reachable.
+pub fn network_reachable() -> bool {
+    use windows_sys::Win32::NetworkManagement::IpHelper::GetNetworkConnectivityHint;
+    use windows_sys::Win32::Networking::WinSock::{
+        NetworkConnectivityLevelHintConstrainedInternetAccess, NetworkConnectivityLevelHintInternetAccess, NetworkConnectivityLevelHintUnknown,
+        NL_NETWORK_CONNECTIVITY_HINT,
+    };
+    let mut hint: NL_NETWORK_CONNECTIVITY_HINT = unsafe { std::mem::zeroed() };
+    if unsafe { GetNetworkConnectivityHint(&mut hint) } != 0 {
+        return true;
+    }
+    let level = hint.ConnectivityLevel;
+    let online = level == NetworkConnectivityLevelHintInternetAccess
+        || level == NetworkConnectivityLevelHintConstrainedInternetAccess
+        || level == NetworkConnectivityLevelHintUnknown;
+    online && !hint.OverDataLimit
+}
+
+/// A plain message box, on its own thread so the caller isn't held up.
+pub fn message_box(title: &str, text: &str, wait: bool) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONWARNING;
+    let (title, text) = (wide(title), wide(text));
+    let show = move || unsafe {
+        MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONWARNING);
+    };
+    if wait {
+        show();
+    } else {
+        std::thread::spawn(show);
+    }
+}
+
+/// Asks the running instance to show its dashboard.
+pub fn signal_show() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
+    // This launch was started by the user and so may hand the foreground
+    // on; without it the dashboard opens behind the active window, unfocused.
+    unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    signal(SHOW_EVENT);
+}
+
+/// Calls `on_show` (on a worker thread) each time another launch asks this
+/// instance to show itself.
+pub fn spawn_show_listener(on_show: impl Fn() + Send + 'static) {
+    spawn_listener(SHOW_EVENT, "dwell-instance", on_show);
 }
 
 /// Opens a file in the user's editor for its type, or Notepad when `.json`
@@ -473,7 +554,7 @@ fn copy_wide(target: &mut [u16], text: &str) {
 pub fn show_about() {
     let text = wide(&format!(
         "Dwell — a calm dashboard for the screensaver hour.\n\nVersion: {} (Rust port)\nLicense: MIT",
-        env!("CARGO_PKG_VERSION")
+        crate::update::version::current()
     ));
     let title = wide("About Dwell");
     // Off the UI thread: a modal box there would stall the tray, hotkey and

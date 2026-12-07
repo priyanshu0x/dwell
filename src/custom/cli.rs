@@ -159,7 +159,7 @@ impl Output {
 
 /// JSON with every non-ASCII character escaped, so a reader that guesses
 /// the wrong code page (Windows PowerShell 5.1 does) still gets it right.
-fn ascii_json(text: &str) -> String {
+pub(crate) fn ascii_json(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         if c.is_ascii() {
@@ -219,7 +219,7 @@ pub fn main(args: &[String]) -> i32 {
 }
 
 /// See the module comment: keep a redirected stdout, else use the parent's console.
-fn attach_console() {
+pub(crate) fn attach_console() {
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE};

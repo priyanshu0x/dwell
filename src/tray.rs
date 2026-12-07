@@ -74,7 +74,45 @@ pub fn install(app: &Rc<App>) -> Result<(), slint::PlatformError> {
         }
     });
     tray.on_about(win::show_about);
+    tray.on_check_updates({
+        let app = weak();
+        move || {
+            if let Some(app) = app.upgrade() {
+                let prerelease = app.config.borrow().settings.updates.prerelease;
+                app.updater.borrow_mut().check_now(true, prerelease);
+                sync(&app);
+            }
+        }
+    });
+    tray.on_update({
+        let app = weak();
+        move || {
+            if let Some(app) = app.upgrade() {
+                app.updater.borrow_mut().request();
+                sync(&app);
+            }
+        }
+    });
+    tray.on_leave_safe_mode({
+        let app = weak();
+        move || {
+            if let Some(app) = app.upgrade() {
+                crate::leave_safe_mode(&app);
+            }
+        }
+    });
+    tray.on_open_crash_log({
+        let app = weak();
+        move || {
+            if let Some(app) = app.upgrade() {
+                host::open_crash_log(&app);
+            }
+        }
+    });
     tray.on_quit(|| {
+        // Whatever the exit code turns out to be, the supervisor must not
+        // restart a deliberate quit.
+        crate::recovery::crumb::quitting();
         let _ = slint::quit_event_loop();
     });
 
@@ -106,7 +144,33 @@ pub fn sync(app: &Rc<App>) {
     tray.set_status(host::tray_status(app).into());
     tray.set_problem(host::tray_problem(app).into());
     tray.set_start_at_login(win::start_at_login_enabled());
+    tray.set_safe_mode(app.recovery.borrow().in_safe_mode());
+    tray.set_crash_log(crate::recovery::log::path(&app.data_dir).exists());
+    push_update(tray, app);
     push_widget_parts(tray, &app.tray_parts.borrow());
+}
+
+/// The update item and tooltip; cheap when unchanged, so it runs every beat.
+pub fn sync_update(app: &Rc<App>) {
+    let tray = app.tray.borrow();
+    let Some(tray) = tray.as_ref() else {
+        return;
+    };
+    let before = tray.get_update_item();
+    push_update(tray, app);
+    if tray.get_update_item() != before {
+        tray.set_status(host::tray_status(app).into());
+    }
+}
+
+fn push_update(tray: &Tray, app: &Rc<App>) {
+    let (title, enabled) = app.updater.borrow().tray_item();
+    if tray.get_update_item() != title.as_str() {
+        tray.set_update_item(title.into());
+    }
+    if tray.get_update_enabled() != enabled {
+        tray.set_update_enabled(enabled);
+    }
 }
 
 /// Picks up widgets' tray changes. Cheap when nothing changed, so it runs

@@ -22,7 +22,9 @@ Guidance for AI agents working in this repository.
 - `dwell widget check|list|preview` read the data directory too: run them with `DWELL_DATA_DIR` set to a throwaway folder unless you mean the user's. `check` and `preview` run the widget's command; `--no-run` doesn't.
 - `ui/custom_api.slint` is a public API (apiVersion 1): add to it, never rename or remove. Slint is pinned to one exact version because of the interpreter; upgrade slint, slint-build, slint-interpreter and i-slint-compiler together.
 - Never send synthetic keystrokes or clicks unless the Dwell window is verified to be the foreground window; the Kotlin daemon may hold the same hotkey and will receive them instead.
-- Kill every `dwell` process a test starts. A leftover instance keeps a fullscreen always-on-top window on the user's screen.
+- Kill every `dwell` process a test starts. A leftover instance keeps a fullscreen always-on-top window on the user's screen. A daemon launch is two processes (supervisor + `--child` daemon): stopping either stops both (exit code 1 is never restarted); any other daemon exit is restarted.
+- Crash and update end-to-end tests use `cargo build --profile testhooks --features test-hooks` (output in `target/testhooks`, never `target/release`) and a throwaway COPY of that exe: an update renames and replaces the exe it runs from. Never toggle start at login in a test: the Run key is the real one whatever `DWELL_DATA_DIR` says. Triggers and the fake-release setup: docs/recovery.md, docs/updates.md.
+- `TRUSTED_KEYS` in `src/update/sign.rs` holds only the owner's real public key. Never commit a test key; tests inject one at build time with `DWELL_TEST_UPDATE_PUBKEY` under `test-hooks`.
 
 ## Comments
 

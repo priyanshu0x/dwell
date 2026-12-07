@@ -240,6 +240,12 @@ pub trait Widget {
     /// One of this widget's tray items was chosen.
     fn tray_action(&mut self, _id: &str, _env: &Env) {}
 
+    /// What a restart now would interrupt ("the focus round"), if anything.
+    /// An update waits until this is `None`.
+    fn busy(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Runs on the UI thread every second while the dashboard is visible and
     /// the active layout has at least one tile of this widget, and again
     /// after a `Wake`. Start background refreshes and collect their results

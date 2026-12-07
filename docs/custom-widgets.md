@@ -301,9 +301,10 @@ it that way.
   again. Read the script before allowing it.
 - The preflight check renders the widget with its sample data. A UI that
   only misbehaves (for example crashes Slint's renderer) with particular
-  live data could still take the dashboard, and with it the daemon, down:
-  release builds abort on a panic, and there is no automatic restart.
-  Remove the widget from the layout (or its folder) to recover.
+  live data can still take the daemon down. Dwell then restarts by itself,
+  and the widget that was taking new data or being drawn when it crashed is
+  turned off: its tile says it crashed Dwell, how often, and offers Try
+  again (see [recovery](recovery.md)).
 - Opening links: an allowed widget can open any `http(s)` link, as any web
   page can.
 

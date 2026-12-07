@@ -1,0 +1,115 @@
+//! Crash triggers for the end-to-end recovery tests. Compiled only with the
+//! `test-hooks` feature, never into a normal build.
+//!
+//! `crash-test.txt` in the data directory, one trigger per line, re-read
+//! every half second so a test can change it while Dwell runs:
+//!
+//! - `custom <id> <phase>`: panic when custom widget `<id>` enters `<phase>`
+//!   (compile, data), with its breadcrumb set, as a real crash would be.
+//! - `builtin <id> <phase>`: the same for a built-in (update, render,
+//!   background).
+//! - `after <seconds> [panic|fault|overflow]`: from the once-a-second tick,
+//!   with no crumb, once the daemon has run that long: a Rust panic
+//!   (default), a write through a null pointer (an access violation, as in
+//!   foreign code), or unbounded recursion (stack overflow).
+//! - `startup <version>`: panic as the daemon starts, if it is that version.
+//! - `invoke <action> [arg]`: run once, then removed from the file: the
+//!   same callbacks the tray and tiles use (`quit`, `check-updates`,
+//!   `update`, `leave-safe-mode`, `show`, `hide`, `try-again <id>`), so
+//!   tests never send synthetic clicks.
+
+use super::crumb::{Kind, Phase};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+static CACHE: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
+
+fn triggers() -> Vec<String> {
+    let Ok(mut cache) = CACHE.lock() else {
+        return Vec::new();
+    };
+    if let Some((at, lines)) = cache.as_ref() {
+        if at.elapsed() < Duration::from_millis(500) {
+            return lines.clone();
+        }
+    }
+    let path = crate::settings::store::data_dir().join("crash-test.txt");
+    let lines: Vec<String> = std::fs::read_to_string(path).unwrap_or_default().lines().map(|line| line.trim().to_lowercase()).filter(|line| !line.is_empty()).collect();
+    *cache = Some((Instant::now(), lines.clone()));
+    lines
+}
+
+/// The `invoke` lines, removed from the file as they are taken.
+pub fn take_invocations() -> Vec<String> {
+    if !triggers().iter().any(|line| line.starts_with("invoke ")) {
+        return Vec::new();
+    }
+    let path = crate::settings::store::data_dir().join("crash-test.txt");
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let (taken, kept): (Vec<&str>, Vec<&str>) = text.lines().partition(|line| line.trim().to_lowercase().starts_with("invoke "));
+    // Each line keeps its newline, so a test can append the next one.
+    let _ = std::fs::write(&path, kept.iter().map(|line| format!("{line}
+")).collect::<String>());
+    if let Ok(mut cache) = CACHE.lock() {
+        *cache = None;
+    }
+    taken.iter().map(|line| line.trim()["invoke ".len()..].trim().to_string()).collect()
+}
+
+fn phase_name(phase: Phase) -> &'static str {
+    match phase {
+        Phase::Compile => "compile",
+        Phase::Data => "data",
+        Phase::Update => "update",
+        Phase::Render => "render",
+        Phase::Background => "background",
+        Phase::Pump => "pump",
+        Phase::Show => "show",
+        Phase::Action => "action",
+    }
+}
+
+pub fn maybe_crash(kind: Kind, id: &str, phase: Phase) {
+    let name = match kind {
+        Kind::Custom => "custom",
+        Kind::BuiltIn => "builtin",
+        Kind::Host => "host",
+    };
+    let wanted = format!("{name} {} {}", id.to_lowercase(), phase_name(phase));
+    if triggers().iter().any(|line| *line == wanted) {
+        // Leave the crumb the caller was about to set, as a real crash would.
+        std::mem::forget(super::crumb::enter_without_hook(kind, id, phase));
+        panic!("test-hooks crash trigger: {wanted}");
+    }
+}
+
+/// From the daemon's tick.
+pub fn maybe_crash_after(uptime: Duration) {
+    for line in triggers() {
+        let Some(rest) = line.strip_prefix("after ") else { continue };
+        let mut words = rest.split_whitespace();
+        let Some(seconds) = words.next().and_then(|word| word.parse::<u64>().ok()) else { continue };
+        if uptime < Duration::from_secs(seconds) {
+            continue;
+        }
+        match words.next() {
+            Some("fault") => unsafe { std::ptr::write_volatile(std::ptr::null_mut::<u8>(), 1) },
+            Some("overflow") => {
+                overflow(1);
+            }
+            _ => panic!("test-hooks crash trigger: after {seconds} s"),
+        }
+    }
+}
+
+#[allow(unconditional_recursion)]
+fn overflow(depth: u64) -> u64 {
+    let pad = std::hint::black_box([depth; 64]);
+    overflow(depth + 1) + pad[0]
+}
+
+pub fn maybe_crash_at_startup(version: &str) {
+    if triggers().iter().any(|line| line.strip_prefix("startup ").is_some_and(|wanted| wanted.trim() == version)) {
+        panic!("test-hooks crash trigger: startup {version}");
+    }
+}

@@ -12,7 +12,7 @@
 //! - `cli`: `dwell widget ...`
 
 pub mod cli;
-mod fingerprint;
+pub mod fingerprint;
 pub mod manifest;
 pub mod mapping;
 pub mod problem;

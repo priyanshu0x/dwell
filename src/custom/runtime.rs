@@ -622,6 +622,7 @@ fn advance(widget: &mut WidgetRt, context: &Context, approved: bool, preflight: 
         let Some(manifest) = widget.manifest().cloned() else {
             return;
         };
+        let _crumb = crate::recovery::crumb::enter(crate::recovery::crumb::Kind::Custom, widget.id(), crate::recovery::crumb::Phase::Compile);
         let (compiled, problems) = slint_rt::compile(&widget.installed.dir, &manifest);
         match compiled {
             Some(compiled) => widget.shared.set_compiled(Some(compiled)),
@@ -676,6 +677,9 @@ fn advance(widget: &mut WidgetRt, context: &Context, approved: bool, preflight: 
         });
         match outcome {
             Ok(values) => {
+                // Left set on a crash; the paints right after are watched too.
+                let _crumb = crate::recovery::crumb::enter(crate::recovery::crumb::Kind::Custom, widget.id(), crate::recovery::crumb::Phase::Data);
+                crate::recovery::crumb::custom_changed(widget.id());
                 widget.shared.set_values(values);
                 widget.data_at = Some(now);
                 widget.failure = None;

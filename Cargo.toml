@@ -49,18 +49,30 @@ iana-time-zone = "0.1"
 # needed and no bundled TLS stack in the binary.
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
 native-tls = "0.2"
+# Verifies self-update signatures (and signs them in `dwell update sign`).
+# Pure Rust with no dependencies of its own, so it builds with the GNU
+# toolchain; randomness for keygen comes from Windows (BCryptGenRandom).
+ed25519-compact = { version = "2", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Media_Audio",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Credentials",
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_ErrorReporting",
     "Win32_System_JobObjects",
+    "Win32_System_Kernel",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
     "Win32_System_Registry",
     "Win32_System_RemoteDesktop",
     "Win32_System_SystemInformation",
@@ -72,6 +84,12 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[features]
+# Test hooks for the crash-recovery and self-update end-to-end tests: a crash
+# trigger file, an overridable update server, a build-time test signing key
+# and version. Never enabled in a normal build; see docs/updates.md.
+test-hooks = []
+
 [build-dependencies]
 slint-build = "=1.19.1"
 
@@ -81,3 +99,9 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# `cargo build --profile testhooks --features test-hooks`: release code
+# generation (panic = abort) in its own output folder, so test builds never
+# replace target/release/dwell.exe.
+[profile.testhooks]
+inherits = "release"

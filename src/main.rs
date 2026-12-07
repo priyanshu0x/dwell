@@ -7,11 +7,13 @@ mod fallback;
 mod host;
 mod layout;
 mod net;
+mod recovery;
 mod schedule;
 mod secrets;
 mod settings;
 mod stage;
 mod tray;
+mod update;
 mod widgets;
 mod win;
 
@@ -23,7 +25,7 @@ use slint::{CloseRequestResponse, ComponentHandle, Timer, TimerMode};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 const WINDOW_TITLE: &str = "Dwell";
 const SETTINGS_POLL_TICKS: u32 = 5;
@@ -68,10 +70,19 @@ struct Launch {
     mode: LaunchMode,
     /// `--dev <layout>` starts on that layout.
     layout: Option<String>,
+    /// Started by the supervisor (src/recovery/supervisor.rs) as the real
+    /// daemon; a daemon launch without it becomes the supervisor.
+    child: bool,
+    /// The previous daemon crashed: start hidden, and don't treat an idle
+    /// stretch that was already under way as a new one.
+    after_crash: bool,
 }
 
 impl Launch {
     fn parse(args: &[String], executable: &str) -> Launch {
+        let flag = |name: &str| args.iter().any(|arg| arg.eq_ignore_ascii_case(name));
+        let (child, after_crash) = (flag("--child"), flag("--after-crash"));
+        let args: Vec<String> = args.iter().filter(|arg| !arg.eq_ignore_ascii_case("--child") && !arg.eq_ignore_ascii_case("--after-crash")).cloned().collect();
         let first = args.first().map(|arg| arg.to_lowercase());
         let mode = match first.as_deref() {
             Some("--show") => LaunchMode::Show,
@@ -87,7 +98,7 @@ impl Launch {
             LaunchMode::Dev => args.get(1).map(|name| name.to_lowercase()),
             _ => None,
         };
-        Launch { mode, layout }
+        Launch { mode, layout, child, after_crash }
     }
 }
 
@@ -132,6 +143,15 @@ pub struct App {
     /// Custom tiles in layouts that name a missing widget or are too small.
     /// Shown with the settings problems, but never make settings invalid.
     custom_problems: RefCell<Vec<String>>,
+    /// Safe mode, quarantined custom widgets, paused built-ins (src/recovery).
+    recovery: RefCell<recovery::policy::State>,
+    updater: RefCell<update::Updater>,
+    /// A one-time message for the dashboard: (title, body, needs attention).
+    notice: RefCell<Option<(String, String, bool)>>,
+    /// The code `main` exits with; tells the supervisor what to do next.
+    exit_code: Cell<u32>,
+    #[cfg_attr(not(feature = "test-hooks"), allow(dead_code, reason = "only the test crash triggers read it"))]
+    started: Instant,
 }
 
 thread_local! {
@@ -159,24 +179,56 @@ impl App {
     }
 }
 
-fn main() -> Result<(), slint::PlatformError> {
+fn main() {
+    std::process::exit(run() as i32);
+}
+
+fn run() -> u32 {
+    // Before anything else, in every role: a crash must end the process
+    // quietly, never behind a Windows fault dialog (src/recovery/fault.rs).
+    recovery::fault::install();
+    recovery::install_panic_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // `dwell widget ...` is the command-line toolchain, not an app launch.
-    if args.first().is_some_and(|arg| arg.eq_ignore_ascii_case("widget")) {
-        std::process::exit(custom::cli::main(&args[1..]));
+    // `dwell widget|update|version ...` are command-line tools, not app launches.
+    match args.first().map(|arg| arg.to_lowercase()).as_deref() {
+        Some("widget") => return custom::cli::main(&args[1..]) as u32,
+        Some("update") => return update::cli::main(&args[1..]) as u32,
+        Some("version") | Some("--version") => return update::cli::version_main(&args[1..]) as u32,
+        _ => {}
     }
     let executable = std::env::current_exe().map(|path| path.display().to_string()).unwrap_or_default();
     let launch = Launch::parse(&args, &executable);
     if launch.mode == LaunchMode::Preview {
-        return Ok(());
+        return 0;
     }
     let single = launch.mode.when_already_running();
-    if single != WhenAlreadyRunning::RunAnyway && !win::claim_single_instance() {
-        if single == WhenAlreadyRunning::ShowThenExit {
-            win::signal_show();
+    if single != WhenAlreadyRunning::RunAnyway && !launch.child {
+        if !win::claim_single_instance() {
+            if single == WhenAlreadyRunning::ShowThenExit {
+                win::signal_show();
+            }
+            return 0;
         }
-        return Ok(());
+        // This process only watches; the daemon runs in a child, so a crash
+        // there is restarted (src/recovery).
+        return recovery::supervisor::run(launch.mode == LaunchMode::Show);
     }
+    if launch.child {
+        recovery::supervisor::attach_child(|| {
+            on_ui_thread(|_| {
+                let _ = slint::quit_event_loop();
+            })
+        });
+        #[cfg(feature = "test-hooks")]
+        recovery::testhooks::maybe_crash_at_startup(update::version::current());
+    }
+    match run_app(launch) {
+        Ok(code) => code,
+        Err(_) => recovery::policy::code::STARTUP_FAILED,
+    }
+}
+
+fn run_app(launch: Launch) -> Result<u32, slint::PlatformError> {
 
     let persist = launch.mode != LaunchMode::Dev;
     let data_dir = settings::store::data_dir();
@@ -189,6 +241,10 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         })
     });
+    let daemon = matches!(launch.mode, LaunchMode::Daemon | LaunchMode::Show);
+    let recovery = if persist && daemon { recovery::load(&data_dir) } else { recovery::policy::State::default() };
+    let updater = update::Updater::new(&data_dir, persist && daemon, wake.clone());
+    let after_crash = launch.after_crash;
     let app = Rc::new(App {
         launch,
         persist,
@@ -214,7 +270,15 @@ fn main() -> Result<(), slint::PlatformError> {
         beat_clocks: Cell::new(None),
         alerts: RefCell::new(alerts::Queue::default()),
         tray_parts: RefCell::new(Vec::new()),
+        recovery: RefCell::new(recovery),
+        updater: RefCell::new(updater),
+        notice: RefCell::new(None),
+        exit_code: Cell::new(recovery::policy::code::QUIT),
+        started: Instant::now(),
     });
+    // Whoever was away when the old daemon crashed is still away: that idle
+    // stretch was handled, so the dashboard doesn't pop up by itself.
+    app.idle_handled.set(after_crash);
     host::load_settings(&app);
     host::refresh_custom(&app);
     host::apply_dev_layout(&app);
@@ -229,6 +293,13 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         win::spawn_show_hotkey(|| on_ui_thread(show_dashboard));
         win::spawn_show_listener(|| on_ui_thread(show_dashboard));
+        win::spawn_update_listener(|| {
+            on_ui_thread(|app| {
+                app.updater.borrow_mut().adopt_staged();
+                tray::sync(app);
+            })
+        });
+        announce_startup(&app);
     }
     // Widgets load their saved state (a running timer) and fill the tray now,
     // not a second later.
@@ -243,9 +314,137 @@ fn main() -> Result<(), slint::PlatformError> {
         move || tick(&app)
     });
 
+    if app.keeps_running() {
+        // The event loop is up once timers run; healthy once it has stayed
+        // up a while, which is what an update's trial waits for.
+        Timer::single_shot(Duration::ZERO, recovery::crumb::ready);
+        Timer::single_shot(HEALTHY_AFTER, {
+            let app = Rc::downgrade(&app);
+            move || {
+                recovery::crumb::healthy();
+                if let Some(app) = app.upgrade() {
+                    announce_update(&app);
+                }
+            }
+        });
+    }
+
     slint::run_event_loop_until_quit()?;
     APP.with(|slot| slot.borrow_mut().take());
-    Ok(())
+    Ok(app.exit_code.get())
+}
+
+/// How long a new daemon must run before it counts as having started.
+const HEALTHY_AFTER: Duration = Duration::from_secs(15);
+
+/// Says once what happened before this start: a crash restart, safe mode,
+/// a rolled-back update. Tidies what earlier updates left behind.
+fn announce_startup(app: &Rc<App>) {
+    if !app.persist {
+        return;
+    }
+    let notice = app.recovery.borrow_mut().notice.take();
+    if let Some(notice) = notice {
+        let mut saved = recovery::load(&app.data_dir);
+        saved.notice = None;
+        let _ = recovery::save(&app.data_dir, &saved);
+        win::tray_notification(&notice.title, &notice.body, true);
+        *app.notice.borrow_mut() = Some((notice.title, notice.body, true));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        update::install::cleanup(&exe);
+    }
+    // After an update the Run key keeps pointing at the same path; rewrite
+    // it in case the exe was moved since it was set.
+    if win::start_at_login_enabled() {
+        win::set_start_at_login(true);
+    }
+    if let Some(mut record) = update::install::load(&app.data_dir) {
+        if record.phase == update::install::Phase::RolledBack && !record.announced {
+            let title = format!("Dwell {} didn't start, so Dwell went back to {}", record.to, record.from);
+            let body = format!("{}. Nothing else changed; it won't be offered again automatically.", record.reason.clone().unwrap_or_default());
+            win::tray_notification(&title, &body, true);
+            *app.notice.borrow_mut() = Some((title, body, true));
+            app.updater.borrow_mut().mark_failed(&record.to);
+            record.announced = true;
+            let _ = update::install::save(&app.data_dir, &record);
+        }
+    }
+}
+
+/// "Updated to vX.Y.Z", once, when the new version has proved it starts.
+fn announce_update(app: &Rc<App>) {
+    if !app.persist || !app.keeps_running() {
+        return;
+    }
+    let Some(record) = update::install::load(&app.data_dir) else { return };
+    if record.phase == update::install::Phase::Trial && record.to == update::version::current() {
+        let title = format!("Updated to v{}", record.to);
+        win::tray_notification(&title, &format!("Dwell {} is running.", record.to), true);
+        *app.notice.borrow_mut() = Some((title, String::new(), false));
+        host::refresh_notice(app);
+        if !recovery::crumb::supervised() {
+            // Nobody else will record it.
+            let mut record = record;
+            record.phase = update::install::Phase::Confirmed;
+            record.announced = true;
+            let _ = update::install::save(&app.data_dir, &record);
+        }
+    }
+}
+
+/// "Try again normally": safe mode off, then a fresh start so custom
+/// widgets load from scratch.
+fn leave_safe_mode(app: &Rc<App>) {
+    let mut state = recovery::load(&app.data_dir);
+    state.leave_safe_mode();
+    if app.persist {
+        let _ = recovery::save(&app.data_dir, &state);
+    }
+    if recovery::crumb::supervised() {
+        app.exit_code.set(recovery::policy::code::RESTART);
+        let _ = slint::quit_event_loop();
+        return;
+    }
+    *app.recovery.borrow_mut() = state;
+    host::refresh_custom(app);
+    host::apply_layout(app, true);
+    host::refresh_notice(app);
+}
+
+fn update_tick(app: &Rc<App>) {
+    let moment = {
+        let config = app.config.borrow();
+        let busy = app.widgets.borrow().iter().find_map(|widget| widget.busy()).map(str::to_string);
+        update::Moment {
+            auto_check: config.settings.updates.auto_check,
+            prerelease: config.settings.updates.prerelease,
+            auto_install: config.settings.updates.auto_install,
+            fullscreen: !app.visible.get() && win::foreground_is_fullscreen(),
+            dashboard_visible: app.visible.get(),
+            busy,
+        }
+    };
+    let effects = app.updater.borrow_mut().tick(&moment);
+    for effect in effects {
+        match effect {
+            update::Effect::Notify { title, body } => {
+                win::tray_notification(&title, &body, true);
+            }
+            update::Effect::Restart => {
+                app.exit_code.set(recovery::policy::code::UPDATE_INSTALLED);
+                let _ = slint::quit_event_loop();
+            }
+        }
+    }
+    tray::sync_update(app);
+    // Download progress and the like, while the dashboard is up.
+    if let Some(ui) = app.dashboard().filter(|_| app.visible.get()) {
+        let notice = host::notice(app);
+        if ui.global::<Host>().get_notice() != notice {
+            ui.global::<Host>().set_notice(notice);
+        }
+    }
 }
 
 fn tick(app: &Rc<App>) {
@@ -268,7 +467,38 @@ fn tick(app: &Rc<App>) {
         host::pump_widgets(app, false, false);
     }
     if app.keeps_running() {
+        recovery::crumb::beat();
         watch_idle(app);
+        update_tick(app);
+    }
+    #[cfg(feature = "test-hooks")]
+    if app.keeps_running() {
+        recovery::testhooks::maybe_crash_after(app.started.elapsed());
+        for invocation in recovery::testhooks::take_invocations() {
+            test_invoke(app, &invocation);
+        }
+    }
+}
+
+/// End-to-end tests drive the real tray and tile callbacks through this
+/// instead of synthetic clicks (src/recovery/testhooks.rs).
+#[cfg(feature = "test-hooks")]
+fn test_invoke(app: &Rc<App>, invocation: &str) {
+    let (action, arg) = invocation.split_once(' ').unwrap_or((invocation, ""));
+    let tray = app.tray.borrow().as_ref().map(|tray| tray.clone_strong());
+    match (action, tray) {
+        ("quit", Some(tray)) => tray.invoke_quit(),
+        ("check-updates", Some(tray)) => tray.invoke_check_updates(),
+        ("update", Some(tray)) => tray.invoke_update(),
+        ("leave-safe-mode", Some(tray)) => tray.invoke_leave_safe_mode(),
+        ("show", _) => show_dashboard(app),
+        ("hide", _) => {
+            if let Some(ui) = app.dashboard() {
+                ui.invoke_dismiss();
+            }
+        }
+        ("try-again", _) => host::recovery_action(app, arg.trim(), 1),
+        _ => {}
     }
 }
 
@@ -314,6 +544,10 @@ fn watch_idle(app: &Rc<App>) {
     if app.idle_handled.get() || app.visible.get() {
         return;
     }
+    // Safe mode after crashes with the dashboard up and no known cause.
+    if app.recovery.borrow().safe.as_ref().is_some_and(|safe| safe.no_auto_show) {
+        return;
+    }
     // Don't interrupt fullscreen video, games or presentations. Keep
     // polling: the dashboard opens once fullscreen ends if still idle.
     if suppress_fullscreen && win::foreground_is_fullscreen() {
@@ -331,6 +565,7 @@ fn show_dashboard(app: &Rc<App>) {
         return;
     }
 
+    let _crumb = recovery::crumb::enter(recovery::crumb::Kind::Host, "dashboard", recovery::crumb::Phase::Show);
     let existing = app.dashboard();
     let first_show = existing.is_none();
     let ui = match existing {
@@ -346,6 +581,7 @@ fn show_dashboard(app: &Rc<App>) {
     };
 
     app.visible.set(true);
+    recovery::crumb::set_visible(true);
     host::push_to_dashboard(app);
     host::pump_widgets(app, false, true);
     if app.launch.mode != LaunchMode::Dev {
@@ -437,6 +673,22 @@ fn wire_dashboard(app: &Rc<App>, ui: &Dashboard) {
             }
         }
     });
+    ui.global::<Host>().on_notice_action({
+        let app = Rc::downgrade(app);
+        move |action| {
+            if let Some(app) = app.upgrade() {
+                host::notice_action(&app, action);
+            }
+        }
+    });
+    ui.global::<RecoveryView>().on_act({
+        let app = Rc::downgrade(app);
+        move |key, action| {
+            if let Some(app) = app.upgrade() {
+                host::recovery_action(&app, &key, action);
+            }
+        }
+    });
     ui.global::<HostApi>().on_open_settings({
         let app = Rc::downgrade(app);
         move || {
@@ -446,6 +698,7 @@ fn wire_dashboard(app: &Rc<App>, ui: &Dashboard) {
         }
     });
     for widget in app.widgets.borrow_mut().iter_mut() {
+        let _crumb = recovery::crumb::enter(recovery::crumb::Kind::BuiltIn, widget.spec().id, recovery::crumb::Phase::Show);
         widget.attach(ui, &app.wake);
     }
     app.custom.borrow().attach(&ui.global::<CustomView>(), &app.wake);
@@ -500,6 +753,8 @@ fn open_settings_from_dashboard(app: &Rc<App>) {
 
 fn finish_hide(app: &Rc<App>) {
     app.visible.set(false);
+    recovery::crumb::set_visible(false);
+    recovery::crumb::custom_on_screen(&[]);
     if app.keeps_running() {
         // The window stays alive, only hidden: rebuilding it cost about a
         // quarter of a second of blank screen on every show.
@@ -544,6 +799,15 @@ mod tests {
         // A little skew between the clocks is noise, not sleep.
         assert_eq!(split((s(100), s(90)), (s(101), s(90))), (s(1), s(0)));
         assert_eq!(split((s(100), s(90)), (s(3700), s(91))), (s(1), s(3599)));
+    }
+
+    #[test]
+    fn the_supervisor_flags_are_separate_from_the_mode() {
+        let child = parse(&["--child", "--show", "--after-crash"], "dwell.exe");
+        assert_eq!((child.mode, child.child, child.after_crash), (LaunchMode::Show, true, true));
+        let plain = parse(&["--child"], "dwell.exe");
+        assert_eq!((plain.mode, plain.child, plain.after_crash), (LaunchMode::Daemon, true, false));
+        assert!(!parse(&["--daemon"], "dwell.exe").child);
     }
 
     #[test]
