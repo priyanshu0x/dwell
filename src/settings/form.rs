@@ -21,8 +21,30 @@ pub enum Target {
     StartAtLogin,
     AutoCheck,
     AutoInstall,
+    /// A switch in `clock`: "hour24", "seconds" or "date".
+    Clock(&'static str),
     Widget { widget: &'static str, key: &'static str },
+    /// A secret an installed custom widget declares; lives only in the
+    /// secret store, under `custom::secret_id`.
+    CustomSecret { widget: String, name: String },
     Link(Link),
+}
+
+/// The screen's tabs, in order; a row's `tab` indexes this.
+pub const TABS: [&str; 4] = ["GENERAL", "WIDGETS", "LAYOUT", "UPDATES"];
+pub const TAB_GENERAL: usize = 0;
+pub const TAB_WIDGETS: usize = 1;
+pub const TAB_LAYOUT: usize = 2;
+pub const TAB_UPDATES: usize = 3;
+
+/// An installed custom widget with something to set: its declared secrets.
+/// (Custom widgets declare no options; those stay in settings.json.)
+#[derive(Clone, Debug, PartialEq)]
+pub struct CustomSection {
+    pub id: String,
+    pub name: String,
+    /// `(NAME, description)`.
+    pub secrets: Vec<(String, String)>,
 }
 
 /// Things the screen hands over to the file rather than editing itself.
@@ -31,6 +53,8 @@ pub enum Link {
     SettingsFile,
     Layouts,
     Guide,
+    /// The layout picker with live previews.
+    ChooseLayout,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -54,6 +78,12 @@ pub struct Row {
     /// The value when the screen opened: the text, or the chosen option.
     pub text: String,
     pub selected: usize,
+    /// Index into `TABS`.
+    pub tab: usize,
+    /// The section a row belongs to on the Widgets tab: a widget id or a
+    /// custom widget's layout id ("custom:<id>"). A tile's gear opens the
+    /// screen on it. Empty elsewhere.
+    pub anchor: String,
 }
 
 /// What the user has entered in one row so far.
@@ -75,7 +105,7 @@ impl Row {
     }
 
     fn new(target: Target, label: &str, control: Control) -> Row {
-        Row { target, label: label.to_string(), help: String::new(), placeholder: String::new(), control, text: String::new(), selected: 0 }
+        Row { target, label: label.to_string(), help: String::new(), placeholder: String::new(), control, text: String::new(), selected: 0, tab: TAB_GENERAL, anchor: String::new() }
     }
 
     fn text(target: Target, label: &str, value: &str, placeholder: &str, help: &str) -> Row {
@@ -94,36 +124,48 @@ impl Row {
 
 /// The rows for the current settings. `start_at_login` is the real state
 /// (the registry), which settings.json doesn't hold.
-pub fn rows(config: &Config, secrets: &dyn SecretStore, start_at_login: bool) -> Vec<Row> {
+pub fn rows(config: &Config, secrets: &dyn SecretStore, start_at_login: bool, custom: &[CustomSection]) -> Vec<Row> {
     let settings = &config.settings;
-    let mut rows = vec![Row::section("GENERAL")];
-    rows.push(Row::text(
-        Target::City,
-        "City",
-        settings.location.city.trim(),
-        "Lisbon, or Springfield, US",
-        "For the weather. Leave empty for a clock without weather.",
-    ));
-    let units = vec![("metric".to_string(), "°C · KM/H".to_string()), ("imperial".to_string(), "°F · MPH".to_string())];
-    rows.push(Row { selected: usize::from(settings.units == Units::Imperial), ..Row::new(Target::Units, "Units", Control::Choice(units)) });
-    rows.push(Row::text(
-        Target::IdleMinutes,
-        "Open after",
-        &minutes_text(settings.idle.timeout_seconds),
-        "5",
-        "Minutes without mouse or keyboard before the dashboard opens by itself.",
-    ));
-    let layouts: Vec<(String, String)> = config.layouts.iter().map(|entry| (entry.layout.id.clone(), entry.layout.name.to_uppercase())).collect();
-    let active = layouts.iter().position(|(id, _)| *id == settings.active_layout).unwrap_or(0);
-    rows.push(Row {
-        selected: active,
-        help: "V on the dashboard switches too. A schedule rule can take over at its next start time.".to_string(),
-        ..Row::new(Target::Layout, "Layout", Control::Choice(layouts))
-    });
-    rows.push(Row::switch(Target::StartAtLogin, "Start at login", start_at_login, ""));
+    let mut rows = Vec::new();
+    let mut add = |tab: usize, anchor: &str, row: Row| rows.push(Row { tab, anchor: anchor.to_string(), ..row });
 
-    for spec in widgets::SPECS.iter().filter(|spec| spec.available && !spec.settings.is_empty()) {
-        rows.push(Row::section(&spec.name.to_uppercase()));
+    add(
+        TAB_GENERAL,
+        "",
+        Row::text(
+            Target::IdleMinutes,
+            "Open after",
+            &minutes_text(settings.idle.timeout_seconds),
+            "5",
+            "Minutes without mouse or keyboard before the dashboard opens by itself.",
+        ),
+    );
+    add(TAB_GENERAL, "", Row::switch(Target::StartAtLogin, "Start at login", start_at_login, ""));
+    add(TAB_GENERAL, "", Row::section("FILES AND HELP"));
+    add(TAB_GENERAL, "", Row::link(Link::SettingsFile, "Everything else", "OPEN SETTINGS.JSON", "Schedule rules and the options this screen leaves out. Dwell reloads the file when you save it."));
+    add(TAB_GENERAL, "", Row::link(Link::Guide, "Help", "OPEN THE GUIDE", "Every setting, with examples."));
+
+    for spec in widgets::SPECS.iter().filter(|spec| spec.available) {
+        // The clock and weather tile's settings are app-wide fields (other
+        // widgets read the city and the clock format too), so they are
+        // listed here rather than in its spec.
+        let own = spec.id == widgets::time_weather::SPEC.id;
+        if spec.settings.is_empty() && !own {
+            continue;
+        }
+        add(TAB_WIDGETS, spec.id, Row::section(&spec.name.to_uppercase()));
+        if own {
+            add(
+                TAB_WIDGETS,
+                spec.id,
+                Row::text(Target::City, "City", settings.location.city.trim(), "Lisbon, or Springfield, US", "For the weather. Leave empty for a clock without weather."),
+            );
+            let units = vec![("metric".to_string(), "°C · KM/H".to_string()), ("imperial".to_string(), "°F · MPH".to_string())];
+            add(TAB_WIDGETS, spec.id, Row { selected: usize::from(settings.units == Units::Imperial), ..Row::new(Target::Units, "Units", Control::Choice(units)) });
+            add(TAB_WIDGETS, spec.id, Row::switch(Target::Clock("hour24"), "24-hour clock", settings.clock.hour24, ""));
+            add(TAB_WIDGETS, spec.id, Row::switch(Target::Clock("seconds"), "Seconds", settings.clock.seconds, ""));
+            add(TAB_WIDGETS, spec.id, Row::switch(Target::Clock("date"), "Date", settings.clock.date, ""));
+        }
         let options = settings.widget_options(spec.id);
         for field in spec.settings {
             let target = Target::Widget { widget: spec.id, key: field.key };
@@ -152,27 +194,84 @@ pub fn rows(config: &Config, secrets: &dyn SecretStore, start_at_login: bool) ->
                     };
                     Row { selected, ..Row::new(target, field.label, Control::Choice(options)) }
                 }
+                FieldKind::Number { default, .. } => Row::text(target, field.label, &number_text(stored.and_then(as_number).unwrap_or(*default)), "", ""),
+                FieldKind::Switch(default) => Row::switch(target, field.label, stored.and_then(as_switch).unwrap_or(*default), ""),
             };
-            row.placeholder = field.placeholder.to_string();
-            row.help = field.help.to_string();
-            rows.push(row);
+            if !field.placeholder.is_empty() {
+                row.placeholder = field.placeholder.to_string();
+            }
+            row.help = match &field.kind {
+                FieldKind::Number { min, max, .. } if field.help.is_empty() => format!("{} to {}.", number_text(*min), number_text(*max)),
+                FieldKind::Number { min, max, .. } => format!("{} {} to {}.", field.help, number_text(*min), number_text(*max)),
+                _ => field.help.to_string(),
+            };
+            add(TAB_WIDGETS, spec.id, row);
+        }
+    }
+    for section in custom.iter().filter(|section| !section.secrets.is_empty()) {
+        let anchor = crate::custom::layout_id(&section.id);
+        add(TAB_WIDGETS, &anchor, Row::section(&format!("{} · CUSTOM", section.name.to_uppercase())));
+        for (name, about) in &section.secrets {
+            let saved = matches!(secrets.get(&crate::custom::secret_id(&section.id, name)), Ok(Some(value)) if !value.trim().is_empty());
+            let target = Target::CustomSecret { widget: section.id.clone(), name: name.clone() };
+            add(TAB_WIDGETS, &anchor, Row { help: about.clone(), ..Row::new(target, name, Control::Secret { saved }) });
         }
     }
 
-    rows.push(Row::section("UPDATES"));
-    rows.push(Row::switch(Target::AutoCheck, "Check for updates", settings.updates.auto_check, "About once a day. Nothing is installed without a click."));
-    rows.push(Row::switch(
-        Target::AutoInstall,
-        "Install by itself",
-        settings.updates.auto_install,
-        "Installs a found update without the click, while the dashboard is hidden.",
-    ));
+    let layouts: Vec<(String, String)> = config.layouts.iter().map(|entry| (entry.layout.id.clone(), entry.layout.name.to_uppercase())).collect();
+    let active = layouts.iter().position(|(id, _)| *id == settings.active_layout).unwrap_or(0);
+    add(
+        TAB_LAYOUT,
+        "",
+        Row {
+            selected: active,
+            help: "V on the dashboard switches too. A schedule rule can take over at its next start time.".to_string(),
+            ..Row::new(Target::Layout, "Layout", Control::Choice(layouts))
+        },
+    );
+    add(TAB_LAYOUT, "", Row::link(Link::ChooseLayout, "See them", "CHOOSE LAYOUT…", "Shows each layout on the dashboard so you can pick by looking."));
+    add(TAB_LAYOUT, "", Row::link(Link::Layouts, "Tiles", "EDIT LAYOUTS", "Copies the layout on screen into settings.json so you can change its tiles. Schedule rules are edited there too."));
 
-    rows.push(Row::section("MORE IN SETTINGS.JSON"));
-    rows.push(Row::link(Link::Layouts, "Layouts", "EDIT LAYOUTS", "Copies the layout on screen into the file so you can change its tiles."));
-    rows.push(Row::link(Link::SettingsFile, "Everything else", "OPEN SETTINGS.JSON", "Schedule rules, clock format, widget options. Dwell reloads the file when you save it."));
-    rows.push(Row::link(Link::Guide, "Help", "OPEN THE GUIDE", "Every setting, with examples."));
+    add(TAB_UPDATES, "", Row::switch(Target::AutoCheck, "Check for updates", settings.updates.auto_check, "A few times a day, in the background."));
+    add(
+        TAB_UPDATES,
+        "",
+        Row::switch(
+            Target::AutoInstall,
+            "Install by itself",
+            settings.updates.auto_install,
+            "Downloads, verifies and installs a new version with no click, while the dashboard is hidden and no focus round is running. OFF: Dwell tells you and waits for Update in the tray.",
+        ),
+    );
     rows
+}
+
+fn as_number(value: &Value) -> Option<f64> {
+    value.as_f64().or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
+}
+
+fn as_switch(value: &Value) -> Option<bool> {
+    value.as_bool().or_else(|| match value.as_str().map(str::trim) {
+        Some("true") => Some(true),
+        Some("false") => Some(false),
+        _ => None,
+    })
+}
+
+/// 25 -> "25", 0.5 -> "0.5".
+fn number_text(number: f64) -> String {
+    let text = format!("{number:.2}");
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// A typed number within a field's range, as the JSON value to store.
+fn parse_number(text: &str, min: f64, max: f64, whole: bool, example: f64) -> Result<Value, String> {
+    let fix = || format!("Use {} from {} to {}, for example {}", if whole { "a whole number" } else { "a number" }, number_text(min), number_text(max), number_text(example));
+    let number: f64 = text.trim().replace(',', ".").parse().map_err(|_| fix())?;
+    if !(min..=max).contains(&number) || (whole && number.fract() != 0.0) {
+        return Err(fix());
+    }
+    Ok(if number.fract() == 0.0 { json!(number as i64) } else { json!(number) })
 }
 
 fn minutes_text(seconds: u64) -> String {
@@ -227,6 +326,8 @@ pub struct Plan {
     pub city: Option<(usize, String)>,
     /// Widgets whose stored secret changes.
     pub resecreted: Vec<&'static str>,
+    /// A custom widget's secret changes.
+    pub custom_secrets: bool,
 }
 
 impl Plan {
@@ -275,21 +376,43 @@ pub fn plan(rows: &[Row], entries: &[Entry], config: &Config, now: NaiveDateTime
             (Target::StartAtLogin, _) if moved => plan.start_at_login = Some(entry.selected == 0),
             (Target::AutoCheck, _) if moved => plan.edits.push(Edit::Set(path(&["updates", "autoCheck"]), json!(entry.selected == 0))),
             (Target::AutoInstall, _) if moved => plan.edits.push(Edit::Set(path(&["updates", "autoInstall"]), json!(entry.selected == 0))),
+            (Target::Clock(key), _) if moved => plan.edits.push(Edit::Set(path(&["clock", key]), json!(entry.selected == 0))),
+            (Target::CustomSecret { widget, name }, Control::Secret { saved }) => {
+                let id = crate::custom::secret_id(widget, name);
+                if !typed.is_empty() {
+                    plan.secrets.push((index, SecretOp::Set { id, value: typed.to_string() }));
+                    plan.custom_secrets = true;
+                } else if *saved && entry.clear {
+                    plan.secrets.push((index, SecretOp::Delete { id }));
+                    plan.custom_secrets = true;
+                }
+            }
             (Target::Widget { widget, key }, control) => {
                 let at = path(&["widgets", widget, key]);
                 let field = widgets::spec(widget).and_then(|spec| spec.settings.iter().find(|field| field.key == *key));
-                match control {
-                    Control::Choice(options) if moved => {
+                match (control, field.map(|field| &field.kind)) {
+                    (Control::Choice(_), Some(FieldKind::Switch(_))) if moved => plan.edits.push(Edit::Set(at, json!(entry.selected == 0))),
+                    (Control::Text, Some(FieldKind::Number { min, max, whole, default })) if typed != row.text => {
+                        if typed.is_empty() {
+                            plan.edits.push(Edit::Remove(at));
+                        } else {
+                            match parse_number(typed, *min, *max, *whole, *default) {
+                                Ok(value) => plan.edits.push(Edit::Set(at, value)),
+                                Err(problem) => problems.push((index, problem)),
+                            }
+                        }
+                    }
+                    (Control::Choice(options), _) if moved => {
                         if let Some(value) = chosen(options) {
                             plan.edits.push(Edit::Set(at, json!(value)));
                         }
                     }
-                    Control::Text if typed != row.text => match field.map_or(Ok(()), |field| if typed.is_empty() { Ok(()) } else { (field.check)(typed) }) {
+                    (Control::Text, _) if typed != row.text => match field.map_or(Ok(()), |field| if typed.is_empty() { Ok(()) } else { (field.check)(typed) }) {
                         Ok(()) if typed.is_empty() => plan.edits.push(Edit::Remove(at)),
                         Ok(()) => plan.edits.push(Edit::Set(at, json!(typed))),
                         Err(problem) => problems.push((index, problem)),
                     },
-                    Control::Secret { .. } if !typed.is_empty() => match field.map_or(Ok(()), |field| (field.check)(typed)) {
+                    (Control::Secret { .. }, _) if !typed.is_empty() => match field.map_or(Ok(()), |field| (field.check)(typed)) {
                         Ok(()) => {
                             // Keep an id the file already names.
                             let id = config
@@ -304,7 +427,7 @@ pub fn plan(rows: &[Row], entries: &[Entry], config: &Config, now: NaiveDateTime
                         }
                         Err(problem) => problems.push((index, problem)),
                     },
-                    Control::Secret { saved: true } if entry.clear => {
+                    (Control::Secret { saved: true }, _) if entry.clear => {
                         if let Some(id) = config.settings.widget_options(widget).get(*key).and_then(secrets::referenced_id) {
                             plan.secrets.push((index, SecretOp::Delete { id: id.to_string() }));
                         }
@@ -417,7 +540,7 @@ mod tests {
     impl Screen {
         fn open(value: Value, secrets: &MemoryStore) -> Screen {
             let config = config(value);
-            let rows = rows(&config, secrets, false);
+            let rows = rows(&config, secrets, false, &[]);
             let entries = rows.iter().map(Row::entry).collect();
             Screen { config, rows, entries }
         }
@@ -496,6 +619,75 @@ mod tests {
         assert!(after.updates.auto_install && after.updates.auto_check);
         // Start at login is the registry's, never the file's.
         assert!(!format!("{:?}", plan.edits).to_lowercase().contains("login"));
+    }
+
+    #[test]
+    fn every_row_is_on_a_tab_and_each_widget_has_its_own_section() {
+        let custom = [CustomSection { id: "hn".into(), name: "Hacker News".into(), secrets: vec![("token".into(), "API token".into())] }];
+        let rows = rows(&config(json!({})), &MemoryStore::default(), false, &custom);
+        assert!(rows.iter().all(|row| row.tab < TABS.len()));
+        for tab in 0..TABS.len() {
+            assert!(rows.iter().any(|row| row.tab == tab && row.control != Control::Section), "{} is empty", TABS[tab]);
+        }
+        // Anchors are what a tile's gear asks for; only the Widgets tab has them.
+        assert!(rows.iter().all(|row| row.anchor.is_empty() == (row.tab != TAB_WIDGETS)));
+        for id in ["time-weather", "calendar", "todos", "pomodoro", "custom:hn"] {
+            let section: Vec<&Row> = rows.iter().filter(|row| row.anchor == id).collect();
+            assert!(section.len() > 1 && section[0].control == Control::Section, "{id}");
+        }
+        assert_eq!(rows[at(&rows, Target::City)].anchor, "time-weather");
+        assert_eq!((rows[at(&rows, Target::Layout)].tab, rows[at(&rows, Target::AutoInstall)].tab), (TAB_LAYOUT, TAB_UPDATES));
+        assert_eq!(rows[at(&rows, Target::Link(Link::ChooseLayout))].tab, TAB_LAYOUT);
+    }
+
+    #[test]
+    fn a_number_is_checked_against_its_range_and_stored_as_a_number() {
+        let path = || vec!["widgets".to_string(), "pomodoro".to_string(), "workMinutes".to_string()];
+        let mut screen = Screen::open(json!({}), &MemoryStore::default());
+        screen.type_in(widget("pomodoro", "workMinutes"), " 50 ");
+        assert_eq!(screen.plan().unwrap().edits, vec![Edit::Set(path(), json!(50))]);
+
+        let row = screen.type_in(widget("pomodoro", "workMinutes"), "lots");
+        let problems = screen.plan().unwrap_err();
+        assert_eq!(problems[0].0, row);
+        assert!(problems[0].1.contains("for example"), "{}", problems[0].1);
+        screen.type_in(widget("pomodoro", "workMinutes"), "25");
+        screen.type_in(widget("pomodoro", "cyclesUntilLongBreak"), "2.5");
+        assert_eq!(screen.plan().unwrap_err().len(), 1, "a whole number is asked for");
+
+        // Emptied: the option leaves the file and the default applies again.
+        let mut screen = Screen::open(json!({ "widgets": { "pomodoro": { "workMinutes": 50 } } }), &MemoryStore::default());
+        screen.type_in(widget("pomodoro", "workMinutes"), "");
+        assert_eq!(screen.plan().unwrap().edits, vec![Edit::Remove(path())]);
+    }
+
+    #[test]
+    fn switches_write_a_boolean_only_when_moved() {
+        let mut screen = Screen::open(json!({}), &MemoryStore::default());
+        screen.pick(widget("pomodoro", "enableSound"), "off");
+        screen.pick(Target::Clock("seconds"), "on");
+        let edits = screen.plan().unwrap().edits;
+        assert!(edits.contains(&Edit::Set(path(&["widgets", "pomodoro", "enableSound"]), json!(false))), "{edits:?}");
+        assert!(edits.contains(&Edit::Set(path(&["clock", "seconds"]), json!(true))), "{edits:?}");
+        assert_eq!(edits.len(), 2);
+        assert!(preview(&screen.config, &edits).unwrap().settings.clock.seconds);
+    }
+
+    #[test]
+    fn a_custom_widgets_secret_goes_to_the_store_and_never_to_the_file() {
+        let custom = [CustomSection { id: "hn".into(), name: "Hacker News".into(), secrets: vec![("token".into(), "API token".into())] }];
+        let config = config(json!({}));
+        let secrets = MemoryStore::with(&[("widget.hn.token", "old-value")]);
+        let rows = rows(&config, &secrets, false, &custom);
+        let row = at(&rows, Target::CustomSecret { widget: "hn".into(), name: "token".into() });
+        assert_eq!(rows[row].control, Control::Secret { saved: true });
+        assert!(!format!("{rows:?}").contains("old-value"));
+        let mut entries: Vec<Entry> = rows.iter().map(Row::entry).collect();
+        assert!(plan(&rows, &entries, &config, now()).unwrap().is_empty());
+        entries[row].text = " new-value ".into();
+        let plan = plan(&rows, &entries, &config, now()).unwrap();
+        assert_eq!(plan.secrets, vec![(row, SecretOp::Set { id: "widget.hn.token".into(), value: "new-value".into() })]);
+        assert!(plan.edits.is_empty() && plan.custom_secrets);
     }
 
     #[test]

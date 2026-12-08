@@ -5,7 +5,7 @@
 //! (`from == to` means a full 24 hours); `days` name the day the window
 //! starts. When rules overlap, the one listed first wins.
 //!
-//! A manual choice (tray, `V`, the ⋮ button) wins until the next boundary,
+//! A manual choice (tray, `V`, the settings screen) wins until the next boundary,
 //! i.e. the next moment any rule starts or ends. After that the rules decide
 //! again, and outside every rule the last manual choice is shown.
 

@@ -704,7 +704,7 @@ component NoticeBody inherits VerticalLayout {
     }
     function run(action: int) {
         if (action == 2) {
-            HostApi.settings();
+            HostApi.widget-settings("todos");
         } else {
             TodosView.act(action);
         }
@@ -834,7 +834,6 @@ component StatusLine inherits Rectangle {
 
 // The tile. variant: 0 list · 1 focus · 2 matrix (SPEC order).
 export component TodosTile inherits Rectangle {
-    in property <int> pulse-group;
     in property <int> variant;
     in property <int> slot;
     property <bool> adding: TodosView.adding-slot == root.slot;
@@ -848,7 +847,7 @@ export component TodosTile inherits Rectangle {
             Rectangle {
                 height: 36px;
                 Topbar {
-                    pulse-group: root.pulse-group;
+                    settings-id: "todos";
                     eyebrow: TodosView.eyebrow;
                     place: TodosView.subtitle;
                     tint: TodosView.dot == 0 ? T.mint : (TodosView.dot == 1 ? T.amber : T.faint);

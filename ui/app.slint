@@ -21,14 +21,14 @@ import { CalendarTile, CalendarView, CalHero, CalRow, CalDay, CalNotice } from "
 import { PlaceholderTile } from "widgets/placeholder.slint";
 import { CustomTile, CustomView, CustomTileState, CustomLine, CustomSecretAsk } from "widgets/custom.slint";
 import { RecoveryTile, RecoveryView, RecoveryTileState, NoticeCard, NoticeState } from "widgets/recovery.slint";
-import { SettingsSheet, SettingsCorner, SettingsView, SettingRow } from "settings.slint";
+import { SettingsSheet, SettingsCorner, SettingsView, SettingRow, SettingTab } from "settings.slint";
 
 // Re-exported so Rust can reach them.
 export { HostApi, TimeWeatherView, WeatherData, ForecastDay, TodosView, TodoRow, TodoCell, TodoNotice, PomodoroView }
 export { CalendarView, CalHero, CalRow, CalDay, CalNotice }
 export { CustomView, CustomTileState, CustomLine, CustomSecretAsk }
 export { RecoveryView, RecoveryTileState, NoticeState }
-export { SettingsView, SettingRow }
+export { SettingsView, SettingRow, SettingTab }
 
 // One tile of the active layout, already in design pixels.
 export struct TileData {
@@ -106,7 +106,6 @@ export component Dashboard inherits Window {
     callback closed();
     property <bool> shown: false;
     property <bool> help: false;
-    property <int> tick: 0;
 
     title: "Dwell";
     icon: @image-url("icons/app.png");
@@ -148,23 +147,6 @@ export component Dashboard inherits Window {
         triggered => {
             self.running = false;
             root.closed();
-        }
-    }
-
-    // The header dots breathe in 80 ms steps (not at display rate), and each
-    // step updates only one group of at most three tiles' dots, sampling the
-    // same 2.4 s curve. Slint's dirty region holds three rectangles: more
-    // dots changing in one frame merged into strips across the tiles'
-    // contents, which were then repainted every step (13% of a core with
-    // six tiles). Every frame still walks all elements, so the step rate
-    // stays at 12.5 per second however many tiles there are.
-    property <int> pulse-groups: min(6, max(1, ceil(Host.tiles.length / 3)));
-    Timer {
-        interval: 80ms;
-        running: root.shown;
-        triggered => {
-            root.tick = root.tick >= 29 ? 0 : root.tick + 1;
-            T.set-pulse(Math.mod(root.tick, root.pulse-groups), 0.5 - 0.5 * cos(root.tick * 12deg));
         }
     }
 
@@ -251,34 +233,29 @@ export component Dashboard inherits Window {
                     width: tile.width;
                     height: tile.height;
                     variant: tile.variant;
-                    pulse-group: Math.mod(floor(i / 3), 6);
                 }
                 if tile.widget == "todos": TodosTile {
                     width: tile.width;
                     height: tile.height;
                     variant: tile.variant;
                     slot: tile.slot;
-                    pulse-group: Math.mod(floor(i / 3), 6);
                 }
                 if tile.widget == "pomodoro": PomodoroTile {
                     width: tile.width;
                     height: tile.height;
                     variant: tile.variant;
-                    pulse-group: Math.mod(floor(i / 3), 6);
                 }
                 if tile.widget == "calendar": CalendarTile {
                     width: tile.width;
                     height: tile.height;
                     variant: tile.variant;
                     slot: tile.slot;
-                    pulse-group: Math.mod(floor(i / 3), 6);
                 }
                 if tile.widget == "custom": CustomTile {
                     width: tile.width;
                     height: tile.height;
                     index: tile.custom;
                     factory: tile.factory;
-                    pulse-group: Math.mod(floor(i / 3), 6);
                 }
                 if tile.widget == "recovery": RecoveryTile {
                     width: tile.width;
@@ -289,7 +266,6 @@ export component Dashboard inherits Window {
                     width: tile.width;
                     height: tile.height;
                     title: tile.title;
-                    pulse-group: Math.mod(floor(i / 3), 6);
                 }
             }
         }
@@ -369,7 +345,7 @@ export component Dashboard inherits Window {
                     alignment: start;
                     Mono { text: "KEYBOARD"; letter-spacing: 3.96px; }
                     HelpRow { keys: "Esc"; what: "Hide the dashboard"; }
-                    HelpRow { keys: "V / ⋮"; what: "Next layout"; }
+                    HelpRow { keys: "V"; what: "Next layout"; }
                     HelpRow { keys: "S"; what: "Settings"; }
                     HelpRow { keys: "Ctrl+R"; what: "Refresh widgets"; }
                     HelpRow { keys: "Ctrl+X / Ctrl+Q"; what: "Hide the dashboard"; }

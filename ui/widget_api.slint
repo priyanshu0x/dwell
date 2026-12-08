@@ -26,16 +26,15 @@ export global T {
     out property <color> rain2: #bd79df;
     out property <string> mono: "JetBrains Mono";
     out property <string> sans: "Inter Tight";
-    // 0..1 breathing phases of the header dots, one per group of up to three
-    // tiles; the dashboard's timer steps one group at a time (see app.slint).
+    // The header dots used to breathe; nothing steps these any more (the
+    // animation repainted the dashboard 12 times a second). They stay
+    // because T is part of the custom-widget API, which only ever grows.
     in-out property <float> pulse0: 1.0;
     in-out property <float> pulse1: 1.0;
     in-out property <float> pulse2: 1.0;
     in-out property <float> pulse3: 1.0;
     in-out property <float> pulse4: 1.0;
     in-out property <float> pulse5: 1.0;
-    // A dot reads only its own group's phase, so stepping one group leaves
-    // the other dots untouched.
     public pure function pulse(group: int) -> float {
         return group == 0 ? pulse0 : (group == 1 ? pulse1 : (group == 2 ? pulse2 : (group == 3 ? pulse3 : (group == 4 ? pulse4 : pulse5))));
     }
@@ -50,8 +49,6 @@ export global T {
 }
 
 export global HostApi {
-    // The ⋮ button: the host switches to the next layout.
-    callback menu();
     // Hands the keyboard back to the dashboard's window keys (Esc hides,
     // V, F1, Ctrl+R). Call it when a widget closes a focused Field.
     callback return-focus();
@@ -60,6 +57,10 @@ export global HostApi {
     callback open-settings();
     // Opens the settings screen, for "fix it in settings" buttons.
     callback settings();
+    // Opens the settings screen on one widget's section: a widget id
+    // ("todos") or a custom widget's layout id ("custom:<id>"). The gear
+    // in a tile's header and a tile's own "Open settings" buttons call it.
+    callback widget-settings(string);
 }
 
 export component Mono inherits Text {
@@ -71,38 +72,19 @@ export component Mono inherits Text {
 export component PulseDot inherits Rectangle {
     in property <color> tint: T.mint;
     in property <color> glow: T.mint-glow;
-    // The tile's pulse group (Dashboard passes it to every tile).
-    in property <int> group;
+    // Still: a dot that animates makes the software renderer repaint for
+    // as long as the dashboard is up. Its colour carries the meaning.
     width: 6px;
     height: 6px;
     border-radius: 3px;
     background: tint;
     drop-shadow-blur: 9px;
     drop-shadow-color: glow;
-    opacity: 0.45 + 0.55 * T.pulse(root.group);
 }
 
-// The ⋮ button every tile header carries.
-export component MenuButton inherits Rectangle {
-    width: 30px;
-    height: 30px;
-    border-radius: 9px;
-    border-width: 1px;
-    border-color: ta.has-hover ? #969dad52 : #969dad38;
-    background: ta.has-hover ? #ffffff0b : #ffffff05;
-    animate background, border-color { duration: 180ms; }
-    Rectangle { y: 7px; width: 4px; height: 4px; border-radius: 2px; background: T.muted; }
-    Rectangle { y: 13px; width: 4px; height: 4px; border-radius: 2px; background: T.muted; }
-    Rectangle { y: 19px; width: 4px; height: 4px; border-radius: 2px; background: T.muted; }
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { HostApi.menu(); }
-    }
-}
-
-// A header button the size of ⋮, for a widget's own action. Place it at
-// `x: parent.width - 68px` in a Topbar-high row, left of ⋮.
-// glyph: 0 plus · 1 close.
+// A 30 px header button, for a widget's own action. Place it at
+// `x: parent.width - 68px` in a Topbar-high row, left of the gear.
+// glyph: 0 plus · 1 close · 2 gear.
 export component ToolButton inherits Rectangle {
     in property <int> glyph: 0;
     in property <bool> active: false;
@@ -114,7 +96,7 @@ export component ToolButton inherits Rectangle {
     border-color: root.active ? #a9dfad66 : (ta.has-hover ? #969dad52 : #969dad38);
     background: root.active ? #a9dfad14 : (ta.has-hover ? #ffffff0b : #ffffff05);
     animate background, border-color { duration: 180ms; }
-    Path {
+    if root.glyph != 2: Path {
         width: 12px;
         height: 12px;
         viewbox-width: 12;
@@ -122,6 +104,16 @@ export component ToolButton inherits Rectangle {
         commands: root.glyph == 1 ? "M 2 2 L 10 10 M 10 2 L 2 10" : "M 6 1 L 6 11 M 1 6 L 11 6";
         stroke: root.active ? T.mint : T.muted;
         stroke-width: 1.8px;
+    }
+    if root.glyph == 2: Path {
+        width: 14px;
+        height: 14px;
+        viewbox-width: 14;
+        viewbox-height: 14;
+        // A hub, a rim and eight teeth.
+        commands: "M 9.1 7 A 2.1 2.1 0 1 1 4.9 7 A 2.1 2.1 0 1 1 9.1 7 Z M 11.3 7 A 4.3 4.3 0 1 1 2.7 7 A 4.3 4.3 0 1 1 11.3 7 Z M 11.3 7 L 13 7 M 2.7 7 L 1 7 M 7 2.7 L 7 1 M 7 11.3 L 7 13 M 10.04 3.96 L 11.24 2.76 M 3.96 10.04 L 2.76 11.24 M 10.04 10.04 L 11.24 11.24 M 3.96 3.96 L 2.76 2.76";
+        stroke: ta.has-hover ? T.text : T.muted;
+        stroke-width: 1.3px;
     }
     ta := TouchArea {
         mouse-cursor: pointer;
@@ -267,15 +259,18 @@ export component Panel inherits Rectangle {
     }
 }
 
-// Eyebrow + subtitle on the left, ⋮ on the right: the standard tile header.
+// Eyebrow + subtitle on the left, the settings gear on the right: the
+// standard tile header.
 export component Topbar inherits Rectangle {
     in property <string> eyebrow;
     in property <string> place;
     in property <color> tint: T.mint;
     in property <color> glow: T.mint-glow;
-    in property <int> pulse-group;
+    // What the gear opens in the settings screen (see
+    // HostApi.widget-settings); "" for a tile with nothing to set: no gear.
+    in property <string> settings-id;
     height: 36px;
-    PulseDot { x: 0px; y: 4px; tint: root.tint; glow: root.glow; group: root.pulse-group; }
+    PulseDot { x: 0px; y: 4px; tint: root.tint; glow: root.glow; }
     Mono {
         x: 15px;
         y: 0px;
@@ -294,8 +289,10 @@ export component Topbar inherits Rectangle {
         color: T.faint;
         letter-spacing: 3.08px;
     }
-    MenuButton {
+    if root.settings-id != "": ToolButton {
         x: parent.width - self.width;
         y: 0px;
+        glyph: 2;
+        clicked => { HostApi.widget-settings(root.settings-id); }
     }
 }

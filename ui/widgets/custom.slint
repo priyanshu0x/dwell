@@ -41,6 +41,9 @@ export struct CustomTileState {
     status-action: int,
     // Faint footer: something worth knowing that isn't a failure.
     caveat: string,
+    // "custom:<id>" when the settings screen has a section for this widget
+    // (it declares secrets); the header then shows the gear.
+    settings-id: string,
 }
 
 export global CustomView {
@@ -272,7 +275,6 @@ component FooterLine inherits Rectangle {
 }
 
 export component CustomTile inherits Rectangle {
-    in property <int> pulse-group;
     // Index into CustomView.tiles.
     in property <int> index;
     in property <component-factory> factory;
@@ -285,7 +287,7 @@ export component CustomTile inherits Rectangle {
             padding-bottom: 22px;
             spacing: 14px;
             Topbar {
-                pulse-group: root.pulse-group;
+                settings-id: root.s.settings-id;
                 eyebrow: root.s.name.to-uppercase();
                 place: root.s.subtitle.to-uppercase();
                 tint: root.s.dot == 0 ? T.mint : (root.s.dot == 1 ? T.amber : T.faint);

@@ -1,11 +1,21 @@
-// The settings screen: a sheet over the dashboard. Its rows come from Rust
-// (src/settings/form.rs builds them from the settings and each widget's
-// WidgetSpec), so this file only knows five kinds of row, not which
-// settings exist. Rust keeps what was typed; rows are told only what to show.
+// The settings screen: a sheet over the dashboard, in tabs. Its rows come
+// from Rust (src/settings/form.rs builds them from the settings and each
+// widget's WidgetSpec), so this file only knows five kinds of row, not which
+// settings exist. Rust keeps what was typed and hands over one tab's rows
+// at a time; rows are told only what to show.
 
 import { T, Mono, Panel, PillButton, ToolButton } from "widget_api.slint";
 
+export struct SettingTab {
+    label: string,
+    // A row on this tab has a problem: the tab is marked.
+    error: bool,
+}
+
 export struct SettingRow {
+    // The row's number in the whole form, whatever tab is showing; the
+    // callbacks below take it.
+    id: int,
     // 0 section title · 1 text · 2 secret · 3 choice · 4 button
     kind: int,
     label: string,
@@ -21,10 +31,15 @@ export struct SettingRow {
     saved: bool,
     // What is wrong with this row and how to fix it; "" when fine.
     error: string,
+    // Part of the section a tile's gear asked for.
+    highlight: bool,
 }
 
 export global SettingsView {
     in property <bool> open: false;
+    in property <[SettingTab]> tabs;
+    in property <int> tab;
+    // The rows of the tab on screen.
     in property <[SettingRow]> rows;
     // A problem that belongs to no single row.
     in property <string> error: "";
@@ -32,6 +47,12 @@ export global SettingsView {
     in property <string> busy: "";
     // S, the corner button, a widget's "Open settings".
     callback request();
+    callback show-tab(int);
+    // Ctrl+Tab and Ctrl+Shift+Tab, from wherever the keyboard is.
+    public function step-tab(back: bool) {
+        self.show-tab(Math.mod(self.tab + (back ? self.tabs.length - 1 : 1), self.tabs.length));
+    }
+    // (row id, ...)
     callback edit(int, string);
     callback pick(int, int);
     // Toggles removing a stored secret on save.
@@ -59,6 +80,41 @@ component Chip inherits Rectangle {
         font-weight: 700;
         letter-spacing: 1.1px;
         color: root.selected ? T.mint : T.text;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A tab of the settings card; an amber dot marks one holding a problem.
+component Tab inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    in property <bool> marked;
+    callback clicked();
+    height: 30px;
+    width: label.preferred-width + (root.marked ? 38px : 26px);
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: root.selected ? #a9dfad99 : (ta.has-hover ? #969dad52 : transparent);
+    background: root.selected ? #a9dfad1f : (ta.has-hover ? #ffffff0b : transparent);
+    label := Text {
+        x: 13px;
+        text: root.text;
+        font-family: T.mono;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 1.6px;
+        color: root.selected ? T.mint : T.muted;
+    }
+    if root.marked: Rectangle {
+        x: parent.width - 17px;
+        y: (parent.height - self.height) / 2;
+        width: 6px;
+        height: 6px;
+        border-radius: 3px;
+        background: T.amber;
     }
     ta := TouchArea {
         mouse-cursor: pointer;
@@ -121,6 +177,10 @@ component Entry inherits Rectangle {
                 root.cancelled();
                 return accept;
             }
+            if (event.modifiers.control && (event.text == Key.Tab || event.text == Key.Backtab)) {
+                SettingsView.step-tab(event.text == Key.Backtab || event.modifiers.shift);
+                return accept;
+            }
             reject
         }
     }
@@ -147,6 +207,10 @@ component Choices inherits Rectangle {
     }
     scope := FocusScope {
         key-pressed(event) => {
+            if (event.modifiers.control && (event.text == Key.Tab || event.text == Key.Backtab)) {
+                SettingsView.step-tab(event.text == Key.Backtab || event.modifiers.shift);
+                return accept;
+            }
             if (event.text == Key.LeftArrow) {
                 root.step(-1);
                 return accept;
@@ -248,6 +312,10 @@ component PressRow inherits Rectangle {
     height: 32px;
     scope := FocusScope {
         key-pressed(event) => {
+            if (event.modifiers.control && (event.text == Key.Tab || event.text == Key.Backtab)) {
+                SettingsView.step-tab(event.text == Key.Backtab || event.modifiers.shift);
+                return accept;
+            }
             if (event.text == Key.Return || event.text == " ") {
                 root.pressed();
                 return accept;
@@ -277,12 +345,37 @@ component PressRow inherits Rectangle {
 
 component Line inherits Rectangle {
     in property <SettingRow> item;
-    in property <int> index;
     // The control took the keyboard: the sheet scrolls it into view.
     callback focused();
+    // The head of the section a tile's gear asked for: the sheet scrolls
+    // it to the top once the rows are laid out.
+    callback seek();
     callback accepted();
     callback cancelled();
     callback closed();
+    property <bool> sought;
+    Timer {
+        interval: 60ms;
+        running: item.highlight && item.kind == 0 && !root.sought;
+        triggered => {
+            root.sought = true;
+            root.seek();
+        }
+    }
+    // One tint behind the whole section: rows are 12px apart, so each
+    // row's share reaches half way to its neighbours.
+    if item.highlight: Rectangle {
+        x: -10px;
+        y: -6px;
+        width: parent.width + 14px;
+        height: parent.height + 12px;
+        background: #a9dfad0f;
+        Rectangle {
+            x: 0px;
+            width: 2px;
+            background: T.mint;
+        }
+    }
 
     if item.kind == 0: Mono {
         x: 0px;
@@ -325,27 +418,27 @@ component Line inherits Rectangle {
                 placeholder: item.kind == 2 && item.saved ? "Saved. Type to replace it" : item.placeholder;
                 secret: item.kind == 2;
                 invalid: item.error != "";
-                edited(text) => { SettingsView.edit(root.index, text); }
+                edited(text) => { SettingsView.edit(item.id, text); }
                 accepted => { root.accepted(); }
                 cancelled => { root.cancelled(); }
             }
             if item.kind == 2 && item.saved: PillButton {
                 text: item.state == "WILL BE REMOVED" ? "KEEP" : "REMOVE";
-                clicked => { SettingsView.clear(root.index); }
+                clicked => { SettingsView.clear(item.id); }
             }
         }
         if item.kind == 3: Choices {
             focused => { root.focused(); }
             labels: item.choices;
             selected: item.selected;
-            pick(choice) => { SettingsView.pick(root.index, choice); }
+            pick(choice) => { SettingsView.pick(item.id, choice); }
             accepted => { root.accepted(); }
             cancelled => { root.closed(); }
         }
         if item.kind == 4: PressRow {
             focused => { root.focused(); }
             text: item.value;
-            pressed => { SettingsView.press(root.index); }
+            pressed => { SettingsView.press(item.id); }
             cancelled => { root.closed(); }
         }
         if item.kind == 2: Mono {
@@ -415,14 +508,32 @@ export component SettingsSheet inherits Rectangle {
                 SettingsView.save();
                 return accept;
             }
+            if (event.modifiers.control && (event.text == Key.Tab || event.text == Key.Backtab)) {
+                SettingsView.step-tab(event.text == Key.Backtab || event.modifiers.shift);
+                return accept;
+            }
+            // With the keyboard on the sheet itself, the arrows walk the tabs.
+            if (event.text == Key.LeftArrow || event.text == Key.RightArrow) {
+                SettingsView.step-tab(event.text == Key.LeftArrow);
+                return accept;
+            }
             reject
         }
     }
     init => { scope.focus(); }
 
+    // A new tab starts at its top, with the keyboard back on the sheet (the
+    // control that had it went with the old tab's rows).
+    property <int> tab: SettingsView.tab;
+    changed tab => {
+        flick.content-y = 0px;
+        scope.focus();
+    }
+
     card := Rectangle {
-        width: min(600px, root.width - 32px);
-        height: min(root.height - 32px, 22px * 2 + 30px + 12px * 3 + 32px + problem.height + form.preferred-height);
+        width: min(620px, root.width - 32px);
+        // One height for every tab, so the card doesn't jump between them.
+        height: min(root.height - 32px, 580px);
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
         Panel {
@@ -444,17 +555,38 @@ export component SettingsSheet inherits Rectangle {
                         clicked => { root.close(); }
                     }
                 }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    for tab[index] in SettingsView.tabs: Tab {
+                        text: tab.label;
+                        selected: index == SettingsView.tab;
+                        marked: tab.error;
+                        clicked => {
+                            SettingsView.show-tab(index);
+                        }
+                    }
+                }
+                Rectangle {
+                    height: 1px;
+                    background: T.stroke-line;
+                }
                 flick := Flickable {
                     vertical-stretch: 1;
-                    content-height: form.preferred-height;
+                    content-height: form.preferred-height + 12px;
                     form := VerticalLayout {
-                        width: parent.width - 8px;
+                        // Room on the left for a highlighted section's tint.
+                        x: 10px;
+                        y: 6px;
+                        width: parent.width - 22px;
                         spacing: 12px;
                         alignment: start;
-                        for row[index] in SettingsView.rows: Line {
+                        for row in SettingsView.rows: Line {
                             item: row;
-                            index: index;
                             focused => { root.reveal(self.y, self.height); }
+                            seek => {
+                                flick.content-y = -max(0px, min(self.y, flick.content-height - flick.height));
+                            }
                             accepted => { SettingsView.save(); }
                             // Out of the field, onto the sheet: the next
                             // Esc closes it.
@@ -476,7 +608,7 @@ export component SettingsSheet inherits Rectangle {
                     spacing: 10px;
                     Mono {
                         vertical-alignment: center;
-                        text: "ENTER SAVES · ESC CLOSES";
+                        text: "ENTER SAVES · ESC CLOSES · CTRL+TAB NEXT TAB";
                         font-size: 10px;
                         letter-spacing: 1.6px;
                         color: T.faint;

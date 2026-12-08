@@ -585,8 +585,11 @@ fn tick(app: &Rc<App>) {
         update_tick(app);
     }
     #[cfg(feature = "test-hooks")]
-    if app.keeps_running() {
-        recovery::testhooks::maybe_crash_after(app.started.elapsed());
+    {
+        if app.keeps_running() {
+            recovery::testhooks::maybe_crash_after(app.started.elapsed());
+        }
+        // In a `--dev` window too: its settings screen is driven this way.
         for invocation in recovery::testhooks::take_invocations() {
             test_invoke(app, &invocation);
         }
@@ -618,6 +621,12 @@ fn test_invoke(app: &Rc<App>, invocation: &str) {
             let mut numbers = arg.split_whitespace().filter_map(|word| word.parse::<i32>().ok());
             if let (Some(tile), Some(action), Some(ui)) = (numbers.next(), numbers.next(), app.dashboard()) {
                 ui.global::<CustomView>().invoke_act(tile, action);
+        // As a tile's gear does: `settings [widget id]`, then `settings-tab <n>`.
+        ("settings", _) => settings_ui::open_at(app, arg.trim()),
+        ("settings-tab", _) => settings_ui::show_tab(app, arg.trim().parse().unwrap_or(0)),
+        ("settings-save", _) => settings_ui::save(app),
+        // Lets the idle auto-show fire again without real input in between.
+        ("forget-idle", _) => app.idle_handled.set(false),
             }
         }
         _ => {}
@@ -785,8 +794,7 @@ fn wire_dashboard(app: &Rc<App>, ui: &Dashboard) {
             }
         }
     };
-    ui.global::<Host>().on_cycle_layout(cycle.clone());
-    ui.global::<HostApi>().on_menu(cycle);
+    ui.global::<Host>().on_cycle_layout(cycle);
     ui.global::<HostApi>().on_return_focus({
         let ui = ui.as_weak();
         move || {

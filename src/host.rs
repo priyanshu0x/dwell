@@ -204,7 +204,7 @@ pub fn apply_layout(app: &Rc<App>, force: bool) {
     }
 }
 
-/// A switch by hand (tray, `V`, ⋮). Wins until the next schedule boundary.
+/// A switch by hand (tray, `V`, the settings screen). Wins until the next schedule boundary.
 pub fn choose_layout(app: &Rc<App>, id: &str) {
     if app.config.borrow().layout(id).is_none() {
         return;
@@ -771,6 +771,13 @@ fn custom_effect(app: &Rc<App>, effect: crate::custom::runtime::Effect) {
             win::open_folder(&dir);
         }
     }
+}
+
+/// The settings screen's "Choose layout…". STUB for the layout picker with
+/// live previews (built separately): until that replaces this body, it shows
+/// the next layout on the dashboard, as `V` does.
+pub fn open_layout_picker(app: &Rc<App>) {
+    cycle_layout(app);
 }
 
 /// The fullscreen dashboard is always on top: anything opened for the user

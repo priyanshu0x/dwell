@@ -32,7 +32,7 @@ pub mod engine;
 pub mod ledger;
 mod view;
 
-use super::{Alert, Badge, Beat, Chime, Env, Outbox, Presence, TileUse, TrayItem, TrayPart, VariantSpec, Wake, Widget, WidgetSpec};
+use super::{Alert, Badge, Beat, Chime, Env, FieldKind, Outbox, Presence, SettingField, TileUse, TrayItem, TrayPart, VariantSpec, Wake, Widget, WidgetSpec};
 use crate::{Dashboard, PomodoroView};
 use engine::{Event, Plan, Run, Timer};
 use ledger::{Ledger, Session};
@@ -53,8 +53,40 @@ pub const SPEC: WidgetSpec = WidgetSpec {
     variants: &[VariantSpec { id: "timer", min_cols: 6, min_rows: 6 }],
     secret_fields: &[],
     validate,
-    settings: &[],
+    settings: &[
+        minutes_field("workMinutes", "Focus", &MINUTES[0], "Minutes of one focus round."),
+        minutes_field("shortBreakMinutes", "Short break", &MINUTES[1], ""),
+        minutes_field("longBreakMinutes", "Long break", &MINUTES[2], ""),
+        SettingField {
+            key: ROUNDS.key,
+            label: "Long break after",
+            kind: FieldKind::Number { min: ROUNDS.min, max: ROUNDS.max, whole: true, default: ROUNDS.default },
+            placeholder: "4",
+            help: "Focus rounds before a long break.",
+            check: super::any_text,
+        },
+        switch_field("autoStartBreaks", "Start breaks", true, "A break starts by itself when focus ends."),
+        switch_field("autoStartWork", "Start focus", false, "Focus starts by itself when a break ends, if you are at the PC."),
+        switch_field("enableSound", "Chime", true, ""),
+        switch_field("enableNotifications", "Notifications", true, "A Windows notification when a round ends or a paused focus waits for you."),
+        switch_field("showDashboardOnBreak", "Break screen", false, "Bring up the dashboard when a break starts."),
+    ],
 };
+
+const fn minutes_field(key: &'static str, label: &'static str, field: &Field, help: &'static str) -> SettingField {
+    SettingField {
+        key,
+        label,
+        kind: FieldKind::Number { min: field.min, max: field.max, whole: false, default: field.default },
+        placeholder: "",
+        help,
+        check: super::any_text,
+    }
+}
+
+const fn switch_field(key: &'static str, label: &'static str, default: bool, help: &'static str) -> SettingField {
+    SettingField { key, label, kind: FieldKind::Switch(default), placeholder: "", help, check: super::any_text }
+}
 
 pub const STATE_FILE: &str = "pomodoro.json";
 /// A running timer is saved this often, so a crash loses at most this much.

@@ -122,7 +122,6 @@ component WeekBars inherits Rectangle {
 
 // The tile. One fluid variant ("timer").
 export component PomodoroTile inherits Rectangle {
-    in property <int> pulse-group;
     in property <int> variant;
     property <color> accent: Tone.accent(PomodoroView.tone);
     property <bool> running: PomodoroView.tone == 1 || PomodoroView.tone == 2;
@@ -137,7 +136,7 @@ export component PomodoroTile inherits Rectangle {
             padding-bottom: 22px;
             spacing: 14px;
             Topbar {
-                pulse-group: root.pulse-group;
+                settings-id: "pomodoro";
                 eyebrow: "POMODORO";
                 place: PomodoroView.subtitle;
                 tint: root.accent;

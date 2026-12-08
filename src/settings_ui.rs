@@ -4,9 +4,9 @@
 //! truth: Dwell reads the file back after writing it, exactly as it does
 //! after a hand edit.
 
-use crate::settings::form::{self, Control, Entry, Link, LoginChange, Plan, Row, SecretOp, Target};
+use crate::settings::form::{self, Control, CustomSection, Entry, Link, LoginChange, Plan, Row, SecretOp, Target};
 use crate::settings::store;
-use crate::{host, tray, widgets, win, App, HostApi, SettingRow, SettingsView};
+use crate::{host, tray, widgets, win, App, HostApi, SettingRow, SettingTab, SettingsView};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
 
@@ -17,7 +17,55 @@ const CHECKING: &str = "CHECKING THE CITY…";
 pub struct Form {
     rows: Vec<Row>,
     entries: Vec<Entry>,
+    /// What is wrong with each row; "" when fine. Kept here so a problem
+    /// on another tab is still there when the user gets to it.
+    errors: Vec<String>,
+    tab: usize,
+    /// The section a tile's gear asked for, drawn highlighted.
+    highlight: String,
+    /// The tab's rows: the model's row `n` is `rows[shown[n]]`.
+    shown: Vec<usize>,
     model: Rc<VecModel<SettingRow>>,
+}
+
+impl Form {
+    fn view(&self, index: usize) -> SettingRow {
+        view_row(index, &self.rows[index], &self.entries[index], &self.errors[index], &self.highlight)
+    }
+
+    /// Fills the model with one tab's rows.
+    fn show_tab(&mut self, tab: usize) {
+        self.tab = tab.min(form::TABS.len() - 1);
+        self.shown = (0..self.rows.len()).filter(|index| self.rows[*index].tab == self.tab).collect();
+        self.model.set_vec(self.shown.iter().map(|index| self.view(*index)).collect::<Vec<_>>());
+    }
+
+    fn tabs(&self) -> Vec<SettingTab> {
+        form::TABS
+            .iter()
+            .enumerate()
+            .map(|(tab, label)| SettingTab { label: (*label).into(), error: self.rows.iter().zip(&self.errors).any(|(row, error)| row.tab == tab && !error.is_empty()) })
+            .collect()
+    }
+}
+
+fn push_tabs(app: &Rc<App>) {
+    let (Some(ui), form) = (app.dashboard(), app.form.borrow()) else {
+        return;
+    };
+    let Some(form) = form.as_ref() else {
+        return;
+    };
+    let view = ui.global::<SettingsView>();
+    view.set_tabs(ModelRc::new(VecModel::from(form.tabs())));
+    view.set_tab(form.tab as i32);
+}
+
+pub fn show_tab(app: &Rc<App>, tab: usize) {
+    if let Some(form) = app.form.borrow_mut().as_mut() {
+        form.show_tab(tab);
+    }
+    push_tabs(app);
 }
 
 pub fn wire(app: &Rc<App>, ui: &crate::Dashboard) {
@@ -33,6 +81,22 @@ pub fn wire(app: &Rc<App>, ui: &crate::Dashboard) {
     };
     view.on_request(opener());
     ui.global::<HostApi>().on_settings(opener());
+    ui.global::<HostApi>().on_widget_settings({
+        let app = weak();
+        move |section| {
+            if let Some(app) = app.upgrade() {
+                open_at(&app, &section);
+            }
+        }
+    });
+    view.on_show_tab({
+        let app = weak();
+        move |tab| {
+            if let Some(app) = app.upgrade() {
+                show_tab(&app, tab.max(0) as usize);
+            }
+        }
+    });
     view.on_edit({
         let app = weak();
         move |index, text| {
@@ -85,21 +149,44 @@ pub fn wire(app: &Rc<App>, ui: &crate::Dashboard) {
 
 /// Opens the screen (and the dashboard under it) on the current settings.
 pub fn open(app: &Rc<App>) {
+    open_at(app, "");
+}
+
+/// Opens the screen on one widget's section, highlighted: a widget id or a
+/// custom widget's layout id. Anything the screen has no section for opens
+/// the Widgets tab as it is.
+pub fn open_at(app: &Rc<App>, section: &str) {
     crate::show_dashboard(app);
     let Some(ui) = app.dashboard() else {
         return;
     };
-    let rows = form::rows(&app.config.borrow(), app.secrets.as_ref(), win::start_at_login_enabled());
+    let custom: Vec<CustomSection> = app
+        .custom
+        .borrow()
+        .installed()
+        .iter()
+        .filter_map(|installed| installed.manifest.as_ref())
+        .map(|manifest| CustomSection {
+            id: manifest.id.clone(),
+            name: manifest.name.clone(),
+            secrets: manifest.secrets.iter().map(|secret| (secret.name.clone(), secret.description.clone())).collect(),
+        })
+        .collect();
+    let rows = form::rows(&app.config.borrow(), app.secrets.as_ref(), win::start_at_login_enabled(), &custom);
     let entries: Vec<Entry> = rows.iter().map(Row::entry).collect();
-    let shown: Vec<SettingRow> = rows.iter().zip(&entries).map(|(row, entry)| view_row(row, entry, "")).collect();
-    let model = Rc::new(VecModel::from(shown));
+    let highlight = if rows.iter().any(|row| !section.is_empty() && row.anchor == section) { section.to_string() } else { String::new() };
+    let tab = if section.is_empty() { form::TAB_GENERAL } else { form::TAB_WIDGETS };
+    let model = Rc::new(VecModel::default());
+    let mut form = Form { errors: vec![String::new(); rows.len()], rows, entries, tab, highlight, shown: Vec::new(), model: model.clone() };
+    form.show_tab(tab);
     let view = ui.global::<SettingsView>();
-    view.set_rows(ModelRc::from(model.clone()));
+    view.set_rows(ModelRc::from(model));
     view.set_error(file_problem(app).into());
     view.set_busy(SharedString::new());
-    view.set_open(true);
     app.form_epoch.set(app.form_epoch.get() + 1);
-    *app.form.borrow_mut() = Some(Form { rows, entries, model });
+    *app.form.borrow_mut() = Some(form);
+    push_tabs(app);
+    view.set_open(true);
 }
 
 pub fn close(app: &Rc<App>) {
@@ -117,13 +204,13 @@ pub fn close(app: &Rc<App>) {
 /// The screen can't write over a file the user is in the middle of fixing.
 fn file_problem(app: &App) -> String {
     if app.persist && app.file_invalid.get() {
-        "settings.json has a mistake (see the note at the top of the dashboard), so nothing can be saved here until it is fixed. Press OPEN SETTINGS.JSON below, correct it and save the file.".to_string()
+        "settings.json has a mistake (see the note at the top of the dashboard), so nothing can be saved here until it is fixed. Press OPEN SETTINGS.JSON on the General tab, correct it and save the file.".to_string()
     } else {
         String::new()
     }
 }
 
-fn view_row(row: &Row, entry: &Entry, error: &str) -> SettingRow {
+fn view_row(index: usize, row: &Row, entry: &Entry, error: &str, highlight: &str) -> SettingRow {
     let (kind, choices, state, saved) = match &row.control {
         Control::Section => (0, Vec::new(), "", false),
         Control::Text => (1, Vec::new(), "", false),
@@ -139,40 +226,54 @@ fn view_row(row: &Row, entry: &Entry, error: &str) -> SettingRow {
         Control::Link => (4, Vec::new(), "", false),
     };
     SettingRow {
+        id: index as i32,
         kind,
         label: row.label.as_str().into(),
         help: row.help.as_str().into(),
         placeholder: row.placeholder.as_str().into(),
-        // A secret's field always starts empty.
-        value: if kind == 2 { SharedString::new() } else { row.text.as_str().into() },
+        // What was typed since the screen opened, so a visit to another tab
+        // doesn't lose it. For a secret that is only ever what the user
+        // just typed: the stored value never comes here.
+        value: entry.text.as_str().into(),
         choices: ModelRc::new(VecModel::from(choices)),
         selected: entry.selected as i32,
         state: state.into(),
         saved,
         error: error.into(),
+        highlight: !highlight.is_empty() && row.anchor == highlight,
     }
 }
 
 /// Records what the user did in one row; a fresh edit clears that row's error.
 fn change(app: &Rc<App>, index: i32, edit: impl FnOnce(&mut Entry)) {
-    let mut form = app.form.borrow_mut();
-    let Some(form) = form.as_mut() else {
-        return;
+    let had_error = {
+        let mut form = app.form.borrow_mut();
+        let Some(form) = form.as_mut() else {
+            return;
+        };
+        let index = index.max(0) as usize;
+        let (Some(row), Some(entry)) = (form.rows.get(index), form.entries.get_mut(index)) else {
+            return;
+        };
+        edit(entry);
+        if let Control::Choice(options) = &row.control {
+            entry.selected = entry.selected.min(options.len().saturating_sub(1));
+        }
+        let had_error = !std::mem::take(&mut form.errors[index]).is_empty();
+        let shown = form.view(index);
+        // Text rows are only re-pushed to drop an error: the field keeps what
+        // was typed by itself, and pushing on every key would be wasted work.
+        if let Some(at) = form.shown.iter().position(|shown| *shown == index) {
+            let was = form.model.row_data(at);
+            if was.as_ref().is_some_and(|was| was.error != "" || was.selected != shown.selected || was.state != shown.state) {
+                form.model.set_row_data(at, shown);
+            }
+        }
+        had_error
     };
-    let index = index.max(0) as usize;
-    let (Some(row), Some(entry)) = (form.rows.get(index), form.entries.get_mut(index)) else {
-        return;
-    };
-    edit(entry);
-    if let Control::Choice(options) = &row.control {
-        entry.selected = entry.selected.min(options.len().saturating_sub(1));
-    }
-    let shown = view_row(row, entry, "");
-    // Text rows are only re-pushed to drop an error: the field keeps what
-    // was typed by itself, and pushing on every key would be wasted work.
-    let was = form.model.row_data(index);
-    if was.as_ref().is_some_and(|was| was.error != "" || was.selected != shown.selected || was.state != shown.state) {
-        form.model.set_row_data(index, shown);
+    if had_error {
+        // The tab's mark goes with its last problem.
+        push_tabs(app);
     }
 }
 
@@ -185,9 +286,15 @@ fn press(app: &Rc<App>, index: i32) {
         }
     };
     close(app);
+    if link == Link::ChooseLayout {
+        // The picker draws on the dashboard, which therefore stays.
+        host::open_layout_picker(app);
+        return;
+    }
     // The fullscreen dashboard would cover whatever opens.
     host::leave_dashboard_for(app);
     match link {
+        Link::ChooseLayout => {}
         Link::SettingsFile => tray::open_settings(app),
         Link::Layouts => tray::edit_layouts(app),
         Link::Guide => win::open_url(GUIDE_URL),
@@ -206,18 +313,31 @@ fn set_error(app: &Rc<App>, text: &str) {
     }
 }
 
-/// Puts each problem next to its row and clears the rest.
+/// Puts each problem next to its row and clears the rest. When the tab on
+/// screen has none of them, moves to the first tab that does, so "fix the
+/// marked field" always has a marked field in view.
 fn show_row_errors(app: &Rc<App>, problems: &[(usize, String)]) {
-    let form = app.form.borrow();
-    let Some(form) = form.as_ref() else {
-        return;
-    };
-    for (index, (row, entry)) in form.rows.iter().zip(&form.entries).enumerate() {
-        let error = problems.iter().find(|(at, _)| *at == index).map_or("", |(_, problem)| problem.as_str());
-        if form.model.row_data(index).is_some_and(|was| was.error != error) {
-            form.model.set_row_data(index, view_row(row, entry, error));
+    {
+        let mut form = app.form.borrow_mut();
+        let Some(form) = form.as_mut() else {
+            return;
+        };
+        for (index, error) in form.errors.iter_mut().enumerate() {
+            *error = problems.iter().find(|(at, _)| *at == index).map_or_else(String::new, |(_, problem)| problem.clone());
+        }
+        let tab_of_first = problems.iter().map(|(at, _)| form.rows[*at].tab).min();
+        match tab_of_first {
+            Some(tab) if !problems.iter().any(|(at, _)| form.rows[*at].tab == form.tab) => form.show_tab(tab),
+            _ => {
+                for (at, index) in form.shown.clone().into_iter().enumerate() {
+                    if form.model.row_data(at).is_some_and(|was| was.error != form.errors[index]) {
+                        form.model.set_row_data(at, form.view(index));
+                    }
+                }
+            }
         }
     }
+    push_tabs(app);
 }
 
 fn now() -> chrono::NaiveDateTime {
@@ -226,7 +346,7 @@ fn now() -> chrono::NaiveDateTime {
     now.with_nanosecond(0).unwrap_or(now)
 }
 
-fn save(app: &Rc<App>) {
+pub fn save(app: &Rc<App>) {
     let Some(ui) = app.dashboard() else {
         return;
     };
@@ -320,6 +440,10 @@ fn commit(app: &Rc<App>, plan: Plan) {
         }
     }
     host::secrets_changed(app, &plan.resecreted);
+    if plan.custom_secrets && app.visible.get() {
+        // Custom widgets read their secrets when they next fetch.
+        host::pump_widgets(app, true, false);
+    }
     if let LoginChange::Write(on) = form::login_change(plan.start_at_login, app.persist) {
         let done = win::set_start_at_login(on);
         tray::sync(app);

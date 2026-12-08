@@ -20,7 +20,8 @@
 //! - `invoke <action> [arg]`: run once, then removed from the file: the
 //!   same callbacks the tray and tiles use (`quit`, `check-updates`,
 //!   `update`, `leave-safe-mode`, `open-widgets-folder`, `open-crash-log`,
-//!   `show`, `hide`, `try-again <id>`, `tile-act <tile> <action>`), so
+//!   `show`, `hide`, `forget-idle`, `settings [widget id]`, `settings-tab <n>`,
+//!   `settings-save`, `try-again <id>`, `tile-act <tile> <action>`), so
 //!   tests never send synthetic clicks.
 
 use super::crumb::{Kind, Phase};

@@ -57,6 +57,13 @@ pub enum FieldKind {
     Secret,
     /// `(value, label)` pairs; the first is what an absent field means.
     Choice(&'static [(&'static str, &'static str)]),
+    /// A number stored as a JSON number. `default` is what an absent field
+    /// means and is shown until the user types another; `whole` refuses
+    /// fractions. The screen checks the range before `check` runs.
+    Number { min: f64, max: f64, whole: bool, default: f64 },
+    /// true or false, shown as ON / OFF; the value is what an absent field
+    /// means.
+    Switch(bool),
 }
 
 #[derive(Debug)]

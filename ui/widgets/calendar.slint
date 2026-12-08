@@ -407,7 +407,7 @@ component NoticeBody inherits VerticalLayout {
     }
     function run(action: int) {
         if (action == 2) {
-            HostApi.settings();
+            HostApi.widget-settings("calendar");
         } else {
             CalendarView.act(action);
         }
@@ -510,7 +510,7 @@ component FooterLine inherits Rectangle {
             mouse-cursor: pointer;
             clicked => {
                 if (root.action == 2) {
-                    HostApi.settings();
+                    HostApi.widget-settings("calendar");
                 } else {
                     CalendarView.act(1);
                 }
@@ -521,7 +521,6 @@ component FooterLine inherits Rectangle {
 
 // The tile. variant: 0 agenda · 1 month · 2 split (SPEC order).
 export component CalendarTile inherits Rectangle {
-    in property <int> pulse-group;
     in property <int> variant;
     in property <int> slot;
     property <bool> month-anyway: root.variant == 1 && CalendarView.grid-only;
@@ -534,7 +533,7 @@ export component CalendarTile inherits Rectangle {
             padding-bottom: 22px;
             spacing: 14px;
             Topbar {
-                pulse-group: root.pulse-group;
+                settings-id: "calendar";
                 eyebrow: "CALENDAR";
                 place: root.variant == 1 && !root.notice ? CalendarView.month-title : CalendarView.subtitle;
                 tint: CalendarView.dot == 0 ? T.mint : (CalendarView.dot == 1 ? T.amber : T.faint);

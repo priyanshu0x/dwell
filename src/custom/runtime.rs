@@ -403,7 +403,18 @@ impl CustomHost {
             let approved = self.is_approved(index, context);
             advance(&mut self.widgets[index], context, approved, preflight, force, full, check_files, &mut effects);
         }
-        let states: Vec<CustomTileState> = (0..self.tiles.len()).map(|index| self.state(index, context)).collect();
+        let states: Vec<CustomTileState> = (0..self.tiles.len())
+            .map(|index| {
+                let mut state = self.state(index, context);
+                // The header's gear leads to the widget's secrets on the
+                // settings screen; a widget that declares none gets no gear.
+                let with_secrets = self.widget_of_tile(index).and_then(|at| self.widgets[at].manifest()).filter(|manifest| !manifest.secrets.is_empty());
+                if let Some(manifest) = with_secrets {
+                    state.settings_id = super::layout_id(&manifest.id).into();
+                }
+                state
+            })
+            .collect();
         if states != self.pushed {
             view.set_tiles(ModelRc::new(VecModel::from(states.clone())));
             self.pushed = states;
