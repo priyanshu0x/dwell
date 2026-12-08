@@ -1,5 +1,5 @@
 // Time + weather widget, ported from mockups/combined-widget-v2. Each
-// variant has a fixed mockup size and is centred in its tile.
+// variant fills its tile; the mockup sizes are the minimums (SPEC).
 
 import { T, HostApi, Mono, PulseDot, Panel, Topbar, PillButton } from "../widget_api.slint";
 
@@ -195,7 +195,6 @@ component WeatherMark inherits Rectangle {
 
 component Shell inherits Rectangle {
     in property <bool> blue: false;
-    width: 604px;
     Panel {
         blue: root.blue;
         @children
@@ -425,7 +424,6 @@ component LocationNotice inherits Rectangle {
 // ── SIDECAR · default combined ──────────────────────────────────────
 
 component Sidecar inherits Shell {
-    height: 748px;
     VerticalLayout {
         padding-top: 24px;
         padding-left: 22px;
@@ -598,7 +596,6 @@ component ConsoleDay inherits Rectangle {
 
 component Console inherits Shell {
     blue: true;
-    height: 670px;
     VerticalLayout {
         padding-top: 24px;
         padding-left: 22px;
@@ -767,7 +764,6 @@ component Console inherits Shell {
 // ── CLOCK-ONLY ──────────────────────────────────────────────────────
 
 component ClockOnly inherits Shell {
-    height: 580px;
     VerticalLayout {
         padding-top: 24px;
         padding-left: 22px;
@@ -778,13 +774,22 @@ component ClockOnly inherits Shell {
             settings-id: "time-weather";
             eyebrow: TimeWeatherView.place != "" ? "TIME · " + TimeWeatherView.place : "TIME";
         }
-        Rectangle {
+        face := Rectangle {
             vertical-stretch: 1;
+            // The digits grow with the tile: as tall as the slot allows, as
+            // long as "HH:MM" (about 2.3 x the font size wide) still fits.
+            property <length> digits: max(60px, min(self.height * 1.05, self.width / 2.45 * TimeWeatherView.time-fit));
             Text {
+                // Placed by hand: otherwise the slot would size itself from
+                // the text, whose size comes from the slot.
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
                 text: TimeWeatherView.time;
                 font-family: "Impact";
-                font-size: 200px * TimeWeatherView.time-fit;
-                letter-spacing: 2px * TimeWeatherView.time-fit;
+                font-size: face.digits;
+                letter-spacing: face.digits / 100;
                 color: #f1f1f1;
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -800,7 +805,6 @@ component ClockOnly inherits Shell {
 // ── WEATHER-ONLY ────────────────────────────────────────────────────
 
 component WeatherOnly inherits Shell {
-    height: 640px;
     VerticalLayout {
         padding-top: 24px;
         padding-left: 22px;
@@ -846,8 +850,8 @@ component WeatherOnly inherits Shell {
     }
 }
 
-// The tile: the chosen variant at its natural size, centred in whatever
-// rectangle the host gives it (at least the variant's minimum).
+// The tile: the chosen variant, filling whatever rectangle the host gives
+// it (at least the variant's minimum).
 // variant: 0 sidecar · 1 console · 2 clock · 3 weather (SPEC order).
 export component TimeWeatherTile inherits Rectangle {
     in property <int> variant;

@@ -1,5 +1,5 @@
-//! The time + weather widget (mockups/combined-widget-v2). Each variant has
-//! a fixed design size and is centred in its tile; see the SPEC minimums.
+//! The time + weather widget (mockups/combined-widget-v2). Each variant
+//! fills its tile; the mockup sizes are the SPEC minimums.
 
 mod view;
 mod weather;

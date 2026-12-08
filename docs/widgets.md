@@ -12,7 +12,8 @@ host (a tray line, an alert) goes through the contract below. Four reference
 implementations, one per built-in widget:
 
 - **time + weather** (`src/widgets/time_weather/`, `ui/widgets/time_weather.slint`):
-  display only, fixed natural size, a network fetch with an on-disk cache.
+  display only, fills its tile (the clock variant scales its digits), a
+  network fetch with an on-disk cache.
 - **todos** (`src/widgets/todos/`, `ui/widgets/todos.slint`): fluid in its
   tile, interactive (clicks, a drag, text fields, a modal sheet), per-widget
   data files, a secret, providers behind a testable HTTP seam, incremental
@@ -249,8 +250,9 @@ rectangle. The contract:
      that fit plus "+N more". Fades over the panel don't work (the panel is
      a gradient); or
    - **fixed natural size**: draw at one designed size and centre it in the
-     tile, as time + weather does (604 x 748 / 670 / 580 / 640). Pick this
-     only when the design is pixel-exact; the min size must cover it.
+     tile. Avoid it: tiles are resized by hand, and a widget that stays
+     small inside a bigger tile looks broken (time + weather did this until
+     0.1.2; its designed sizes are now only its minimums).
 3. **Never scale with transforms** to fit (`transform-scale` on a subtree):
    the software renderer clips small text. Change the layout instead.
 4. Keep text at 9.5 design px or larger; at the smallest stage scale that is
