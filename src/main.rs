@@ -290,6 +290,10 @@ fn run() -> u32 {
     if single != WhenAlreadyRunning::RunAnyway && !launch.child {
         if !win::claim_single_instance() {
             if single == WhenAlreadyRunning::ShowThenExit {
+                // A newer exe opened by hand: the running one updates itself.
+                if launch.bare && update::handover::run() {
+                    return 0;
+                }
                 win::signal_show();
             }
             return 0;
@@ -578,6 +582,7 @@ fn update_tick(app: &Rc<App>) {
         }
     }
     tray::sync_update(app);
+    settings_ui::sync_update_row(app);
     // Download progress and the like, while the dashboard is up.
     if let Some(ui) = app.dashboard().filter(|_| app.visible.get()) {
         let notice = host::notice(app);

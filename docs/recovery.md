@@ -187,6 +187,11 @@ Environment variables read only by a `test-hooks` build:
   name the supervisor then treats as a fault reporter, so the watchdog for a
   daemon stuck in Windows' fault reporting can be tested with no crash
   dialog on screen. `DWELL_TEST_FAULT_REPORTER_ARGS` holds its arguments.
+- `DWELL_TEST_RUNNING_EXE` (with `DWELL_TEST_INSTANCE`): the exe a launch
+  with no arguments takes for the running, possibly older, Dwell, instead
+  of looking through the process list, which would find the owner's real
+  one. `DWELL_TEST_HANDOVER_LOG`: a file that gets the hand-over's messages
+  instead of message boxes (docs/updates.md, A newer exe opened by hand).
 - `DWELL_TEST_FOCUS_NO_ATTACH`: skips the middle step of taking the keyboard
   focus, so the last resort can be tested (see `focus_own_window` in
   `src/win.rs`).

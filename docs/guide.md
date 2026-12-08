@@ -224,7 +224,7 @@ the keyboard).
 | | Your own widgets: their tokens | One section for each installed widget that needs a token. |
 | **LAYOUT** | **Layout** | Which layout the dashboard shows. |
 | | **Choose layout…**, **Move and resize tiles…**, **Edit in settings.json** | Look through the layouts on the dashboard itself; change the one on screen on its grid; open the layouts in the settings file. |
-| **UPDATES** | **Check for updates**, **Install by itself** | [Updates](#updates). |
+| **UPDATES** | **Check now**, **Check for updates**, **Install by itself** | [Updates](#updates). |
 
 **SAVE** (or `Enter`) saves everything at once and the dashboard changes
 straight away. If something can't be saved, nothing is: the field in
@@ -741,8 +741,16 @@ version and the tray menu gets **Update to v...** to click.
 If the new version fails to start, Dwell goes back to the previous one by
 itself and tells you.
 
-**Check now:** tray > **Check for updates…**. It answers either way ("Dwell
-is up to date", or why it couldn't check).
+**Check now:** the settings screen's Updates tab > **CHECK FOR UPDATES**
+(the answer appears under the button, and so does the progress of an update
+on its way in), or tray > **Check for updates…**. Both answer either way
+("Dwell is up to date", or why it couldn't check).
+
+**If you downloaded a newer `dwell.exe` yourself:** you don't need to. The
+file from the releases page is the app, not an installer, and Dwell never
+copies a downloaded file over itself. Opening it while an older Dwell runs
+tells that Dwell to update itself the usual way (download, signature check,
+restart); a message says so, and the downloaded file can be deleted.
 
 **Options** in `updates`:
 

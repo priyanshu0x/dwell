@@ -639,6 +639,56 @@ pub fn message_box(title: &str, text: &str, wait: bool) {
     }
 }
 
+/// A message box that waits for OK: for a launch that has no window of its
+/// own to say something in.
+pub fn plain_box(title: &str, text: &str, problem: bool) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_SETFOREGROUND};
+    let (title, text) = (wide(title), wide(text));
+    let icon = if problem { MB_ICONWARNING } else { MB_ICONINFORMATION };
+    unsafe { MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | icon | MB_SETFOREGROUND) };
+}
+
+/// The exe files of the other running programs named dwell*.exe (a
+/// download keeps its release name, the installed copy is dwell.exe).
+pub fn running_dwell_exes() -> Vec<std::path::PathBuf> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
+    let ours = std::env::current_exe().ok();
+    let same = |a: &std::path::Path, b: &std::path::Path| a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy());
+    let mut found: Vec<std::path::PathBuf> = Vec::new();
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return found;
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(snapshot, &mut entry) != 0;
+        while more {
+            let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase();
+            if name.starts_with("dwell") && name.ends_with(".exe") {
+                let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, entry.th32ProcessID);
+                if !process.is_null() {
+                    let mut buffer = [0u16; 1024];
+                    let mut size = buffer.len() as u32;
+                    if QueryFullProcessImageNameW(process, 0, buffer.as_mut_ptr(), &mut size) != 0 {
+                        let path = std::path::PathBuf::from(String::from_utf16_lossy(&buffer[..size as usize]));
+                        if ours.as_deref().is_none_or(|ours| !same(ours, &path)) && !found.iter().any(|have| same(have, &path)) {
+                            found.push(path);
+                        }
+                    }
+                    CloseHandle(process);
+                }
+            }
+            more = Process32NextW(snapshot, &mut entry) != 0;
+        }
+        CloseHandle(snapshot);
+    }
+    found
+}
+
 /// Asks the running instance to show its dashboard.
 pub fn signal_show() {
     use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};

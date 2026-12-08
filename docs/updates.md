@@ -61,6 +61,39 @@ off it is offered in the tray instead and waits for one click.
   would bring the round back paused), or while a fullscreen app is in front.
   Breaks don't hold it up: they carry on through a restart.
 - If a step fails, a notification says what and why; nothing was changed.
+- The settings screen's Updates tab has **CHECK FOR UPDATES**; the line
+  under it is `Updater::status_line` (checking, up to date, available,
+  downloading with a percentage, what an install is waiting for, or why a
+  step failed), refreshed after every updater tick while the screen is open.
+
+## A newer exe opened by hand
+
+Someone downloads `dwell-x.y.z-windows-x64.exe` from the releases page and
+double-clicks it while an older Dwell runs. That file is the app, not an
+installer. `update::handover` (called for a launch with no arguments that
+finds Dwell already running):
+
+1. lists the other running `dwell*.exe` files and asks each for its
+   version (`version --json`); one older than this file is the target;
+2. runs the target's own `update check --json`; with nothing on offer the
+   launch shows the dashboard as before;
+3. runs the target's own `update install` and shows a message box saying
+   the running Dwell is updating itself; a second box only if that fails.
+
+The downloaded file is never copied over the installed one: it has no
+signature next to it, and the running copy trusts only what it verified
+itself. So what gets installed is the newest signed release, even when that
+is not the downloaded file's version.
+
+## Downloads that meet
+
+The tray's Update and `dwell update install` can fetch the same version at
+the same moment (two processes, one `updates\` folder). Each download
+writes `dwell-<version>.exe.<pid>.part`; a version already staged and intact
+is not fetched again; whoever renames second keeps the first one's file if
+it verifies. `prune` leaves a `.part` younger than an hour alone, as it may
+belong to a download in another process. Before 0.1.2 both wrote one
+`.part`, and one of them failed with the file gone.
 
 ## Integrity
 

@@ -293,6 +293,18 @@ Dates are when the work landed (the Rust port ran from 2026-12-07 to
 - **Why:** someone who double-clicks the exe a second time is looking for
   Dwell; before, nothing happened.
 
+### A newer exe opened by hand makes the running Dwell update itself
+
+- **Decision (2026-12-09, owner request):** a launch with no arguments from
+  a newer exe, while an older Dwell runs, starts that Dwell's own
+  `update install` and says so in a message box, instead of only showing
+  the dashboard (`src/update/handover.rs`).
+- **Why:** the owner downloaded a release, double-clicked it and got the old
+  dashboard; nothing said the file was not an installer.
+- **Not chosen:** copying the downloaded file over the installed one. It
+  carries no signature, and "whatever exe the user ran" would then be a way
+  around the signed-release check.
+
 ### Unknown options are refused; `--help` prints help
 
 - **Decision:** `dwell --help` (also `-h`, `/?`, `help`) prints the options;
