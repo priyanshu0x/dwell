@@ -1,0 +1,310 @@
+# Decisions
+
+**Who this is for:** the owner, contributors, and anyone (person or AI
+assistant) about to propose a change. Each entry says what was decided, why,
+what was rejected, and when. Before re-proposing something listed as
+rejected, bring a fact that wasn't known then.
+
+Dates are when the work landed (the Rust port ran from 2026-12-07 to
+2026-12-08). Each entry was checked against the code or docs named in it.
+
+## Platform and build
+
+### Rewrite in Rust + Slint; keep the Kotlin app as the reference
+
+- **Decision:** the active implementation is Rust with the Slint UI toolkit.
+  The original Kotlin / Compose Multiplatform app stays in `dwell-kt/` as the
+  behaviour reference, not as a product. (2026-12-07)
+- **Why:** Dwell runs all day and is on screen for minutes. The JVM build
+  held 472 MB while hidden in the tray; the Rust build holds 24-37 MB hidden
+  and about 33 MB visible, with first paint about 0.2-0.3 s after the hotkey
+  (README, *Why the port*).
+- **Rejected:** tuning the JVM build; it pays for a runtime it doesn't need
+  while hidden.
+
+### Software renderer only; the window is kept and hidden between shows
+
+- **Decision:** only Slint's software renderer is compiled in
+  (`Cargo.toml`: `renderer-software`). The dashboard window is created on
+  first show and afterwards only hidden (`finish_hide` in `src/main.rs`).
+  (2026-12-07)
+- **Why:** on the test machine an OpenGL context took about 1.5 s to create
+  on every show and held about 100 MB more while visible; this UI doesn't
+  need a GPU. Rebuilding the window cost about a quarter of a second of blank
+  screen per show; keeping it costs about 13 MB while hidden.
+- **Rejected:** GPU renderers (OpenGL, Skia). Don't re-enable one without
+  measuring show latency and memory (CLAUDE.md).
+
+### GNU toolchain; TLS through Windows (native-tls), not rustls/ring
+
+- **Decision:** built with `stable-x86_64-pc-windows-gnu` plus MinGW (MSVC
+  also works). HTTPS uses ureq with `native-tls` (Windows SChannel) and the
+  Windows certificate store as the only trust decision (`src/net.rs`).
+  (2026-12-07)
+- **Why:** no C toolchain or bundled TLS stack needed in the binary
+  (`Cargo.toml` comment); the Windows store already holds the roots the user
+  and their company trust. ureq's default root list handed to SChannel as
+  the only roots refused Google Calendar, which is why every client must be
+  built from `net::agent_config()` (docs/widgets.md, *HTTPS*).
+- **Rejected:** rustls with `ring` (needs a C compiler for `ring`, ships its
+  own TLS and root list).
+
+### Windows only, one exe, no installer
+
+- **Decision:** one `dwell.exe`; data in a per-user folder; no installer.
+  Linux and macOS are planned, not built (docs/reference.md, *Not ported
+  yet*). Custom widget scripts are already portable so widgets won't need
+  porting (see below).
+
+## The product
+
+### Layouts replace profiles
+
+- **Decision:** what is on screen is a **layout** (a named grid of tiles).
+  Seven are built in (`src/builtin_layouts.json`); any can be copied and
+  edited in settings.json, and new ones added. Switching is by hand (tray,
+  `V`, ⋮) or by weekly time rules (`schedule`); a hand switch wins until the
+  next rule boundary. (2026-12-07)
+- **Why:** the Kotlin app had overlapping concepts (profiles, modes,
+  variants, a console grid) that users had to combine; one concept covers
+  them.
+- **Rejected:** carrying profiles and modes over. The first-run import
+  drops them (`src/settings/migrate.rs`; listed in `migration.txt`).
+
+### Screens from 10 to 32 inches; small screens get a simpler layout
+
+- **Decision:** the stage is scaled per screen in Windows effective pixels,
+  capped at 1.4x; when a layout can't be drawn at 0.75x or more it is
+  replaced by its `fallback` layout or its first tile, with a note, never
+  by a smaller one (`src/stage.rs`, `src/fallback.rs`). Tests cover 13
+  displays from a 10" tablet to a 32" 4K monitor. (2026-12-07)
+- **Why:** shrinking past 0.75 makes text unreadable; Windows' display scale
+  is its own measure of density and viewing distance.
+- **Note:** the brief for this record said 10 to 30 inches; the code and
+  tests go to 32 inches.
+
+### Four built-in widgets; the rest of the Kotlin widgets are not ported
+
+- **Decision:** time + weather, todos, pomodoro and calendar are built in.
+  The Kotlin expenses and idle-counter widgets are not planned; the
+  WeatherAPI.com weather provider is listed as not ported yet (its secret
+  field is reserved). Everything else is meant to be a custom widget.
+  (2026-12-07 to 2026-12-08)
+- **Why:** each built-in widget is code the owner maintains forever; the
+  four cover the idle-dashboard use, and custom widgets cover the long tail
+  without rebuilding Dwell.
+
+### Weather from Open-Meteo, wttr.in as stand-by, no default city
+
+- **Decision:** Open-Meteo (no key) first, wttr.in when it fails; refreshed
+  every 10 minutes while visible only. No city until the user sets one: the
+  tile asks instead (`src/widgets/time_weather/`). (2026-12-07)
+- **Why:** no account or key for the user to get; wttr.in is community-run
+  and often slow, so it is the fallback. A default city showed someone
+  else's weather as if it were yours.
+- **Rejected:** WeatherAPI.com as the default (needs a key); a built-in
+  default city.
+
+### Settings in a file in %APPDATA%\Dwell; secrets in Credential Manager; one instance
+
+- **Decision:** `%APPDATA%\Dwell\settings.json`, hot-reloaded, written
+  atomically and only patched (key order and unknown fields kept); secrets
+  (Todoist token, calendar link, custom-widget tokens) are moved into Windows
+  Credential Manager on save and the file keeps a reference. One daemon per
+  Windows session (a named mutex). (2026-12-07)
+- **Why:** roaming AppData is Windows' home for per-user settings, outside
+  Controlled Folder Access, and apart from where the Kotlin installer put its
+  program. A settings file that never holds a secret can be shared and backed
+  up. A second daemon would mean a second tray icon and two dashboards.
+- **Rejected:** keeping secrets in the file; a settings window for now
+  (see Open questions).
+
+### Todos: completed tasks are kept; Todoist synced every 15 s while visible
+
+- **Decision:** completed local tasks are never pruned (the view shows the
+  latest 20). Todoist is read with its Sync API: the full list once, then
+  only changes, every 15 s while the dashboard is open and never while it is
+  hidden (`src/widgets/todos/`). (2026-12-07)
+- **Why:** completed tasks are the user's record. 15 s is 60 requests per 15
+  minutes, 6% of Todoist's limit, and an unchanged answer is about 200 bytes.
+- **Rejected:** a push channel. Todoist webhooks need a public HTTPS server
+  and an OAuth app, and the `websocket_url` in its user object has no
+  documented protocol (docs/reference.md, *Todos*).
+
+### Calendar: one feed, https only
+
+- **Decision:** one ICS feed (`widgets.calendar.icsUrl`); `https://` or
+  `webcal://` only, redirects included; a plain `http://` link is refused
+  without a request. The link is a secret: never in messages, logs or cache
+  names (`src/widgets/calendar/feed.rs`). (2026-12-07)
+- **Why:** the link carries a private token; over http it would travel in
+  clear. One feed keeps the agenda readable; services can merge calendars.
+- **Rejected:** http links; several feeds (not built yet, not ruled out).
+
+## Custom widgets
+
+### Runtime-loaded Slint UI plus data, authored with an assistant skill
+
+- **Decision:** a custom widget is a folder of plain text files: a manifest,
+  a Slint UI compiled at run time, and a data source (a URL with a
+  declarative `map`, a script, or a file). Authoring help is the
+  `skills/dwell-widget/` skill for AI assistants plus the `dwell widget`
+  command line with JSON output. (2026-12-08)
+- **Why:** anyone can add a widget without rebuilding Dwell; text files can
+  be read before they are allowed. A skill needs nothing installed; the CLI's
+  JSON output keeps an MCP server possible as a thin wrapper later
+  (docs/custom-widgets.md).
+- **Rejected:** an MCP server as the first authoring tool; compiled code in
+  widget folders.
+
+### Approval only for commands and for sending secrets
+
+- **Decision:** UI-only widgets, file and URL sources without a secret, and
+  sandboxed scripts without a secret run without approval. A command, or a
+  URL or script that sends a secret, waits for **ALLOW** on its tile, keyed
+  to a fingerprint of every file; any change asks again. Nothing on the
+  command line can approve. (2026-12-08)
+- **Why:** the first group can't reach anything beyond the declared hosts;
+  the second can run code as the user or hand a secret to a server.
+
+### Widget logic is portable: sandboxed Rhai scripts; commands are an escape hatch
+
+- **Decision:** logic goes in Rhai scripts run inside Dwell with one host
+  API (web requests to declared hosts, options, time, formatting, a small
+  store, read-only machine facts), the same on every system. A command (for
+  example PowerShell) is allowed only for what the API can't do; `check`
+  warns about it as Windows-only. Rhai is pinned, with `no_module` and never
+  `unchecked`. (2026-12-08)
+- **Why:** widgets must not need porting when Dwell reaches Linux and macOS,
+  and a sandbox needs no approval.
+- **Rejected:** PowerShell (or any shell) as the standard way to get data.
+
+### Install from a git repository
+
+- **Decision:** `dwell widget install <https address>`: GitHub and GitLab
+  are downloaded as an archive without git; other https hosts through
+  `git` with its configuration switched off. Size, file-type and path
+  checks run before anything is written; only a widget that passes
+  `check --no-run` is installed; installing never approves
+  (`src/custom/repo.rs`). (2026-12-08)
+- **Why:** sharing a widget should be sharing a link.
+
+### Web-view (HTML/JS) widgets: rejected
+
+- **Decision:** no widgets rendered by a web view. Rejected by the owner on
+  2026-12-08.
+- **Why:** cost. A spike measured one trivial web tile at about 156 MB of
+  private memory against Dwell's about 7 MB; three heavy tiles at about
+  441 MB and about 85% of one CPU core. Containing their network access
+  would need a local proxy and an undocumented WebView2 entry point.
+- **Do not re-propose** without new facts about those costs. (This entry
+  comes from the owner's record of the spike; no web-view code was kept.)
+
+### No sample or dummy widgets in the repository
+
+- **Decision:** `examples/widgets/` holds only widgets that are useful as
+  they are (Hacker News, GitHub pull requests, disk space). (2026-12-08)
+- **Why:** examples are copied; a dummy teaches nothing and ends up on
+  someone's dashboard.
+
+## Running all day
+
+### Crash recovery: a supervisor, quarantine, safe mode; no crash dialogs
+
+- **Decision:** a daemon launch is a small supervisor process plus the real
+  daemon. A crash restarts it with back-off (1 s, 5 s, 15 s, 30 s, 60 s); a
+  custom widget that caused it is turned off; three unexplained crashes in
+  ten minutes mean safe mode; three more in safe mode, and the supervisor
+  gives up with one message. Every Dwell process suppresses Windows fault
+  dialogs. (2026-12-08; docs/recovery.md)
+- **Why:** a crash dialog keeps the dead process alive until someone clicks,
+  so nothing could restart it. Windows' own restart support acts only after
+  60 s and for crashes Windows Error Reporting handles; a service or
+  scheduled task needs rights.
+- **Rejected:** `RegisterApplicationRestart`, a Windows service, a
+  scheduled task.
+
+### Self-update from GitHub Releases, signed, with a trial and rollback
+
+- **Decision:** a daily check of `priyanshu0x/dwell` releases; each release
+  carries an Ed25519-signed statement of version, size and SHA-256, checked
+  against keys compiled into the build. The new exe runs on trial and is
+  rolled back if it doesn't start. The signing key lives outside the
+  repository (`scripts/release.ps1` refuses a path inside it); the owner's
+  public key was added on 2026-12-08. Installs wait for a click unless
+  `updates.autoInstall` is on, and never happen while the dashboard is up, a
+  focus round runs or a full-screen app is in front. (2026-12-08;
+  docs/updates.md)
+- **Why:** an update is code from the internet; the signature protects
+  against a compromised release page or network, not only TLS.
+- **Rejected:** trusting TLS alone; silent automatic installs by default.
+
+## Making it easy to start (2026-12-08, user-experience review)
+
+### Settings stay a file for now, but are one click away
+
+- **Decision:** no settings window yet. Instead: a tray item **Open
+  settings.json…**, a first-run notification and dashboard note saying where
+  Dwell went and where settings are, the settings path in **About**, and a
+  user guide with copy-paste snippets (docs/guide.md).
+- **Why:** these are small and safe; a settings screen is a larger piece of
+  work for the owner to decide on (see Open questions).
+
+### Opening dwell.exe again opens the dashboard
+
+- **Decision:** a launch with no arguments while Dwell runs asks the running
+  copy to show the dashboard; `--daemon` (start at login) still exits
+  quietly (`Launch::when_already_running` in `src/main.rs`).
+- **Why:** someone who double-clicks the exe a second time is looking for
+  Dwell; before, nothing happened.
+
+### Unknown options are refused; `--help` prints help
+
+- **Decision:** `dwell --help` (also `-h`, `/?`, `help`) prints the options;
+  an unknown `--option` prints an error and exits with code 2.
+- **Why:** before, any unknown argument (including `--help`) started the
+  tray daemon in silence. Bare words and `/x` screen-saver arguments are
+  still accepted as before, for the Kotlin launcher.
+
+### A taken hotkey is said, not silent
+
+- **Decision:** if another program holds `Ctrl+Alt+Space`, Dwell says so
+  once per start in a notification and the tray item drops the shortcut
+  from its label.
+- **Why:** the shortcut doing nothing, with no explanation, was the most
+  likely first-day frustration while the old app ran beside the new one.
+
+## Open questions
+
+Defaults in the code that the owner has not confirmed:
+
+1. **Safe mode survives a reboot.** It is stored in `recovery.json` and lasts
+   until **Try again normally** or a new version. Should a restart of the PC
+   (or a day passing) end it?
+2. **Installs are held back during a focus round.** An update waits until a
+   pomodoro focus round ends, because a restart would bring the round back
+   paused. Is that the wanted trade-off for long rounds?
+3. **Release signing tools ship inside every exe.** `dwell update keygen`,
+   `sign` and `verify` are in the normal build. Move them to a separate
+   tool or a build feature?
+4. **One global counting allocator for the 128 MB script cap.** The whole
+   process's allocations go through a counting allocator (in
+   `src/custom/script.rs`) so a script's thread can be capped. Acceptable,
+   or limit the cap to a separate allocator or process?
+5. **Any declared secret may go to any declared host.** A widget's secrets
+   are not tied to particular hosts in its `network` list. Should the
+   manifest pair each secret with its hosts?
+6. **No keyless URL-only example.** The examples are a script, a URL source
+   that needs a token, and a script; there is no example of the simplest
+   case, a public JSON API with only a `map`.
+7. **Licence of the public `priyanshu0x/dwell-widgets` repository** (and of
+   Dwell itself: **About** says "License: MIT", but the repository has no
+   LICENSE file).
+8. **A settings screen.** Every setting is a JSON edit today, which is the
+   biggest hurdle for non-developers. A first version (city, Todoist token,
+   calendar link, idle time, layout, start at login) is roughly 2-4 days of
+   work in Slint; a full one with a layout editor considerably more.
+9. **Units.** Temperature is Celsius and wind km/h with no setting.
+10. **Releases.** The guide and README point to the GitHub releases page,
+    which has no release yet (`dwell update check` answers "no published
+    release found (HTTP 404)").
