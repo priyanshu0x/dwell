@@ -277,12 +277,17 @@ export component Topbar inherits Rectangle {
     Mono {
         x: 15px;
         y: 0px;
+        width: parent.width - 55px;
+        overflow: elide;
         text: root.eyebrow;
         letter-spacing: 3.96px;
     }
     Mono {
         x: 0px;
         y: 21px;
+        // A custom widget's subtitle comes from data: it must not run past the tile.
+        width: parent.width - 40px;
+        overflow: elide;
         text: root.place;
         color: T.faint;
         letter-spacing: 3.08px;

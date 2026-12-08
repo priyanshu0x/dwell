@@ -407,6 +407,15 @@ pub fn redact(text: &str, secrets: &[String]) -> String {
     out
 }
 
+pub fn redact_json(value: Json, secrets: &[String]) -> Json {
+    match value {
+        Json::String(text) => Json::String(redact(&text, secrets)),
+        Json::Array(items) => Json::Array(items.into_iter().map(|item| redact_json(item, secrets)).collect()),
+        Json::Object(object) => Json::Object(object.into_iter().map(|(key, item)| (redact(&key, secrets), redact_json(item, secrets))).collect()),
+        other => other,
+    }
+}
+
 pub fn prepare(spec: &UrlSpec, network: &[String], values: &Values) -> Result<Prepared, (String, String)> {
     let mut url = spec.url.fill(values, encode_path)?;
     for (index, (name, value)) in spec.query.iter().enumerate() {
@@ -607,7 +616,10 @@ pub fn parse_response(fetched: &Fetched, request: &Prepared) -> Result<Json, (St
     let text = String::from_utf8_lossy(&fetched.bytes);
     let bytes = fetched.bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&fetched.bytes);
     match serde_json::from_slice::<Json>(bytes) {
-        Ok(json) => Ok(json),
+        // An API that echoes the request back (headers, query) must not put
+        // a secret on the tile.
+        Ok(json) if request.secret_values.is_empty() => Ok(json),
+        Ok(json) => Ok(redact_json(json, &request.secret_values)),
         Err(_) => {
             let kind = if fetched.content_type.is_empty() { String::new() } else { format!(" ({})", fetched.content_type.split(';').next().unwrap_or("").trim()) };
             let start = request.redact(&first_line(&text));
@@ -757,6 +769,9 @@ mod tests {
         let (message, _) = parse_response(&fetched(200, "<!DOCTYPE html>\n<html>", "text/html; charset=utf-8"), &request).unwrap_err();
         assert_eq!(message, "the response from api.example.org isn't JSON (text/html); it starts with: <!DOCTYPE html>");
         assert_eq!(parse_response(&fetched(200, "{\"a\":1}", ""), &request).unwrap(), json!({ "a": 1 }));
+        // An echo service hands the secret back; the tile must never show it.
+        let echoed = parse_response(&fetched(200, r#"{"headers":{"x-token":"abcd1234","abcd1234":["Bearer abcd1234"]}}"#, "application/json"), &request).unwrap();
+        assert_eq!(echoed, json!({ "headers": { "x-token": "[secret]", "[secret]": ["Bearer [secret]"] } }));
     }
 
     /// Live: a public keyless API, and its redirect and status handling.

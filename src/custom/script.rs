@@ -880,7 +880,7 @@ fn request(state: &Shared, method: Method, url: &str, body: Option<Dynamic>, opt
     }
     let json = http::parse_response(&fetched, &prepared).map_err(|(message, fix)| state.fail(format!("{name}: {message}"), fix))?;
     // An API that echoes the request back must not hand the script a secret.
-    let json = if secrets.is_empty() { json } else { redact_json(json, &secrets) };
+    let json = if secrets.is_empty() { json } else { http::redact_json(json, &secrets) };
     to_dynamic(&json, &mut Budget::default()).map_err(|why| state.fail(format!("{name}: the response from {}: {why}", fetched.host), "Ask the API for less (a page size or a filter in the query)."))
 }
 
@@ -968,15 +968,6 @@ fn fill_body(state: &mut State, name: &str, value: Json) -> Fallible<Json> {
         Json::Object(object) => Json::Object(object.into_iter().map(|(key, item)| Ok((key, fill_body(state, name, item)?))).collect::<Fallible<_>>()?),
         other => other,
     })
-}
-
-fn redact_json(value: Json, secrets: &[String]) -> Json {
-    match value {
-        Json::String(text) => Json::String(http::redact(&text, secrets)),
-        Json::Array(items) => Json::Array(items.into_iter().map(|item| redact_json(item, secrets)).collect()),
-        Json::Object(object) => Json::Object(object.into_iter().map(|(key, item)| (http::redact(&key, secrets), redact_json(item, secrets))).collect()),
-        other => other,
-    }
 }
 
 // ── the store ───────────────────────────────────────────────────────
@@ -1445,7 +1436,7 @@ mod tests {
     fn secrets_are_filled_in_but_never_readable() {
         let mut state = State::new(&job(Path::new("."), "x"), Instant::now());
         assert_eq!(fill_secrets(&mut state, "t", "Bearer {{secret.TOKEN}}").unwrap(), "Bearer tok-123456");
-        let echoed = redact_json(json!({ "headers": { "authorization": "Bearer tok-123456" } }), &state.secret_values());
+        let echoed = http::redact_json(json!({ "headers": { "authorization": "Bearer tok-123456" } }), &state.secret_values());
         assert_eq!(echoed["headers"]["authorization"], "Bearer [secret]");
         state.log("leak tok-123456");
         assert_eq!(state.log, ["leak [secret]"]);
