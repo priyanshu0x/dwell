@@ -111,8 +111,8 @@ pub struct Notice {
 pub fn location_notice() -> Notice {
     Notice {
         title: "Set your location".to_string(),
-        body: "Weather needs a city. Add it as \"location\" › \"city\" in settings.json; the clock works without it.".to_string(),
-        action: "Open settings.json".to_string(),
+        body: "Weather needs a city. Add it in Settings (press S); the clock works without it.".to_string(),
+        action: "Open settings".to_string(),
     }
 }
 
@@ -402,7 +402,7 @@ mod tests {
         assert_eq!((unset.temp.as_str(), unset.condition.as_str(), unset.source.as_str()), ("—", "No location", "—"));
         assert_eq!(unset.status, "");
         let notice = location_notice();
-        assert!(notice.body.contains("\"location\" › \"city\"") && notice.body.contains("settings.json"));
+        assert!(notice.body.contains("city") && notice.body.contains("Settings"));
         assert!(!notice.action.is_empty(), "the fix must be one click away");
     }
 

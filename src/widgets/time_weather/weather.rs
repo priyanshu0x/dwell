@@ -113,6 +113,13 @@ pub fn fetch(city: &str, known: Option<&Location>) -> Fetched {
     Fetched { report, location: primary.location }
 }
 
+/// For the settings screen: is `city` a place the weather source can find?
+/// Blocking. `Err(None)` means it couldn't be checked (offline).
+pub fn knows_city(city: &str) -> Result<(), Option<String>> {
+    let agent: ureq::Agent = crate::net::agent_config().timeout_global(Some(REQUEST_TIMEOUT)).build().into();
+    open_meteo::knows(&agent, city)
+}
+
 /// Percent-encodes everything outside a conservative unreserved set, for
 /// both URL paths and query values.
 fn percent_encode(text: &str) -> String {

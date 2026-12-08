@@ -2,6 +2,7 @@
 //! the app runs on. Storage is in `store`, the one-time import from the
 //! Kotlin app in `migrate`.
 
+pub mod form;
 pub mod migrate;
 pub mod store;
 

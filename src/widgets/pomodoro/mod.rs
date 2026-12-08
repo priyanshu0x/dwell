@@ -53,6 +53,7 @@ pub const SPEC: WidgetSpec = WidgetSpec {
     variants: &[VariantSpec { id: "timer", min_cols: 6, min_rows: 6 }],
     secret_fields: &[],
     validate,
+    settings: &[],
 };
 
 pub const STATE_FILE: &str = "pomodoro.json";

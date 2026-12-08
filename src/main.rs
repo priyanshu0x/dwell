@@ -11,6 +11,7 @@ mod recovery;
 mod schedule;
 mod secrets;
 mod settings;
+mod settings_ui;
 mod stage;
 mod tray;
 mod update;
@@ -72,6 +73,8 @@ struct Launch {
     bare: bool,
     /// `--dev <layout>` starts on that layout.
     layout: Option<String>,
+    /// `/c`: Windows asks a screen saver for its settings.
+    configure: bool,
     /// Started by the supervisor (src/recovery/supervisor.rs) as the real
     /// daemon; a daemon launch without it becomes the supervisor.
     child: bool,
@@ -89,9 +92,10 @@ impl Launch {
         let mode = match first.as_deref() {
             Some("--show") => LaunchMode::Show,
             Some("--dev") => LaunchMode::Dev,
-            // `/c` asks for the settings dialog, which this port doesn't
-            // have yet; show the dashboard instead of doing nothing.
-            Some("/s") | Some("/c") => LaunchMode::Screensaver,
+            // `/c` asks for the settings dialog: the dashboard with the
+            // settings screen open (`/c:1234` names a parent window).
+            Some("/s") => LaunchMode::Screensaver,
+            Some(arg) if arg == "/c" || arg.starts_with("/c:") => LaunchMode::Screensaver,
             Some("/p") => LaunchMode::Preview,
             None if executable.to_lowercase().ends_with(".scr") => LaunchMode::Screensaver,
             _ => LaunchMode::Daemon,
@@ -100,7 +104,8 @@ impl Launch {
             LaunchMode::Dev => args.get(1).map(|name| name.to_lowercase()),
             _ => None,
         };
-        Launch { mode, bare: args.is_empty(), layout, child, after_crash }
+        let configure = first.as_deref().is_some_and(|arg| arg == "/c" || arg.starts_with("/c:"));
+        Launch { mode, bare: args.is_empty(), layout, configure, child, after_crash }
     }
 
     fn when_already_running(&self) -> WhenAlreadyRunning {
@@ -132,8 +137,8 @@ Dwell - a calm dashboard for the moments your PC is idle.
   /s /c /p               Screen-saver modes, when installed as a .scr.
 
 Once it runs: Ctrl+Alt+Space or a click on the tray icon opens the
-dashboard, Esc hides it, F1 lists the keys. Settings are in settings.json;
-right-click the tray icon > Open settings.json.
+dashboard, Esc hides it, F1 lists the keys, S opens Settings (also in the
+tray menu). Everything is kept in settings.json, which you can edit too.
 User guide: docs/guide.md in https://github.com/priyanshu0x/dwell
 ";
 
@@ -196,6 +201,11 @@ pub struct App {
     first_run: Cell<bool>,
     /// False once another program turned out to hold Ctrl+Alt+Space.
     hotkey_ok: Cell<bool>,
+    /// The settings screen, while it is open.
+    form: RefCell<Option<settings_ui::Form>>,
+    /// Bumped when the screen opens or closes, so a city lookup that
+    /// answers late knows it is no longer wanted.
+    form_epoch: Cell<u64>,
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code, reason = "only the test crash triggers read it"))]
     started: Instant,
 }
@@ -333,6 +343,8 @@ fn run_app(launch: Launch) -> Result<u32, slint::PlatformError> {
         exit_code: Cell::new(recovery::policy::code::QUIT),
         first_run: Cell::new(false),
         hotkey_ok: Cell::new(true),
+        form: RefCell::new(None),
+        form_epoch: Cell::new(0),
         started: Instant::now(),
     });
     // Whoever was away when the old daemon crashed is still away: that idle
@@ -365,6 +377,9 @@ fn run_app(launch: Launch) -> Result<u32, slint::PlatformError> {
     host::pulse_widgets(&app, &beat(&app));
     if app.launch.mode != LaunchMode::Daemon {
         show_dashboard(&app);
+    }
+    if app.launch.configure {
+        settings_ui::open(&app);
     }
 
     let ticker = Timer::default();
@@ -413,7 +428,7 @@ fn announce_startup(app: &Rc<App>) {
     if app.first_run.get() && app.notice.borrow().is_none() {
         *app.notice.borrow_mut() = Some((
             "Welcome to Dwell".into(),
-            "Esc hides the dashboard, V switches layouts, F1 lists the keys. To add your city, tasks or calendar: right-click the tray icon > Open settings.json.".into(),
+            "Esc hides the dashboard, V switches layouts, F1 lists the keys. To add your city, tasks or calendar: press S, or right-click the tray icon > Settings.".into(),
             false,
         ));
     }
@@ -783,6 +798,7 @@ fn wire_dashboard(app: &Rc<App>, ui: &Dashboard) {
             }
         }
     });
+    settings_ui::wire(app, ui);
     for widget in app.widgets.borrow_mut().iter_mut() {
         let _crumb = recovery::crumb::enter(recovery::crumb::Kind::BuiltIn, widget.spec().id, recovery::crumb::Phase::Show);
         widget.attach(ui, &app.wake);
@@ -838,6 +854,8 @@ fn open_settings_from_dashboard(app: &Rc<App>) {
 }
 
 fn finish_hide(app: &Rc<App>) {
+    // Half-typed settings don't wait behind a hidden dashboard.
+    settings_ui::close(app);
     app.visible.set(false);
     recovery::crumb::set_visible(false);
     recovery::crumb::custom_on_screen(&[]);
@@ -866,6 +884,11 @@ mod tests {
         assert_eq!(parse(&["daemon"], "dwell.exe").mode, LaunchMode::Daemon);
         assert_eq!(parse(&["--show"], "dwell.exe").mode, LaunchMode::Show);
         assert_eq!(parse(&["/S"], "dwell.exe").mode, LaunchMode::Screensaver);
+        for configure in ["/c", "/C:1234"] {
+            let launch = parse(&[configure], "dwell.exe");
+            assert_eq!((launch.mode, launch.configure), (LaunchMode::Screensaver, true), "{configure}");
+        }
+        assert!(!parse(&["/s"], "dwell.exe").configure);
         assert_eq!(parse(&["/p", "1234"], "dwell.exe").mode, LaunchMode::Preview);
         assert_eq!(parse(&[], "C:\\Windows\\Dwell.SCR").mode, LaunchMode::Screensaver);
     }

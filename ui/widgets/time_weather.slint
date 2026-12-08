@@ -381,7 +381,7 @@ component LocationNotice inherits Rectangle {
             PillButton {
                 text: TimeWeatherView.notice-action.to-uppercase();
                 primary: true;
-                clicked => { HostApi.open-settings(); }
+                clicked => { HostApi.settings(); }
             }
         }
     }
@@ -417,7 +417,7 @@ component LocationNotice inherits Rectangle {
             PillButton {
                 text: TimeWeatherView.notice-action.to-uppercase();
                 primary: true;
-                clicked => { HostApi.open-settings(); }
+                clicked => { HostApi.settings(); }
             }
         }
     }

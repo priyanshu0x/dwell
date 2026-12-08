@@ -41,7 +41,7 @@ export struct CalDay {
 export struct CalNotice {
     title: string,
     body: string,
-    // Button labels ("" for none) and what they do: 1 retry · 2 open settings.json
+    // Button labels ("" for none) and what they do: 1 retry · 2 open settings
     action: string,
     action-id: int,
     second: string,
@@ -73,7 +73,7 @@ export global CalendarView {
     in property <string> empty-body;
     // Amber footer: an older copy is on screen. Empty when all is well.
     in property <string> status;
-    // 0 none · 1 retry · 2 open settings.json
+    // 0 none · 1 retry · 2 open settings
     in property <int> status-action;
     // Faint footer: what Dwell couldn't show exactly.
     in property <string> caveat;
@@ -407,7 +407,7 @@ component NoticeBody inherits VerticalLayout {
     }
     function run(action: int) {
         if (action == 2) {
-            HostApi.open-settings();
+            HostApi.settings();
         } else {
             CalendarView.act(action);
         }
@@ -510,7 +510,7 @@ component FooterLine inherits Rectangle {
             mouse-cursor: pointer;
             clicked => {
                 if (root.action == 2) {
-                    HostApi.open-settings();
+                    HostApi.settings();
                 } else {
                     CalendarView.act(1);
                 }

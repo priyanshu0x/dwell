@@ -1,6 +1,6 @@
 //! The tray icon and its menu: show, widget items (pomodoro), the Layout
-//! submenu, editing layouts, settings.json and its problems, start at
-//! login, about, quit.
+//! submenu, editing layouts, the settings screen, settings.json and its
+//! problems, start at login, about, quit.
 
 use crate::widgets::{Badge, TrayPart};
 use crate::{host, settings::store, win, App, Tray, TrayLayout, TrayWidgetItem};
@@ -34,6 +34,14 @@ pub fn install(app: &Rc<App>) -> Result<(), slint::PlatformError> {
         move || {
             if let Some(app) = app.upgrade() {
                 edit_layouts(&app);
+            }
+        }
+    });
+    tray.on_settings({
+        let app = weak();
+        move || {
+            if let Some(app) = app.upgrade() {
+                crate::settings_ui::open(&app);
             }
         }
     });
@@ -229,7 +237,7 @@ fn push_widget_parts(tray: &Tray, parts: &[(&'static str, TrayPart)]) {
 
 /// Opens settings.json, writing the defaults first if it was deleted, so
 /// the editor never opens on nothing.
-fn open_settings(app: &Rc<App>) {
+pub fn open_settings(app: &Rc<App>) {
     if app.persist && !app.settings_path.exists() {
         let _ = store::write_new(&app.settings_path, &app.config.borrow().settings);
     }
@@ -239,7 +247,7 @@ fn open_settings(app: &Rc<App>) {
 /// Makes the layout on screen editable and opens settings.json. A built-in
 /// is copied into the file first (same id, so the copy replaces it;
 /// deleting the copy restores the original).
-fn edit_layouts(app: &Rc<App>) {
+pub fn edit_layouts(app: &Rc<App>) {
     if !app.persist {
         return;
     }

@@ -21,12 +21,14 @@ import { CalendarTile, CalendarView, CalHero, CalRow, CalDay, CalNotice } from "
 import { PlaceholderTile } from "widgets/placeholder.slint";
 import { CustomTile, CustomView, CustomTileState, CustomLine, CustomSecretAsk } from "widgets/custom.slint";
 import { RecoveryTile, RecoveryView, RecoveryTileState, NoticeCard, NoticeState } from "widgets/recovery.slint";
+import { SettingsSheet, SettingsCorner, SettingsView, SettingRow } from "settings.slint";
 
 // Re-exported so Rust can reach them.
 export { HostApi, TimeWeatherView, WeatherData, ForecastDay, TodosView, TodoRow, TodoCell, TodoNotice, PomodoroView }
 export { CalendarView, CalHero, CalRow, CalDay, CalNotice }
 export { CustomView, CustomTileState, CustomLine, CustomSecretAsk }
 export { RecoveryView, RecoveryTileState, NoticeState }
+export { SettingsView, SettingRow }
 
 // One tile of the active layout, already in design pixels.
 export struct TileData {
@@ -175,6 +177,8 @@ export component Dashboard inherits Window {
     }
 
     keys := FocusScope {
+        // The settings sheet has its own keys; Tab must not land here.
+        enabled: !SettingsView.open;
         key-pressed(e) => {
             if (e.text == Key.Escape) {
                 if (root.help) {
@@ -189,6 +193,10 @@ export component Dashboard inherits Window {
                 return accept;
             }
             if (e.modifiers.control) {
+                if (e.text == ",") {
+                    SettingsView.request();
+                    return accept;
+                }
                 if (e.text == "r" || e.text == "R") {
                     Host.refresh();
                     return accept;
@@ -201,6 +209,10 @@ export component Dashboard inherits Window {
             }
             if (e.text == "v" || e.text == "V") {
                 Host.cycle-layout();
+                return accept;
+            }
+            if (e.text == "s" || e.text == "S") {
+                SettingsView.request();
                 return accept;
             }
             reject
@@ -301,10 +313,24 @@ export component Dashboard inherits Window {
             act(id) => { Host.notice-action(id); }
         }
 
+        // Kept inside the margin above the stage so it never sits on a tile.
+        if !SettingsView.open: SettingsCorner {
+            property <length> margin: (root.height - Host.canvas-height) / 2;
+            height: max(16px, min(22px, self.margin - 6px));
+            x: root.width - self.width - 14px;
+            y: max(2px, (self.margin - self.height) / 2);
+        }
+
         // Widgets' modal sheets, drawn over the whole stage.
         if TodosView.sheet-open: TodoSheet {
             width: root.width;
             height: root.height;
+        }
+
+        if SettingsView.open: SettingsSheet {
+            width: root.width;
+            height: root.height;
+            closed => { keys.focus(); }
         }
 
         if Host.banner != "": Rectangle {
@@ -332,7 +358,7 @@ export component Dashboard inherits Window {
             TouchArea { clicked => { root.help = false; } }
             Rectangle {
                 width: 420px;
-                height: 350px;
+                height: 376px;
                 border-radius: 16px;
                 border-width: 1px;
                 border-color: T.stroke-soft;
@@ -344,13 +370,14 @@ export component Dashboard inherits Window {
                     Mono { text: "KEYBOARD"; letter-spacing: 3.96px; }
                     HelpRow { keys: "Esc"; what: "Hide the dashboard"; }
                     HelpRow { keys: "V / ⋮"; what: "Next layout"; }
+                    HelpRow { keys: "S"; what: "Settings"; }
                     HelpRow { keys: "Ctrl+R"; what: "Refresh widgets"; }
                     HelpRow { keys: "Ctrl+X / Ctrl+Q"; what: "Hide the dashboard"; }
                     HelpRow { keys: "F1 / ?"; what: "Toggle this help"; }
                     HelpRow { keys: "Esc (in a field)"; what: "Leave the field; keys work again"; }
                     HelpRow { keys: "Esc (task sheet)"; what: "Close the sheet; the next Esc hides"; }
                     HelpRow { keys: "Ctrl+Alt+Space"; what: "Show from anywhere"; }
-                    HelpRow { keys: "Tray icon"; what: "Layouts, settings.json, quit"; }
+                    HelpRow { keys: "Tray icon"; what: "Layouts, settings, quit"; }
                 }
             }
         }
@@ -435,6 +462,7 @@ export component Tray inherits SystemTrayIcon {
     callback show();
     callback set-layout(string);
     callback edit-layouts();
+    callback settings();
     callback open-settings();
     callback open-widgets-folder();
     callback toggle-start-at-login();
@@ -493,8 +521,11 @@ export component Tray inherits SystemTrayIcon {
                 activated => { root.open-widgets-folder(); }
             }
         }
-        // Settings are a file; without this item only a problem or a tile
-        // button led to it.
+        MenuItem {
+            title: "Settings…";
+            activated => { root.settings(); }
+        }
+        // The file behind the settings screen, for what the screen leaves out.
         MenuItem {
             title: "Open settings.json…";
             activated => { root.open-settings(); }

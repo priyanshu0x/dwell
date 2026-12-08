@@ -36,7 +36,7 @@ mod model;
 mod todoist;
 mod view;
 
-use super::{Env, TileUse, VariantSpec, Wake, Widget, WidgetSpec};
+use super::{Env, FieldKind, SettingField, TileUse, VariantSpec, Wake, Widget, WidgetSpec};
 use crate::{Dashboard, TodoCell, TodoNotice, TodoRow, TodosView};
 use model::{Quadrant, Sort, Task};
 use serde::{Deserialize, Serialize};
@@ -62,6 +62,32 @@ pub const SPEC: WidgetSpec = WidgetSpec {
     ],
     secret_fields: &["apiToken"],
     validate: super::accept_any,
+    settings: &[
+        SettingField {
+            key: "provider",
+            label: "Tasks from",
+            kind: FieldKind::Choice(&[("local", "THIS PC"), ("todoist", "TODOIST")]),
+            placeholder: "",
+            help: "",
+            check: super::any_text,
+        },
+        SettingField {
+            key: "apiToken",
+            label: "Todoist token",
+            kind: FieldKind::Secret,
+            placeholder: "Paste the API token",
+            help: "Todoist › Settings › Integrations › Developer. Used when tasks come from Todoist.",
+            check: super::any_text,
+        },
+        SettingField {
+            key: "filter",
+            label: "Todoist filter",
+            kind: FieldKind::Text,
+            placeholder: "today | overdue",
+            help: "Optional. Shows only the tasks a Todoist filter matches; empty shows all.",
+            check: super::any_text,
+        },
+    ],
 };
 
 /// How often Todoist is asked what changed while the dashboard is open:
@@ -1355,6 +1381,11 @@ impl Widget for Todos {
         });
     }
 
+    fn secrets_changed(&mut self) {
+        // Forces `update` to read the secret again.
+        self.seen = None;
+    }
+
     fn update(&mut self, env: &Env, _tiles: &[TileUse], force: bool) {
         if self.seen.as_ref() != Some(env.options) {
             self.configure(env);
@@ -1569,11 +1600,11 @@ const STATE_NOTICE: i32 = 2;
 const STATE_CLEAR: i32 = 3;
 
 fn notice(blocker: &Blocker) -> TodoNotice {
-    let settings = "Open settings.json";
+    let settings = "Open settings";
     let (title, body, action, action_id, second, second_id) = match blocker {
         Blocker::NoToken { dev: false } => (
             "Connect Todoist",
-            "Paste your API token (Todoist › Settings › Integrations › Developer) into \"widgets\" › \"todos\" › \"apiToken\" in settings.json. Dwell moves it into Windows Credential Manager when you save."
+            "Paste your API token (Todoist › Settings › Integrations › Developer) into Settings › Todoist token. Dwell keeps it in Windows Credential Manager, not in settings.json."
                 .to_string(),
             settings,
             ACTION_SETTINGS,
@@ -1590,7 +1621,7 @@ fn notice(blocker: &Blocker) -> TodoNotice {
         ),
         Blocker::TokenUnreadable(error) => (
             "Can't read the Todoist token",
-            format!("Windows Credential Manager said: {error}. Paste the token into settings.json again."),
+            format!("Windows Credential Manager said: {error}. Paste the token into Settings again."),
             settings,
             ACTION_SETTINGS,
             "Retry",
@@ -1598,7 +1629,7 @@ fn notice(blocker: &Blocker) -> TodoNotice {
         ),
         Blocker::UnknownProvider(name) => (
             "Unknown task source",
-            format!("\"provider\" is \"{name}\". Use \"local\" for a list kept on this PC, or \"todoist\"."),
+            format!("\"provider\" is \"{name}\". Pick This PC or Todoist in Settings."),
             settings,
             ACTION_SETTINGS,
             "",
@@ -1606,7 +1637,7 @@ fn notice(blocker: &Blocker) -> TodoNotice {
         ),
         Blocker::TokenRejected => (
             "Todoist rejected the token",
-            "It may have been revoked or mistyped. Copy a fresh one from Todoist › Settings › Integrations › Developer into \"apiToken\" in settings.json."
+            "It may have been revoked or mistyped. Copy a fresh one from Todoist › Settings › Integrations › Developer into Settings › Todoist token."
                 .to_string(),
             settings,
             ACTION_SETTINGS,

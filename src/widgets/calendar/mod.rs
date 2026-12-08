@@ -23,7 +23,7 @@ mod series;
 mod view;
 mod zone;
 
-use super::{Env, TileUse, VariantSpec, Wake, Widget, WidgetSpec};
+use super::{Env, FieldKind, SettingField, TileUse, VariantSpec, Wake, Widget, WidgetSpec};
 use crate::{CalDay, CalHero, CalNotice, CalRow, CalendarView, Dashboard};
 use chrono::{Datelike, NaiveDate, NaiveDateTime, TimeDelta, Timelike, Weekday};
 use serde_json::{Map, Value};
@@ -46,7 +46,34 @@ pub const SPEC: WidgetSpec = WidgetSpec {
     ],
     secret_fields: &["icsUrl"],
     validate: super::accept_any,
+    settings: &[
+        SettingField {
+            key: "provider",
+            label: "Calendar",
+            kind: FieldKind::Choice(&[("ics", "ICS LINK"), ("none", "NONE")]),
+            placeholder: "",
+            help: "",
+            check: super::any_text,
+        },
+        SettingField {
+            key: "icsUrl",
+            label: "Calendar link",
+            kind: FieldKind::Secret,
+            placeholder: "Paste the https:// ICS link",
+            help: "Google Calendar › Settings › your calendar › Secret address in iCal format. Other calendars: their ICS or webcal link.",
+            check: check_link,
+        },
+    ],
 };
+
+/// The same refusals the feed gives later (not a web link, plain http),
+/// said before the link is saved.
+fn check_link(link: &str) -> Result<(), String> {
+    feed::normalize(link).map(|_| ()).map_err(|failure| match failure.message() {
+        feed::INSECURE => format!("{}. Use the https:// address; most calendars serve the same link over https://", feed::INSECURE),
+        other => other.to_string(),
+    })
+}
 
 const DEFAULT_REFRESH: Duration = Duration::from_secs(15 * 60);
 const MIN_REFRESH: Duration = Duration::from_secs(5 * 60);
@@ -391,6 +418,11 @@ impl Widget for Calendar {
         });
     }
 
+    fn secrets_changed(&mut self) {
+        // Forces `update` to read the secret again.
+        self.seen = None;
+    }
+
     fn update(&mut self, env: &Env, _tiles: &[TileUse], force: bool) {
         if self.seen.as_ref() != Some(env.options) {
             self.configure(env);
@@ -521,8 +553,8 @@ const STATE_NOTICE: i32 = 2;
 const STATE_EMPTY: i32 = 3;
 
 fn notice(blocker: &Blocker) -> CalNotice {
-    let settings = "Open settings.json";
-    let where_ = "\"widgets\" › \"calendar\" › \"icsUrl\" in settings.json";
+    let settings = "Open settings";
+    let where_ = "Settings › Calendar link";
     let (title, body, action, action_id, second, second_id) = match blocker {
         Blocker::NoUrl { dev: true, .. } => (
             "Connect a calendar",
@@ -535,7 +567,7 @@ fn notice(blocker: &Blocker) -> CalNotice {
         ),
         Blocker::NoUrl { none: true, .. } => (
             "No calendar connected",
-            format!("\"provider\" is \"none\", so there are no events to list. Paste an ICS link into {where_} and remove \"provider\" to see what's next."),
+            format!("\"provider\" is \"none\", so there are no events to list. Paste an ICS link into {where_} and pick ICS link to see what's next."),
             settings,
             ACTION_SETTINGS,
             "",
@@ -544,7 +576,7 @@ fn notice(blocker: &Blocker) -> CalNotice {
         Blocker::NoUrl { .. } => (
             "Connect a calendar",
             format!(
-                "Paste your calendar's ICS link into {where_} (Google Calendar › Settings › your calendar › \"Secret address in iCal format\"). Dwell moves it into Windows Credential Manager when you save."
+                "Paste your calendar's ICS link into {where_} (Google Calendar › Settings › your calendar › \"Secret address in iCal format\"). Dwell keeps it in Windows Credential Manager, not in settings.json."
             ),
             settings,
             ACTION_SETTINGS,
@@ -553,7 +585,7 @@ fn notice(blocker: &Blocker) -> CalNotice {
         ),
         Blocker::UrlUnreadable(error) => (
             "Can't read the calendar link",
-            format!("Windows Credential Manager said: {error}. Paste the link into settings.json again."),
+            format!("Windows Credential Manager said: {error}. Paste the link into Settings again."),
             settings,
             ACTION_SETTINGS,
             "Retry",
@@ -561,7 +593,7 @@ fn notice(blocker: &Blocker) -> CalNotice {
         ),
         Blocker::UnknownProvider(name) => (
             "Unknown calendar source",
-            format!("\"provider\" is \"{name}\". Use \"ics\" with an ICS link, or \"none\" for a plain month."),
+            format!("\"provider\" is \"{name}\". Pick ICS link or None in Settings."),
             settings,
             ACTION_SETTINGS,
             "",
@@ -689,7 +721,7 @@ mod tests {
         harness.settle(&mut widget);
         assert_eq!(widget.blocker, Some(Blocker::NoUrl { dev: false, none: false }));
         assert!(script.asked.lock().unwrap().is_empty());
-        assert!(notice(&Blocker::NoUrl { dev: false, none: false }).body.contains("icsUrl"));
+        assert!(notice(&Blocker::NoUrl { dev: false, none: false }).body.contains("Calendar link"));
         assert!(notice(&Blocker::NoUrl { dev: true, none: false }).body.contains("--dev"));
     }
 
@@ -759,7 +791,7 @@ mod tests {
         assert!(script.asked.lock().unwrap().is_empty());
         let shown = notice(widget.blocker.as_ref().unwrap());
         assert_eq!(shown.action_id, ACTION_SETTINGS);
-        assert!(shown.body.contains("https://") && shown.body.contains("icsUrl"));
+        assert!(shown.body.contains("https://") && shown.body.contains("Calendar link"));
         assert!(!shown.title.contains("example.invalid") && !shown.body.contains("example.invalid") && !shown.body.contains("token"));
     }
 
@@ -782,7 +814,7 @@ mod tests {
     fn notices_name_the_fix_and_never_the_link() {
         let rejected = notice(&Blocker::Rejected("The calendar server doesn't know this link (HTTP 404)".into()));
         assert_eq!((rejected.action_id, rejected.second_id), (ACTION_SETTINGS, ACTION_RETRY));
-        assert!(rejected.body.contains("icsUrl"));
+        assert!(rejected.body.contains("Calendar link"));
         assert_eq!(notice(&Blocker::Unreachable("x".into())).action_id, ACTION_RETRY);
     }
 }

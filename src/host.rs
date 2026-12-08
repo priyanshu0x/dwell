@@ -141,6 +141,32 @@ fn settings_changed(app: &Rc<App>) {
     tray::sync(app);
 }
 
+/// The settings screen wrote settings.json: read it back at once, through
+/// the same path as a hand edit, rather than at the next poll.
+pub fn settings_written(app: &Rc<App>) {
+    app.settings_stamp.set(None);
+    reload_settings_if_changed(app);
+}
+
+/// `--dev`: the settings screen's result, kept in memory only.
+pub fn adopt(app: &Rc<App>, config: Config) {
+    *app.config.borrow_mut() = config;
+    settings_changed(app);
+}
+
+/// Stored secrets of these widgets were replaced or removed.
+pub fn secrets_changed(app: &Rc<App>, changed: &[&str]) {
+    if changed.is_empty() {
+        return;
+    }
+    for widget in app.widgets.borrow_mut().iter_mut().filter(|widget| changed.contains(&widget.spec().id)) {
+        widget.secrets_changed();
+    }
+    if app.visible.get() {
+        pump_widgets(app, false, true);
+    }
+}
+
 /// `--dev <layout>`: starts on that layout, in memory only.
 pub fn apply_dev_layout(app: &Rc<App>) {
     let Some(id) = app.launch.layout.clone() else {
