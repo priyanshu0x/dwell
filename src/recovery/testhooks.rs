@@ -21,14 +21,21 @@
 //!   same callbacks the tray and tiles use (`quit`, `check-updates`,
 //!   `update`, `leave-safe-mode`, `open-widgets-folder`, `open-crash-log`,
 //!   `show`, `hide`, `forget-idle`, `settings [widget id]`, `settings-tab <n>`,
-//!   `settings-save`, `try-again <id>`, `tile-act <tile> <action>`), so
-//!   tests never send synthetic clicks.
+//!   `settings-save`, `try-again <id>`, `tile-act <tile> <action>`,
+//!   `choose-layout`, `arrange-layout`, `covered <seconds>`), so tests never
+//!   send synthetic clicks. `key`, `type`, `mouse`, `sweep`, `snap` and
+//!   `size` go to the dashboard window inside the process (`drive` in
+//!   main.rs); `state <file>` writes what is open. All in docs/recovery.md.
 
 use super::crumb::{Kind, Phase};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 static CACHE: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
+
+/// `invoke covered <seconds>`: the dashboard counts as sitting behind
+/// another window, which a test can't arrange without taking the screen.
+pub static PRETEND_COVERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn triggers() -> Vec<String> {
     let Ok(mut cache) = CACHE.lock() else {

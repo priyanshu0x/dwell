@@ -307,6 +307,11 @@ fn run() -> u32 {
         #[cfg(feature = "test-hooks")]
         recovery::testhooks::maybe_crash_at_startup(update::version::current());
     }
+    #[cfg(feature = "test-hooks")]
+    if let Err(problem) = recovery::headless::install_if_asked() {
+        complain(&format!("dwell: {problem}\n"));
+        return 2;
+    }
     match run_app(launch) {
         Ok(code) => code,
         Err(_) => recovery::policy::code::STARTUP_FAILED,
@@ -652,7 +657,172 @@ fn test_invoke(app: &Rc<App>, invocation: &str) {
                 ui.global::<CustomView>().invoke_act(tile, action);
             }
         }
-        _ => {}
+        ("choose-layout", Some(tray)) => tray.invoke_choose_layout(),
+        ("arrange-layout", Some(tray)) => tray.invoke_arrange_layout(),
+        // `covered <seconds>`: as if the dashboard had sat behind another
+        // window that long, and still did; `covered 0` ends it.
+        ("covered", _) => {
+            let seconds = arg.trim().parse().unwrap_or(0);
+            app.covered_secs.set(seconds);
+            recovery::testhooks::PRETEND_COVERED.store(seconds > 0, std::sync::atomic::Ordering::Relaxed);
+        }
+        // `state <file>`: what is open, for a test to read.
+        ("state", _) => {
+            let view = app.dashboard().map(|ui| (ui.global::<LayoutView>().get_picker_open(), ui.global::<LayoutView>().get_editing(), ui.global::<SettingsView>().get_open()));
+            let (picker, editing, settings) = view.unwrap_or_default();
+            let text = format!("visible {} picker {picker} editing {editing} settings {settings} layout {}", app.visible.get(), app.shown_layout.borrow());
+            let _ = std::fs::write(arg.trim(), text);
+        }
+        (_, _) => {
+            if let Some(ui) = app.dashboard() {
+                drive::window(&ui, action, arg.trim());
+            }
+        }
+    }
+}
+
+/// Keys, pointer and snapshots delivered to the dashboard's own window, in
+/// process: nothing goes through the OS, so no other program can receive
+/// them and the window need not be in front.
+#[cfg(feature = "test-hooks")]
+mod drive {
+    use slint::platform::{Key, PointerEventButton, WindowEvent};
+    use slint::{ComponentHandle, LogicalPosition, SharedString, Timer, TimerMode};
+    use std::time::{Duration, Instant};
+
+    fn key(name: &str) -> SharedString {
+        match name {
+            "esc" => Key::Escape.into(),
+            "f1" => Key::F1.into(),
+            "tab" => Key::Tab.into(),
+            "enter" => Key::Return.into(),
+            "del" => Key::Delete.into(),
+            "backspace" => Key::Backspace.into(),
+            "left" => Key::LeftArrow.into(),
+            "right" => Key::RightArrow.into(),
+            "up" => Key::UpArrow.into(),
+            "down" => Key::DownArrow.into(),
+            "space" => " ".into(),
+            other => other.into(),
+        }
+    }
+
+    /// Window pixels, as in a snapshot, to the logical position Slint takes.
+    fn at(window: &slint::Window, x: f32, y: f32) -> LogicalPosition {
+        let scale = window.scale_factor().max(0.01);
+        LogicalPosition::new(x / scale, y / scale)
+    }
+
+    pub fn window(ui: &crate::Dashboard, action: &str, arg: &str) {
+        let window = ui.window();
+        let words: Vec<&str> = arg.split_whitespace().collect();
+        let number = |index: usize| words.get(index).and_then(|word| word.parse::<f32>().ok()).unwrap_or(0.0);
+        match action {
+            // `key <name or character> [shift] [ctrl]`
+            "key" => {
+                let Some(name) = words.first() else { return };
+                let held: Vec<SharedString> = words[1..]
+                    .iter()
+                    .filter_map(|word| match *word {
+                        "shift" => Some(Key::Shift.into()),
+                        "ctrl" => Some(Key::Control.into()),
+                        _ => None,
+                    })
+                    .collect();
+                for text in &held {
+                    window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+                }
+                // With Shift held a real keyboard sends the capital.
+                let text = if held.is_empty() || name.chars().count() != 1 { key(name) } else { name.to_uppercase().into() };
+                window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+                window.dispatch_event(WindowEvent::KeyReleased { text });
+                for text in held {
+                    window.dispatch_event(WindowEvent::KeyReleased { text });
+                }
+            }
+            // `type <text>`: into whatever has the focus.
+            "type" => {
+                for character in arg.chars() {
+                    let text: SharedString = character.to_string().into();
+                    window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+                    window.dispatch_event(WindowEvent::KeyReleased { text });
+                }
+            }
+            // `mouse down|move|up|click <x> <y>`
+            "mouse" => {
+                let position = at(window, number(1), number(2));
+                let button = PointerEventButton::Left;
+                match words.first().copied() {
+                    Some("down") => {
+                        window.dispatch_event(WindowEvent::PointerMoved { position });
+                        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+                    }
+                    Some("move") => window.dispatch_event(WindowEvent::PointerMoved { position }),
+                    Some("up") => window.dispatch_event(WindowEvent::PointerReleased { position, button }),
+                    Some("click") => {
+                        window.dispatch_event(WindowEvent::PointerMoved { position });
+                        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+                        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+                    }
+                    _ => {}
+                }
+            }
+            // `sweep <x0> <y0> <x1> <y1> <period ms> <seconds>`: a held drag
+            // back and forth at 125 pointer moves a second, then let go
+            // where it started. For measuring what a drag costs.
+            "sweep" => {
+                let (from, to) = ((number(0), number(1)), (number(2), number(3)));
+                let (period, length) = (number(4).max(50.0) / 1000.0, Duration::from_secs_f32(number(5).max(0.5)));
+                let weak = ui.as_weak();
+                let position = at(window, from.0, from.1);
+                window.dispatch_event(WindowEvent::PointerMoved { position });
+                window.dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+                let started = Instant::now();
+                let timer = Box::leak(Box::new(Timer::default()));
+                let handle: &'static Timer = timer;
+                timer.start(TimerMode::Repeated, Duration::from_millis(8), move || {
+                    let Some(ui) = weak.upgrade() else {
+                        handle.stop();
+                        return;
+                    };
+                    let window = ui.window();
+                    if started.elapsed() >= length {
+                        handle.stop();
+                        let position = at(window, from.0, from.1);
+                        window.dispatch_event(WindowEvent::PointerMoved { position });
+                        window.dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+                        return;
+                    }
+                    // A triangle wave between the two points.
+                    let phase = (started.elapsed().as_secs_f32() / period).fract();
+                    let t = if phase < 0.5 { phase * 2.0 } else { 2.0 - phase * 2.0 };
+                    let position = at(window, from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+                    window.dispatch_event(WindowEvent::PointerMoved { position });
+                });
+            }
+            // `snap <file.png>`: what the window draws, without the screen.
+            "snap" => {
+                let began = Instant::now();
+                let shot = window.take_snapshot();
+                // What one full frame costs to draw, beside the picture.
+                let _ = std::fs::write(format!("{arg}.ms.txt"), format!("{:.1}", began.elapsed().as_secs_f32() * 1000.0));
+                let saved = shot.map_err(|error| error.to_string()).and_then(|shot| {
+                    let file = std::fs::File::create(arg).map_err(|error| error.to_string())?;
+                    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), shot.width(), shot.height());
+                    encoder.set_color(png::ColorType::Rgba);
+                    encoder.set_depth(png::BitDepth::Eight);
+                    let mut writer = encoder.write_header().map_err(|error| error.to_string())?;
+                    writer.write_image_data(shot.as_bytes()).map_err(|error| error.to_string())
+                });
+                if let Err(error) = saved {
+                    let _ = std::fs::write(format!("{arg}.error.txt"), error);
+                }
+            }
+            // `size <width> <height>`: the window's size in pixels.
+            "size" => window.set_size(slint::PhysicalSize::new(number(0).max(64.0) as u32, number(1).max(64.0) as u32)),
+            "stats" => crate::recovery::headless::take_stats(arg),
+            _ => {}
+        }
     }
 }
 
@@ -868,6 +1038,11 @@ fn fit_to_window(app: &Rc<App>) {
 /// window unpainted (see-through) on Windows when tested with the OpenGL
 /// renderer.
 fn cover_pointer_monitor(ui: &Dashboard) {
+    // An off-screen test dashboard keeps the size the test gave it.
+    #[cfg(feature = "test-hooks")]
+    if std::env::var_os(recovery::headless::ENV).is_some() {
+        return;
+    }
     if let Some((x, y, width, height)) = win::pointer_monitor_bounds() {
         ui.window().set_position(slint::PhysicalPosition::new(x, y));
         ui.window().set_size(slint::PhysicalSize::new(width, height));

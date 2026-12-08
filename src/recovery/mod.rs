@@ -12,6 +12,8 @@ pub mod log;
 pub mod policy;
 pub mod supervisor;
 #[cfg(feature = "test-hooks")]
+pub mod headless;
+#[cfg(feature = "test-hooks")]
 pub mod testhooks;
 
 use std::path::{Path, PathBuf};

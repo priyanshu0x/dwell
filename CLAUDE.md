@@ -18,6 +18,7 @@ Guidance for AI agents working in this repository.
 
 - Dwell's settings live in `%APPDATA%\Dwell`; the Kotlin app's `~/.screensaver/settings.json` is only read, once, by the first-run import. For any test that runs a non-`--dev` build, set `DWELL_DATA_DIR` to a throwaway folder and `DWELL_SECRET_NAMESPACE` to a throwaway name (then delete those Credential Manager entries), so the user's real data directory and secrets are untouched.
 - `--dev` runs write nothing (settings, secrets, caches); use them for screenshots.
+- Prefer a run with no window: a `test-hooks` build with `DWELL_TEST_HEADLESS=1920x1200` draws off screen, and `invoke key|type|mouse|snap|size|state|stats` lines in `crash-test.txt` drive it and take its picture (docs/recovery.md, Testing). It can't take the foreground from the user or receive stray input. Only window behaviour (foreground, topmost, Alt+Tab, show latency) needs a real window.
 - Widgets follow `docs/widgets.md`; custom (runtime) widgets `docs/custom-widgets.md`.
 - `dwell widget check|list|preview` read the data directory too: run them with `DWELL_DATA_DIR` set to a throwaway folder unless you mean the user's. `check` and `preview` run the widget's script or command; `--no-run` doesn't.
 - `ui/custom_api.slint` is a public API (apiVersion 1): add to it, never rename or remove. Slint is pinned to one exact version because of the interpreter; upgrade slint, slint-build, slint-interpreter and i-slint-compiler together.

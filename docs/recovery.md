@@ -150,11 +150,38 @@ re-read every half second, so a test can change it while Dwell runs):
 - `invoke <action> [arg]` runs once and is removed from the file: the
   callbacks the tray and tiles use, so tests never send synthetic clicks.
   Actions: `quit`, `check-updates`, `update`, `leave-safe-mode`,
-  `open-widgets-folder`, `open-crash-log`, `show`, `hide`, `try-again <id>`,
-  and `tile-act <tile index> <action>` for a custom tile's button (action 1
-  is Retry, 3 is Allow).
+  `open-widgets-folder`, `open-crash-log`, `choose-layout`,
+  `arrange-layout`, `show`, `hide`, `settings [widget id]`,
+  `settings-tab <n>`, `settings-save`, `forget-idle`, `try-again <id>`,
+  `covered <seconds>` (as if the dashboard had sat behind another window
+  that long and still did; `covered 0` ends it), `state <file>` (writes
+  what is open: visible, picker, editing, settings, the layout), and
+  `tile-act <tile index> <action>` for a custom tile's button (action 1 is
+  Retry, 3 is Allow).
+- The dashboard itself is driven the same way, inside the process (Slint's
+  `dispatch_event`), so nothing goes through Windows, no other program can
+  receive it, and the window need not be in front or even uncovered:
+  `invoke key <name or character> [shift] [ctrl]` (names: `esc`, `enter`,
+  `tab`, `del`, `backspace`, `f1`, `left`, `right`, `up`, `down`, `space`),
+  `invoke type <text>`, `invoke mouse down|move|up|click <x> <y>` (window
+  pixels, as in a snapshot), `invoke sweep <x0> <y0> <x1> <y1> <period ms>
+  <seconds>` (a held drag back and forth, for measuring what a drag costs)
+  and `invoke snap <file.png>` (what the window draws, without reading the
+  screen; `<file.png>.ms.txt` gets the time one full frame took),
+  `invoke size <width> <height>` (the window's size in pixels). All the
+  `invoke` lines found in one tick run in order, in that tick.
 
-Two environment variables, read only by a `test-hooks` build:
+Environment variables read only by a `test-hooks` build:
+
+- `DWELL_TEST_HEADLESS=<width>x<height>`: every Slint window is an
+  off-screen buffer of that size (`src/recovery/headless.rs`). Nothing is
+  created in Windows, so a test can run while the screen is in use: it
+  can't take the foreground or receive input. The daemon, the tray's
+  callbacks, the tick and the partial repaints are the real ones. `invoke
+  stats <file>` writes the frames drawn, the time spent drawing them and
+  the pixels repainted since the last call. Window behaviour (foreground,
+  topmost, Alt+Tab) is not covered: with no window, the dashboard is never
+  "covered" unless `invoke covered` says so.
 
 - `DWELL_TEST_FAULT_REPORTER`: the path of a harmless program whose file
   name the supervisor then treats as a fault reporter, so the watchdog for a

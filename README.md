@@ -101,7 +101,10 @@ not restarted.
 
 `cargo build --profile testhooks --features test-hooks` builds the crash
 triggers and update test overrides into `target\testhooks\dwell.exe`,
-never into a normal build (docs/recovery.md, docs/updates.md).
+never into a normal build (docs/recovery.md, docs/updates.md). With
+`DWELL_TEST_HEADLESS=1920x1200` that build runs with no window at all and
+is driven and photographed from a file, so the UI can be tested while the
+screen is in use.
 
 Launch arguments match the Kotlin app: `--show`, `--daemon`, `/s`, `/p`, `/c`
 (`/c` opens the dashboard with the settings screen; `dwell --help` lists
