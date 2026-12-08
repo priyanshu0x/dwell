@@ -127,11 +127,36 @@ Unit tests cover the rules (`src/recovery/policy.rs`), the breadcrumb page
 (`crumb.rs`) and the log (`log.rs`). For a real crash, build with the
 `test-hooks` feature (`cargo build --profile testhooks --features
 test-hooks`; never part of a normal build) and write triggers to
-`crash-test.txt` in a throwaway data directory: `custom <id> data` panics
-when that custom widget takes new data, `builtin <id> update` the same for a
-built-in, `after <seconds> [panic|fault|overflow]` panics, writes through a null
-pointer or overflows the stack from the tick with no breadcrumb,
-`startup <version>` panics as that version starts, and `invoke <action>`
-runs a tray or tile callback (quit, check-updates, update,
-leave-safe-mode, show, hide, try-again <id>) so tests never send synthetic
-clicks. See `src/recovery/testhooks.rs`.
+`crash-test.txt` in a throwaway data directory, one per line (the file is
+re-read every half second, so a test can change it while Dwell runs):
+
+- `custom <id> <phase>` panics when that custom widget enters the phase
+  (`compile`, `data`); `builtin <id> <phase>` the same for a built-in
+  (`update`, `render`, `background`). The breadcrumb is set as in a real crash.
+- `after <seconds> [panic|fault|overflow|hang|hang-reporter]` acts from the
+  once-a-second tick, with no breadcrumb, once the daemon has run that long:
+  a panic (the default), a write through a null pointer, a stack overflow.
+  `hang` stops the tick and the heartbeat for good, as a daemon stuck behind
+  a crash dialog would be; `hang-reporter` also starts a stand-in fault
+  reporter as the daemon's child.
+- `script <id>` panics on that custom widget's script thread while its data
+  script runs (the crash log then names the widget, "running its script").
+- `startup <version>` panics as that version starts.
+- `invoke <action> [arg]` runs once and is removed from the file: the
+  callbacks the tray and tiles use, so tests never send synthetic clicks.
+  Actions: `quit`, `check-updates`, `update`, `leave-safe-mode`,
+  `open-widgets-folder`, `open-crash-log`, `show`, `hide`, `try-again <id>`,
+  and `tile-act <tile index> <action>` for a custom tile's button (action 1
+  is Retry, 3 is Allow).
+
+Two environment variables, read only by a `test-hooks` build:
+
+- `DWELL_TEST_FAULT_REPORTER`: the path of a harmless program whose file
+  name the supervisor then treats as a fault reporter, so the watchdog for a
+  daemon stuck in Windows' fault reporting can be tested with no crash
+  dialog on screen. `DWELL_TEST_FAULT_REPORTER_ARGS` holds its arguments.
+- `DWELL_TEST_FOCUS_NO_ATTACH`: skips the middle step of taking the keyboard
+  focus, so the last resort can be tested (see `focus_own_window` in
+  `src/win.rs`).
+
+See `src/recovery/testhooks.rs`.
