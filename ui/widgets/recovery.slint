@@ -105,6 +105,9 @@ export component NoticeCard inherits Rectangle {
         x: 14px;
         y: 8px;
         width: parent.width - 28px;
+        // Without it the row is as tall as the card and, starting 8px
+        // down, pushes a second line of text onto the bottom edge.
+        height: parent.height - 16px;
         spacing: 14px;
         VerticalLayout {
             spacing: 2px;
