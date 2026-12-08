@@ -1,459 +1,82 @@
 # Dwell
 
-A calm dashboard for the moments your computer is idle. Dwell sits in the
-tray, opens a fullscreen dashboard after a period of inactivity (or on
-`Ctrl+Alt+Space`), and gets out of the way on `Esc`.
+A calm dashboard for the moments your PC is idle. Dwell sits in the
+Windows tray and, when you step away, fills the screen with a large clock,
+the weather, your tasks, a focus timer and what's next in your calendar.
+Press `Esc` and it gets out of the way.
+
+![The Everyday layout: clock and weather, calendar, and todos](docs/images/dashboard-everyday.png)
+
+## Install and first run
+
+1. Download `dwell.exe` from the
+   [releases page](https://github.com/priyanshu0x/dwell/releases) (or build it, see [For developers](#for-developers)) and put it
+   in a folder of your own, such as `%LOCALAPPDATA%\Programs\Dwell` (not
+   `Program Files`: Dwell updates itself in place).
+2. Double-click it. Dwell has no window: it goes to the tray, by the clock,
+   and a notification says so.
+3. Press `Ctrl+Alt+Space` or click the tray icon to open the dashboard;
+   `Esc` hides it. It also opens by itself after 5 minutes without mouse or
+   keyboard.
+4. Right-click the tray icon > **Start at login** to have it start with
+   Windows.
+
+Windows only for now. Coming from the old (Java-based) Dwell app? Stop it
+first; the new one imports its settings once. See
+[Moving from the old Dwell app](docs/guide.md#moving-from-the-old-dwell-app).
+
+## The five things people do first
+
+Settings are a text file, `settings.json`: right-click the tray icon >
+**Open settings.json…**, change a value, save. Dwell picks it up within
+seconds; a mistake shows as an amber banner that names the line.
+
+1. **Show the weather:** set your city,
+   `"location": { "city": "Lisbon" }`.
+   ([guide](docs/guide.md#time-and-weather))
+2. **Show your tasks:** the todo list works on its own (press **+**); for
+   Todoist, add `"widgets": { "todos": { "provider": "todoist", "apiToken": "..." } }`.
+   ([guide](docs/guide.md#todos))
+3. **Show your calendar:** paste your calendar's private iCal link as
+   `"widgets": { "calendar": { "icsUrl": "https://..." } }`.
+   ([guide](docs/guide.md#calendar))
+4. **Pick a layout:** press `V` on the dashboard, or tray > **Layout**.
+   **Everyday** has clock, calendar and todos; **Focus** has the pomodoro
+   timer. ([guide](docs/guide.md#layouts))
+5. **Switch layouts by time of day**, for example Focus on weekday
+   mornings. ([guide](docs/guide.md#schedules))
+
+Tokens and calendar links are moved out of the file into Windows Credential
+Manager as soon as you save.
+
+## Where to go next
+
+| You want to | Read |
+|---|---|
+| Use Dwell: every setting, key, widget, and what to do when something is off | [docs/guide.md](docs/guide.md) |
+| Add a widget someone shared, or write your own | [docs/guide.md](docs/guide.md#widgets-made-by-others), then [docs/custom-widgets.md](docs/custom-widgets.md) |
+| Know exactly how something behaves (edge cases, sync, sizing) | [docs/reference.md](docs/reference.md) |
+| Understand updates and their signatures | [docs/updates.md](docs/updates.md) |
+| Understand what happens after a crash | [docs/recovery.md](docs/recovery.md) |
+| Know why Dwell is built the way it is | [docs/decisions.md](docs/decisions.md) |
+| Build Dwell or a built-in widget | [For developers](#for-developers) below, [docs/widgets.md](docs/widgets.md) |
+
+`dwell --help` lists the command-line options.
+
+---
+
+## For developers
 
 This repository holds two implementations:
 
 | Path | What | Status |
 |---|---|---|
 | `/` (this directory) | Rust + [Slint](https://slint.dev) | Active. Four widgets so far (time + weather, todos, pomodoro, calendar), layouts ready for more; Windows only. |
-| [`dwell-kt/`](dwell-kt/) | Kotlin / Compose Multiplatform (JVM) | The original, feature-complete app. Kept as the reference until the Rust version catches up. |
+| [`dwell-kt/`](dwell-kt/) | Kotlin / Compose Multiplatform (JVM) | The original app. Kept as the behaviour reference; its other widgets are deliberately not ported (see [decisions](docs/decisions.md)). |
 
-## Why the port
+Behaviour of every feature, in detail: [docs/reference.md](docs/reference.md). Design decisions and what was rejected: [docs/decisions.md](docs/decisions.md).
 
-Dwell is a background daemon first: it runs all day and is on screen for a
-few minutes. The JVM build paid for that the wrong way round. Measured on
-the same Windows 11 laptop (1920x1200, release builds):
-
-| | Kotlin (JVM) | Rust |
-|---|---|---|
-| Memory, hidden in the tray | 472 MB | 24-37 MB |
-| Memory, dashboard visible | ~550 MB | 33 MB |
-| CPU, hidden | — | under 1% of one core |
-| Hotkey to first paint | — | ~0.2-0.3 s |
-| Shipped size | bundled JVM runtime image | one exe (19.8 MB with the runtime Slint compiler and the Rhai script engine for custom widgets; 12.4 MB without either) |
-
-The Kotlin column measures the full app with every widget; the Rust column
-was measured with the time + weather widget only, so the gap will narrow
-somewhat as widgets are added. The Kotlin CPU and paint times were not measured.
-
-What made the difference:
-
-- No JVM or Compose runtime resident while hidden.
-- Slint's software renderer instead of a GPU renderer. On the test machine
-  an OpenGL context took ~1.5 s to create on every show and held ~100 MB
-  more while visible; this UI does not need a GPU.
-- The dashboard window is created on first show and then only hidden, so
-  later shows skip window creation (costs ~13 MB while hidden).
-
-## What the Rust version does today
-
-- Tray daemon with idle auto-show; a fullscreen app in the foreground
-  suppresses it, and the dashboard opens once that app goes away if the
-  machine is still idle.
-- `Ctrl+Alt+Space` or a tray click opens the dashboard at any time, on the
-  monitor the pointer is on.
-- One instance per Windows session. Launching it again while it runs does
-  not start a second tray icon: `--show` asks the running copy to open its
-  dashboard, a plain or `--daemon` launch just exits. `--dev` windows and
-  screensaver (`/s`) sessions are exempt. (A named mutex detects the running
-  copy; a named auto-reset event carries the "show" request, so no window or
-  message hook is needed.)
-- Sized for the screen it is on, from 10" tablets to 32" monitors (see
-  [Screen sizes](#screen-sizes)).
-- The dashboard shows a **layout**: a grid of widget tiles (see
-  [Layouts](#layouts)). Three widgets are ported: time + weather, in four
-  variants (Sidecar, Console, Clock, Weather) following
-  `mockups/combined-widget-v2`, [todos](#todos), [pomodoro](#pomodoro) and
-  [calendar](#calendar);
-  tiles for widgets not ported yet draw as tidy placeholders.
-- Layouts switch by hand (tray, `V`, the ⋮ button) or by a weekly
-  [schedule](#schedule), also while the dashboard is on screen.
-- Its own settings file, `%APPDATA%\Dwell\settings.json`, hot-reloaded when
-  edited by hand. On first run it imports what applies from the Kotlin app's
-  `~/.screensaver/settings.json` once (see [Settings](#settings)).
-- Secrets (API tokens, private calendar URLs) live in Windows Credential
-  Manager, never in the settings file.
-- Weather from [Open-Meteo](https://open-meteo.com) (no key), with
-  wttr.in as the fallback when Open-Meteo fails; the Console variant's
-  SOURCE cell names whichever answered. Refreshed every 10 minutes while the
-  dashboard is open; Open-Meteo gives a five-day forecast, wttr.in three.
-  `weather-cache.json` in the data directory keeps the last good reading
-  (shown, marked stale, when both services are unreachable) and the city's
-  geocoded coordinates, so the place search runs once per city. With no
-  `location.city` set nothing is fetched: the clock runs and the weather part
-  says "Set your location" with a button that opens settings.json.
-- Restarts itself after a crash, within a second or two, through a small
-  supervisor process of the same exe; a custom widget that crashes it is
-  turned off (its tile says so, with Try again), and repeated crashes lead
-  to a safe mode instead of a crash loop. `crash-log.txt` records each crash.
-  See [docs/recovery.md](docs/recovery.md).
-- Updates itself from GitHub releases when you click *Update to vX…* in the
-  tray: downloads, checks an Ed25519 signature, swaps the exe, restarts,
-  and rolls back if the new version doesn't start. Builds without the
-  owner's signing key say updates are not configured. See
-  [docs/updates.md](docs/updates.md).
-- Tray menu: show, a warning item when settings.json has a problem (opens
-  the file), the pomodoro's next step (start, pause, resume, skip a break), a
-  Layout submenu (every layout, the one on screen checked, plus "Edit layouts
-  in settings.json…"), start at login (its own `DwellRs` Run-key value,
-  separate from the Kotlin build's), check for updates (and the update
-  itself when there is one), safe mode's Try again normally, the crash log
-  once there is one, about, quit. The tooltip names the
-  layout on screen, the next scheduled change and a running pomodoro; a dot
-  on the icon marks a running timer (white) or one waiting for you (amber).
-
-Keys while the dashboard is open: `Esc` hide, `V` next layout, `Ctrl+R`
-refresh widgets, `F1` or `?` help. Right-click also hides it. The ⋮ button
-on a tile does the same as `V`. While a text field has focus (adding or
-editing a task) keys go to the field. `Esc` closes the innermost thing first:
-the field, then an open task sheet, and only then the dashboard.
-
-## Todos
-
-A task list from a local file or Todoist, glanceable first: due dates group
-the list (overdue, today, upcoming, no date), Todoist's priority colours mark
-p1-p3, and the subtitle counts what's open and late. Managing tasks happens
-on demand, in a sheet over the dashboard; the resting tile only lists.
-
-- **Variants** (tile option `variant`): `list` (default; min 7 x 6), `focus`
-  (the one task to do next, large, then a few more; min 7 x 6) and `matrix`
-  (Eisenhower: important = p1/p2, urgent = due today or earlier; min 10 x 8).
-  All are fluid: bigger tiles show more.
-- **Complete** a task with its circle (or MARK DONE in focus). It stays struck
-  through with UNDO for six seconds; in Todoist that is a close, and Undo a
-  reopen.
-- **Open** a task by clicking its title: a sheet with the title, priority
-  (P1-P4), due date and time (typed, or TODAY / TOMORROW / +1 WEEK / NO
-  DATE), notes, its subtasks (each can be completed), MARK DONE and DELETE.
-  SAVE sends only what changed. A wrong date or time is explained under the
-  form after SAVE; the typing stays. A repeating Todoist task keeps its date
-  (rewriting it would end the repetition): change its schedule in Todoist.
-- **Delete** from the sheet. The row stays struck through with UNDO DELETE for
-  eight seconds. The local list writes the task out of its file at once (Undo
-  writes it back). Todoist can't undelete, so the delete is only sent when the
-  eight seconds have passed, whether or not the dashboard is still open;
-  quitting Dwell within them cancels it and the task stays. Deleting a
-  Todoist task deletes its subtasks too (the sheet says so).
-- **Reclassify** in the matrix by dragging a task to another quadrant, as the
-  Kotlin widget did: the priority only crosses the p2 line when it has to (to
-  p1 when made important, to p4 when not), so a priority-only move applies at
-  once. A move that changes urgency opens the sheet with a date suggested
-  (today for DO / DELEGATE, tomorrow otherwise) for you to check and save.
-  Without dragging: open the task and use the sheet's QUADRANT chips, or set
-  priority and date directly.
-- **Add** with `+`: type and press Enter or ADD. Todoist parses dates and
-  `p1`..`p4` itself ("Call Sam tomorrow p2"); the local list understands
-  `p1`..`p4` and a trailing `today` or `tomorrow`.
-- Todoist tasks whose text starts with `* ` are notes in Todoist: shown
-  without a circle, never counted or suggested. Subtasks roll up into a
-  count on their parent.
-- Every state says what to do: connect Todoist (where the token goes), token
-  rejected, filter rejected, can't reach Todoist (Retry), a list file that
-  doesn't read (left untouched until fixed), all clear. When Todoist is
-  unreachable the last list stays up with its age in an amber footer.
-- Todoist is kept current with its Sync API: the whole list once (then kept
-  in `todos-todoist.json` with its sync token), after that only what changed,
-  asked every 15 seconds while the dashboard is open and never while it is
-  hidden. With nothing changed the answer is about 200 bytes; 15 seconds is
-  60 requests per 15 minutes, 6% of the 1000 Todoist allows. With a `filter`,
-  the filtered list is fetched again only when something changed, the day
-  turned, or it is 10 minutes old. Todoist documents no push channel a
-  desktop app can use: webhooks need a public HTTPS server and an OAuth app,
-  and the `websocket_url` its user object lists has no documented protocol.
-- Overdue tasks say "N days late" for two weeks; after that, the date.
-- Completed local tasks are kept for good; the DONE section shows the latest
-  20 and counts the rest.
-
-`widgets.todos` in settings.json:
-
-| Field | Meaning |
-|---|---|
-| `provider` | `"local"` (default) or `"todoist"` |
-| `apiToken` | Todoist token (Todoist > Settings > Integrations > Developer); moved into Credential Manager on save |
-| `filter` | Optional Todoist filter query, e.g. `"today \| overdue \| p1"`; all active tasks when absent |
-| `hideDone` | Hide completed local tasks (default `false`) |
-| `sort` | Order of undated tasks, after priority: `"manual"` (default: Todoist's sidebar order of projects, then your order within each; the local list's order of adding), `"newest"`, `"oldest"`, `"alphabetical"` |
-
-Undated tasks follow your own order by default because it is the order you
-already know from Todoist, so a glance finds things where you left them;
-"newest" would push a long-standing task down every time something new is
-added.
-
-## Pomodoro
-
-Focus and break rounds that keep time in the tray daemon, so they run on
-while the dashboard is hidden, which is most of the time you are working.
-
-- **Cycle**: focus, short break, focus, ... and a long break after every
-  `cyclesUntilLongBreak` rounds. A break starts by itself when focus ends;
-  the next focus waits for you unless `autoStartWork` is on.
-- **Controls**: START / PAUSE / RESUME, SKIP and RESET on the tile (Skip and
-  Reset can be undone for six seconds), or from the tray menu without opening
-  the dashboard (start, pause, resume, skip a break).
-- **Away means paused**: focus pauses when the workstation locks, when the
-  idle dashboard is up (it opened, or stays open, while nobody touches the
-  machine) and when the PC sleeps, and it never resumes by itself. Breaks
-  keep running through all of that. Back at the PC, a notification says focus
-  is paused (or that the break ended while you were away).
-- **When a round ends** with the dashboard hidden: a soft two-note chime
-  (falling: break; rising: back to focus) and a Windows notification from the
-  tray icon. Both wait while a fullscreen app has the screen (with
-  `idle.suppressWhenFullscreen`) or Windows is in presentation mode or quiet
-  hours, and are dropped while the workstation is locked.
-  `showDashboardOnBreak` also brings up the dashboard as a break screen.
-- **Counts**: completed rounds today, focus minutes, and the last seven days.
-  Only rounds that run out count; skipped ones don't.
-- **Survives restarts**: the timer is saved every 30 s and on every change. A
-  break carries on through a restart; a focus round comes back paused, since
-  Dwell can't know whether you kept working. Times are measured with
-  monotonic clocks, so changing the system clock doesn't move them.
-- **Tile**: one fluid variant, `timer` (min 6 x 6). The remaining time is
-  sized to the tile; taller tiles (from about 7 rows) add the day's count and
-  the week.
-
-`widgets.pomodoro` in settings.json (the Kotlin names; minutes may have
-decimals, `0.5` is 30 s):
-
-| Field | Default | Meaning |
-|---|---|---|
-| `workMinutes` | 25 | Focus length, 0.1 to 180 |
-| `shortBreakMinutes` | 5 | 0.1 to 60 |
-| `longBreakMinutes` | 15 | 0.1 to 120 |
-| `cyclesUntilLongBreak` | 4 | Focus rounds before a long break, 2 to 12 |
-| `autoStartBreaks` | `true` | A break starts when focus ends |
-| `autoStartWork` | `false` | Focus starts when a break ends (only if you are at the PC) |
-| `enableSound` | `true` | Chime when a round ends |
-| `enableNotifications` | `true` | Windows notification when a round ends or a paused focus waits for you (needs the tray icon) |
-| `showDashboardOnBreak` | `false` | Bring up the dashboard when a break starts |
-| `trayMenu` | `true` | Pomodoro items in the tray menu |
-
-Values out of range are reported like any other settings mistake.
-
-## Calendar
-
-"What is next, and when", readable from across the room, from any ICS feed
-(Google Calendar's "Secret address in iCal format", an Outlook published
-calendar, `webcal://` links).
-
-- **Variants** (tile option `variant`): `agenda` (default; min 7 x 6): a
-  large card for the event running now (or the next one) with "NOW · 25 MIN
-  LEFT" / "IN 12 MIN" / "TOMORROW · 09:00", then the rest grouped TODAY,
-  TOMORROW and by day, whole rows only and "+N more"; `month` (min 7 x 8): the
-  month with today ringed, dots per event and busy days tinted by booked
-  hours, plus one line for what's next; `split` (min 14 x 7): both side by
-  side. All fluid.
-- Amber marks an event starting within 15 minutes; mint what is running.
-  Today's timed events come before its all-day ones, so a short tile shows
-  the meeting, not the holiday. The week starts on the day Windows is set to.
-- The feed is read when the dashboard opens and every `refreshInterval`
-  (15 minutes by default) while it is open, never while hidden.
-  `calendar-cache.json` keeps the last good copy, so events show at once on
-  the next launch and stay up offline with an amber "showing events from
-  2 h ago" footer and Retry.
-- Every state says what to do: connect a calendar, link refused (HTTP 401,
-  403, 404, 410, or a page that isn't a calendar), a plain `http://` link
-  (refused without a request, since the link's token would travel
-  unencrypted: use its `https://` address), can't reach the server,
-  nothing coming up in the next 60 days.
-- Times are right across time zones: UTC, floating and `TZID` times
-  (resolved through the feed's own `VTIMEZONE`, then Windows' zone rules by
-  IANA, Windows or display name), DST changes, events crossing midnight,
-  all-day and multi-day events. Repeating events support `FREQ`
-  DAILY/WEEKLY/MONTHLY/YEARLY with `INTERVAL`, `COUNT`, `UNTIL`, `BYDAY`
-  (with ordinals like `2TU` or `-1FR` for monthly and yearly-by-month),
-  `BYMONTHDAY`, `BYMONTH`, `BYSETPOS` and `WKST`, plus `RDATE`, `EXDATE`,
-  moved or cancelled single instances (`RECURRENCE-ID`) and cancelled events.
-  A rule using anything else (hourly repeats, `BYWEEKNO`, `BYYEARDAY`, ...) is
-  shown on its first date only and the tile's footer says so; so are time
-  zones Dwell can't place (shown as local time).
-
-`widgets.calendar` in settings.json:
-
-| Field | Meaning |
-|---|---|
-| `icsUrl` | The feed's `https://` or `webcal://` address (plain `http://` is refused); it contains a private token, so Dwell moves it into Credential Manager on save and never writes it to logs, caches or messages |
-| `provider` | `"ics"` (default) or `"none"` (no feed: the month variant draws a plain calendar) |
-| `refreshInterval` | `"5m"`, `"15m"` (default), `"1h"`, or minutes as a number; at least 5 minutes |
-| `heatmap` | Tint month days by booked hours (default `true`) |
-| `weekStart` | `"monday"`, `"sunday"` or `"saturday"`; the Windows setting when absent |
-
-## Custom widgets
-
-Widgets anyone can add without rebuilding Dwell: a folder in
-`%APPDATA%\Dwell\widgets` (or a folder you choose, such as a git checkout or
-OneDrive) with a `widget.json` manifest and a Slint UI file compiled at run
-time. Data usually comes from a URL that Dwell fetches itself (only from the
-hosts in the manifest), reshaped by a declarative `map` in the manifest;
-anything with logic (combining requests, filtering, state, facts about the
-machine) is a small [Rhai](https://rhai.rs) script that Dwell runs in a
-sandbox, the same on every system. A command (such as a PowerShell script)
-remains as a Windows-only escape hatch. They use the built-in widgets'
-design tokens and controls and sit in layout tiles as `"custom:<id>"`. A
-widget that runs a command or sends a secret does nothing until you press
-ALLOW on its tile (again after any edit). Secrets go to Credential Manager,
-never the folder, and scripts never see them.
-
-`dwell widget new | check | preview --shot | list | install | update | secret`
-is the toolchain (`install` also takes a GitHub or GitLab repository
-address); [`skills/dwell-widget/`](skills/dwell-widget/SKILL.md) teaches an
-AI assistant to go from "make a Dwell widget that shows ..." to a checked
-widget and a screenshot. Examples in [`examples/widgets/`](examples/widgets/).
-Format, data mapping, the `@dwell` Slint API and the safety model (and its
-limits): [docs/custom-widgets.md](docs/custom-widgets.md).
-
-## Not ported yet
-
-Settings UI, expenses and the idle counter (not planned), the
-WeatherAPI.com provider, light theme, Linux and macOS.
-
-## Settings
-
-Dwell keeps its files in `%APPDATA%\Dwell` (roaming AppData: the Windows home
-for per-user settings, not guarded by Controlled Folder Access, and apart
-from `%LOCALAPPDATA%\Dwell`, where the Kotlin installer puts its program).
-`DWELL_DATA_DIR` points it elsewhere (tests, portable installs);
-`DWELL_SECRET_NAMESPACE` renames the Credential Manager prefix (default
-`Dwell`).
-
-| File | What |
-|---|---|
-| `settings.json` | Settings, written atomically (temp file + rename). |
-| `weather-cache.json` | Last good weather reading. |
-| `todos-local.json` | The local task list, completed tasks included. |
-| `todos-todoist.json` | The last Todoist list and its sync token, shown at once on the next launch and while offline. |
-| `pomodoro.json` | The pomodoro timer, so a restart picks it up (written by the daemon only). |
-| `pomodoro-log.json` | Completed focus rounds, kept 30 days. |
-| `calendar-cache.json` | The last good calendar feed, keyed by a fingerprint of its URL (never the URL). |
-| `migration.txt` | What the first-run import took from the Kotlin app and what it left. |
-| `crash-log.txt` | One entry per crash (time, version, exit code, what Dwell was doing, scrubbed panic message), capped at 64 KB. Never sent anywhere. |
-| `recovery.json` | Crash-recovery state: recent crashes, quarantined custom widgets, safe mode. Deleting it resets them. |
-| `update-check.json` | When updates were last checked, the version last announced, a version that was rolled back. |
-| `update-install.json` | The last install: from/to version, trial, confirmed or rolled back. |
-| `updates\` | A downloaded, verified update waiting to install. |
-
-```jsonc
-{
-  "version": 1,                         // files from newer builds are refused, not guessed at
-  "location": { "city": "Springfield" },// the one place every widget uses; empty: no weather
-  "clock": { "hour24": true, "seconds": false, "date": true },
-  "idle": { "timeoutSeconds": 300, "suppressWhenFullscreen": true },
-  "trayIcon": true,
-  "rightClickHides": true,
-  "theme": "dark",                      // the only theme so far
-  "activeLayout": "everyday",           // last chosen by hand
-  "activeSince": "2026-12-07T09:41:00", // when; the schedule takes over at its next boundary
-  "layouts": [ /* your own, or edited copies of built-ins */ ],
-  "schedule": [ { "layout": "focus", "days": ["weekdays"], "from": "09:00", "to": "12:00" } ],
-  "widgets": {                          // per-widget options that are not per tile
-    "todos": { "provider": "todoist", "apiToken": { "secret": "todos.apiToken" } }
-  }
-}
-```
-
-Every field is optional; missing ones take the defaults and unknown ones are
-ignored (and kept when Dwell writes the file). Dwell only writes the file to
-record a layout switch, to copy a built-in layout for editing, and to replace
-a secret typed in plain text with a `{"secret": ...}` reference after moving
-the value into Credential Manager.
-
-When the file doesn't parse or validate, Dwell keeps running on the last
-valid settings and says so: an amber banner on the dashboard lists the
-problems (with line and column for syntax errors), and the tray gets a
-warning item and tooltip. It never writes over a broken file. Fix and save;
-the change is picked up within a few seconds.
-
-**First run.** With no `settings.json` yet, Dwell reads the Kotlin app's
-`~/.screensaver/settings.json` once and never again. It imports the city
-(left empty if the Kotlin app had none),
-clock format, idle timeout, fullscreen suppression, tray icon and
-right-click preferences; the time + weather variant becomes the active
-layout; the todos, calendar and pomodoro options become `widgets.*` slices;
-the Todoist token and WeatherAPI.com key (from the Kotlin app's Credential
-Manager entries) and the calendar ICS URL (plain text in the Kotlin file) go
-into Credential Manager; the Kotlin app's local todo list and pomodoro
-history (from `~/.screensaver/widget-data`) become `todos-local.json` and
-`pomodoro-log.json` (focus labels are not kept; a running Kotlin timer is
-not carried over). It drops profiles, modes, variants, border styles,
-the console grid, the expenses and idle-counter widgets and their keys,
-backend sync settings and start-with-system. `migration.txt` lists exactly
-what happened. `--dev` runs import into memory only and touch no secret
-store.
-
-## Layouts
-
-A layout is a name and a list of tiles. Built-ins (in
-`src/builtin_layouts.json`): **Sidecar, Console, Clock, Weather** (the time +
-weather widget alone, in that variant) and **Everyday** (+ calendar, todos),
-**Focus** (clock + pomodoro, todos in its focus variant) and **Developer**
-(console + todos, calendar). Both calendar tiles use the agenda variant.
-
-```json
-{ "id": "night", "name": "Night", "tiles": [
-  { "widget": "time-weather", "col": 0, "row": 0, "cols": 13, "rows": 13, "options": { "variant": "clock" } }
-] }
-```
-
-Tiles sit on a grid of 48 design-pixel steps with 20 px between tiles, so a
-tile `cols x rows` steps is `cols*48-20` by `rows*48-20` px (13 x 16 is the
-604 x 748 time + weather widget). Each widget variant has a minimum size;
-overlapping tiles, unknown widgets or variants, and tiles below the minimum
-are reported as problems. `"fallback": "<layout id>"` names the layout to
-show on screens too small for this one (see [Screen sizes](#screen-sizes)).
-A layout in your file with a built-in's id replaces
-that built-in; delete it to get the original back. Tray > Layout > "Edit
-layouts in settings.json…" copies the layout on screen into the file (if it
-is a built-in) and opens the file in your editor (Notepad when `.json` has no
-association).
-
-Writing a widget: see [docs/widgets.md](docs/widgets.md).
-
-## Schedule
-
-`schedule` rules switch layouts by time: `days` (`mon`..`sun`, `weekdays`,
-`weekend`, `daily`; empty means every day), `from` and `to` as `HH:MM`. A
-rule whose `to` is not after `from` runs past midnight, counted from the day
-it starts (`"fri"` with `22:00`-`06:00` covers Friday night); equal times
-mean 24 hours. When rules overlap the first listed wins. Outside every rule
-the layout chosen by hand is shown. A switch by hand wins until the next
-boundary (any rule starting or ending), then the schedule decides again.
-
-## Screen sizes
-
-The stage is the active layout's canvas (its tiles' bounding box, in design
-pixels) and is scaled as a whole. The scale is worked out in Windows
-effective pixels (physical pixels divided by the monitor's display-scale
-setting), because that setting is Windows' own measure of pixel density and
-viewing distance. In `src/stage.rs`:
-
-- Fit the canvas into the screen: up to 92% of the width and 86% of the
-  height on screens 1000+ effective px tall, rising linearly to 96% of the
-  height at 700 px and below, so small screens spend their height on text
-  rather than margin.
-- Cap the result at 1.4x. Beyond that, larger monitors get more margin, not
-  a bigger widget.
-- Multiply by the display scale to get the Slint scale factor.
-
-Single-widget layouts are all 604 x 748, so switching between them keeps the
-scale steady; the table below is for them. The three-widget built-ins are
-1132 x 748: the same on screens where height decides, a little smaller where
-width does.
-
-**Small screens get a simpler layout, not a smaller one.** When a layout
-can't be drawn at 0.75 or more (the legibility floor) on the screen the
-dashboard is on, Dwell shows the layout its `fallback` names, if that one
-fits (following its own `fallback` in turn), and otherwise the layout's
-first tile alone. A quiet line under the stage says so ("EVERYDAY NEEDS A
-LARGER SCREEN · SHOWING ITS FIRST TILE") and the tray tooltip adds
-"(simplified for this screen)". It is decided per screen and window size,
-never written to settings.json, and the chosen layout comes back as soon as
-the dashboard is on a screen that fits it. Of the 13 displays the tests use
-(`src/stage.rs`), only a 10" 800x1280 portrait tablet needs it, for the
-three-widget built-ins (they would be at ~0.65; their first tile is the
-time + weather widget at full size).
-
-| Display | Effective px | Stage scale | Stage height |
-|---|---|---|---|
-| 10" 1280x800 @100% | 1280x800 | 0.99 | 93% |
-| 10.5" 1920x1200 @200% | 960x600 | 0.77 | 96% |
-| 14" 1920x1200 @125% | 1536x960 | 1.12 | 87% |
-| 24" 1920x1080 @100% | 1920x1080 | 1.24 | 86% |
-| 27" 2560x1440 @100% | 2560x1440 | 1.40 (cap) | 73% |
-| 32" 3840x2160 @150% | 2560x1440 | 1.40 (cap) | 73% |
-
-## Run
+### Build and run
 
 ```powershell
 cargo run -- --dev            # resizable window, never writes settings
@@ -472,15 +95,37 @@ its supervisor goes, and an exit with code 1 (Task Manager, `taskkill`) is
 not restarted.
 
 `cargo build --profile testhooks --features test-hooks` builds the crash
-triggers and update test overrides into `target	esthooks\dwell.exe`,
+triggers and update test overrides into `target\testhooks\dwell.exe`,
 never into a normal build (docs/recovery.md, docs/updates.md).
 
-Launch arguments match the Kotlin app: `--show`, `--daemon`, `/s`, `/p`, `/c`.
+Launch arguments match the Kotlin app: `--show`, `--daemon`, `/s`, `/p`, `/c`
+(`dwell --help` lists them all; an unknown `--option` is refused with exit
+code 2 instead of starting the daemon).
 
 Only one of the two apps can hold `Ctrl+Alt+Space`: whichever registers it
 first keeps it. Stop the Kotlin daemon before testing the Rust one.
 
-## Layout
+The README screenshot comes from a `--dev everyday` run on a throwaway
+`DWELL_DATA_DIR` holding a made-up todo list, a generic city and a public
+holiday calendar; never take one from real settings.
+
+### Toolchain notes (Windows)
+
+Built with the `stable-x86_64-pc-windows-gnu` toolchain plus a MinGW
+distribution on `PATH` (the GNU target needs its `as` and `dlltool`); the
+MSVC toolchain with the Visual Studio C++ build tools works too.
+
+If Windows Defender's Controlled Folder Access is on, builds can fail with
+"The system cannot find the file specified" while writing into `target/`.
+Point Cargo at a directory outside the protected folders:
+
+```powershell
+$env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\dwell-rs\target"
+```
+
+Fonts: Inter Tight and JetBrains Mono, both under the SIL Open Font License.
+
+### Source map
 
 ```
 src/main.rs                 launch modes, daemon loop, idle watch, show/hide,
@@ -532,7 +177,11 @@ src/custom/                 custom widgets: manifest, fingerprint, runner (job
 ui/widget_api.slint         what widgets may use: theme, chrome, HostApi
 ui/custom_api.slint         the public `@dwell` API for custom widgets
 ui/widgets/                 one Slint file per widget, plus the placeholder
-docs/widgets.md             how to write a widget
+docs/guide.md               the user guide
+docs/reference.md           detailed behaviour of every feature
+docs/decisions.md           design decisions, what was rejected, open questions
+docs/images/                screenshots for the docs
+docs/widgets.md             how to write a built-in widget
 docs/custom-widgets.md      custom widgets: format, API, safety, CLI
 docs/recovery.md            crash recovery, safe mode, crash log
 docs/updates.md             updates: checks, signatures, install, releasing
@@ -542,18 +191,31 @@ dwell-kt/                   the Kotlin app, with its own README and AGENTS.md
 mockups/                    design references (not tracked)
 ```
 
-## Toolchain notes (Windows)
 
-Built with the `stable-x86_64-pc-windows-gnu` toolchain plus a MinGW
-distribution on `PATH` (the GNU target needs its `as` and `dlltool`); the
-MSVC toolchain with the Visual Studio C++ build tools works too.
+### Why the port
 
-If Windows Defender's Controlled Folder Access is on, builds can fail with
-"The system cannot find the file specified" while writing into `target/`.
-Point Cargo at a directory outside the protected folders:
+Dwell is a background daemon first: it runs all day and is on screen for a
+few minutes. The JVM build paid for that the wrong way round. Measured on
+the same Windows 11 laptop (1920x1200, release builds):
 
-```powershell
-$env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\dwell-rs\target"
-```
+| | Kotlin (JVM) | Rust |
+|---|---|---|
+| Memory, hidden in the tray | 472 MB | 24-37 MB |
+| Memory, dashboard visible | ~550 MB | 33 MB |
+| CPU, hidden | — | under 1% of one core |
+| Hotkey to first paint | — | ~0.2-0.3 s |
+| Shipped size | bundled JVM runtime image | one exe (19.8 MB with the runtime Slint compiler and the Rhai script engine for custom widgets; 12.4 MB without either) |
 
-Fonts: Inter Tight and JetBrains Mono, both under the SIL Open Font License.
+The Kotlin column measures the full app with every widget; the Rust column
+was measured with the time + weather widget only, so the gap will narrow
+somewhat as widgets are added. The Kotlin CPU and paint times were not measured.
+
+What made the difference:
+
+- No JVM or Compose runtime resident while hidden.
+- Slint's software renderer instead of a GPU renderer. On the test machine
+  an OpenGL context took ~1.5 s to create on every show and held ~100 MB
+  more while visible; this UI does not need a GPU.
+- The dashboard window is created on first show and then only hidden, so
+  later shows skip window creation (costs ~13 MB while hidden).
+

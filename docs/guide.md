@@ -1,0 +1,709 @@
+# Dwell user guide
+
+**Who this is for:** anyone who uses Dwell. You don't need to know any
+programming. Where a step means editing a settings file, the exact text to
+type is given. For writing your own widgets, see
+[custom-widgets.md](custom-widgets.md) instead.
+
+- [What Dwell is](#what-dwell-is)
+- [Getting started](#getting-started)
+- [Moving from the old Dwell app](#moving-from-the-old-dwell-app)
+- [The dashboard](#the-dashboard)
+- [The tray icon](#the-tray-icon)
+- [Settings](#settings)
+- [Layouts](#layouts)
+- [Schedules](#schedules)
+- [Time and weather](#time-and-weather)
+- [Todos](#todos)
+- [Pomodoro](#pomodoro)
+- [Calendar](#calendar)
+- [Widgets made by others](#widgets-made-by-others)
+- [Where your data lives](#where-your-data-lives)
+- [Updates](#updates)
+- [If Dwell crashes](#if-dwell-crashes)
+- [Troubleshooting and questions](#troubleshooting-and-questions)
+
+## What Dwell is
+
+Dwell is a calm, full-screen dashboard for the moments your PC is idle:
+a large clock with the weather, your tasks, a focus timer (pomodoro) and
+what is next in your calendar. It runs quietly in the Windows tray (the
+icons by the clock in the taskbar) and opens the dashboard by itself when
+you have not touched the mouse or keyboard for a while. Press `Esc` and it
+gets out of the way.
+
+Dwell runs on Windows (it is developed and tested on Windows 11). It is one
+file, `dwell.exe`; there is no installer.
+
+## Getting started
+
+1. Put `dwell.exe` in a folder of your own, for example
+   `%LOCALAPPDATA%\Programs\Dwell` (paste that into the Explorer address
+   bar). A folder you own matters: Dwell replaces its own file when it
+   updates, which it can't do inside `Program Files`.
+2. Double-click `dwell.exe`. Dwell has no window of its own: it goes to the
+   tray. The first time, a notification says "Dwell is running in the tray".
+   If you don't see the icon, click the small arrow (^) next to the tray
+   icons; you can drag the Dwell icon out of there so it stays visible.
+3. Open the dashboard: press `Ctrl+Alt+Space`, or click the tray icon. The
+   first time, a note at the bottom of the dashboard lists the main keys.
+4. Press `Esc` to hide it.
+5. To start Dwell when you log in to Windows: right-click the tray icon and
+   tick **Start at login**.
+
+Windows SmartScreen may warn the first time you run `dwell.exe`, because the
+file is not signed with a certificate Windows knows. Choose **More info**,
+then **Run anyway**, if you got the file from the project's own release
+page.
+
+Double-clicking `dwell.exe` again while it runs opens the dashboard; it never
+starts a second copy.
+
+**What next.** Out of the box the dashboard shows the clock only. Three
+quick things make it yours (each is explained below):
+
+- your city, for the weather: [Time and weather](#time-and-weather);
+- your tasks, from Todoist or a list kept on this PC: [Todos](#todos);
+- your calendar: [Calendar](#calendar).
+
+Then pick a layout that shows them, such as **Everyday**: right-click the
+tray icon > **Layout** > **Everyday**.
+
+## Moving from the old Dwell app
+
+The earlier version of Dwell (a larger Java-based app, shown in Windows as
+"Screen Saver App") and this one should not run at the same time: only one
+of them can use `Ctrl+Alt+Space`, and both would open over idle screens.
+
+1. In the old app, turn off its start at login (its tray menu or settings:
+   **Start at login** / **Start with system**), then quit it from its tray
+   icon.
+2. Check that nothing starts it again: open Task Manager > **Startup apps**
+   and disable any entry for the old app, and look in your Startup folder
+   (press `Win+R`, type `shell:startup`, Enter) for a Dwell or Screen Saver
+   shortcut and delete it.
+3. Start the new `dwell.exe` and tick **Start at login** in its tray menu.
+   The two apps use different start-up entries, so turning one off never
+   touches the other.
+
+**What comes across, once.** The first time the new Dwell starts and finds
+no settings of its own, it reads the old app's settings
+(`%USERPROFILE%\.screensaver\settings.json`) and copies what still applies:
+
+- your city, the clock format (12/24 hour, seconds, date), the idle time,
+  whether to stay away from full-screen apps, the tray icon and right-click
+  preferences;
+- the todo, calendar and pomodoro options, including your Todoist token and
+  calendar link (both go into Windows Credential Manager, see
+  [Where your data lives](#where-your-data-lives));
+- your local todo list and your pomodoro history;
+- the old clock and weather design you had chosen, as the starting layout.
+
+It leaves behind what the new Dwell doesn't have: profiles and modes, the
+expenses and idle-counter widgets, sync settings, and start with system
+(set that again in the new tray menu). A running pomodoro timer is not
+carried over.
+
+`migration.txt` in the Dwell folder lists exactly what was copied. The import
+runs only once; after that the old app's files are never read again, and
+the old app's files are not changed or deleted. Once you are happy with the
+new Dwell you can uninstall the old one.
+
+## The dashboard
+
+The dashboard opens:
+
+- by itself, after 5 minutes without mouse or keyboard input (change it with
+  `idle.timeoutSeconds`, see [Settings](#settings)). It waits while a
+  full-screen app (a video, a game, a presentation) is in front, and opens
+  once that app goes away if you are still away;
+- when you press `Ctrl+Alt+Space`, anywhere;
+- when you click the tray icon, or choose **Show now** in its menu.
+
+It opens on the monitor the mouse pointer is on.
+
+### Keys
+
+| Key | What it does |
+|---|---|
+| `Esc` | Hide the dashboard. In a text field, it leaves the field first; with a task open, it closes the task first. |
+| `V`, or the ⋮ button on any tile | Show the next layout |
+| `Ctrl+R` | Refresh every widget now |
+| `Ctrl+X` or `Ctrl+Q` | Hide the dashboard |
+| `F1` or `?` | Show or hide the list of keys |
+| Right mouse button (on the background) | Hide the dashboard (turn off with `rightClickHides`) |
+| `Ctrl+Alt+Space` | Open the dashboard from anywhere |
+
+Everything also works with the mouse alone; keys are shortcuts.
+
+### Notes at the bottom
+
+A card at the bottom of the dashboard sometimes has a message: a welcome
+on the first run, "Dwell restarted" after a crash, safe mode, an update
+that is ready (with an **UPDATE** button). **OK** dismisses it.
+
+An amber banner at the top means your settings file has a mistake; see
+[When settings.json has a mistake](#when-settingsjson-has-a-mistake).
+
+### Small screens
+
+Dwell sizes the dashboard to the screen, from 10-inch tablets to 32-inch
+monitors. When a layout with several tiles can't be drawn large enough to
+read on a small screen, Dwell shows a simpler layout instead (or just the
+layout's first tile) and says so in a quiet line at the bottom, for example
+"EVERYDAY NEEDS A LARGER SCREEN · SHOWING ITS FIRST TILE". Your choice is
+not changed: on a bigger screen the full layout comes back by itself.
+
+## The tray icon
+
+Click the icon to open the dashboard. Right-click it for the menu:
+
+| Item | What it does |
+|---|---|
+| **Show now (Ctrl+Alt+Space)** | Open the dashboard. ("Show now" alone if another program holds the shortcut.) |
+| **Safe mode · Try again normally** | Only in safe mode: restart Dwell normally. See [If Dwell crashes](#if-dwell-crashes). |
+| **⚠ ...** | Only when settings.json has a mistake: names it; click to open the file. |
+| **Update to v...** | Only when an update is available: install it. |
+| Pomodoro items | **Start focus**, **Pause focus**, **Resume focus**, **Start break**, **Skip break, start focus**: the timer without opening the dashboard. |
+| **Layout** > | Every layout (the one on screen is ticked), then **Edit layouts in settings.json…** and **Open widgets folder**. |
+| **Open settings.json…** | Open your settings in a text editor. |
+| **Start at login** | Start Dwell when you log in to Windows. |
+| **Check for updates…** | Look for a new version now. |
+| **Open crash log** | Only after a crash: the log of what happened. |
+| **About Dwell…** | The version, how to open the dashboard, and where your settings file is. |
+| **Quit Dwell** | Stop Dwell until you start it again. |
+
+Hover over the icon to see which layout is on screen, when the schedule
+changes it next, and a running pomodoro. A white dot on the icon means a
+timer is running; an amber dot means the timer waits for you (paused, or
+ready for the next round).
+
+## Settings
+
+Dwell has no settings window yet. Its settings are one text file,
+`settings.json`, which you edit with Notepad or any text editor.
+
+**Open it:** right-click the tray icon > **Open settings.json…**. Tiles
+that need something from you (a city, a token) have an **OPEN SETTINGS.JSON**
+button too. The file lives in `%APPDATA%\Dwell\settings.json`.
+
+**Save it, and Dwell picks the change up within a few seconds.** There is
+no need to restart.
+
+The file is JSON: names in double quotes, a colon, then the value; entries
+separated by commas; `{ }` around groups. A new file already contains every
+general setting with its default. Only change the values, keep the quotes
+and commas, and don't add comments (`//` is not allowed in JSON).
+
+A complete example with the settings most people change:
+
+```json
+{
+  "version": 1,
+  "location": { "city": "Lisbon" },
+  "clock": { "hour24": true, "seconds": false, "date": true },
+  "idle": { "timeoutSeconds": 300, "suppressWhenFullscreen": true },
+  "trayIcon": true,
+  "rightClickHides": true,
+  "activeLayout": "everyday",
+  "widgets": {
+    "todos": { "provider": "local" },
+    "calendar": { "icsUrl": "https://calendar.google.com/calendar/ical/.../basic.ics" }
+  }
+}
+```
+
+### General settings
+
+| Setting | Default | What it does |
+|---|---|---|
+| `location.city` | empty | Your city, for the weather. Empty: no weather is fetched and the tile asks for one. |
+| `clock.hour24` | `true` | 24-hour clock; `false` for 12-hour with AM/PM. |
+| `clock.seconds` | `false` | Show seconds. |
+| `clock.date` | `true` | Show the date under the time. |
+| `idle.timeoutSeconds` | `300` | Seconds without input before the dashboard opens by itself: 30 to 14400 (4 hours). |
+| `idle.suppressWhenFullscreen` | `true` | Don't open over a full-screen app, and hold back chimes and notifications while one is in front. |
+| `trayIcon` | `true` | Show the tray icon. Without it, `Ctrl+Alt+Space` is the only way in, and notifications can't show. |
+| `rightClickHides` | `true` | A right click on the dashboard hides it. |
+| `activeLayout` | `"sidecar"` | The layout last chosen by hand. Dwell updates it when you switch. |
+| `layouts`, `schedule` | none | Your own layouts and time rules: [Layouts](#layouts), [Schedules](#schedules). |
+| `widgets` | none | Options per widget, under the widget's name: see each widget below. |
+| `updates` | | [Updates](#updates). |
+| `customWidgets` | | Where widgets made by others are kept and which you allowed to run: [Widgets made by others](#widgets-made-by-others). |
+
+`theme` exists but only `"dark"` is available. Settings Dwell doesn't know are
+ignored and kept.
+
+### When settings.json has a mistake
+
+Dwell never stops because of a mistake in the file. It keeps using the last
+settings that worked and tells you:
+
+- an amber banner at the top of the dashboard lists the problems, with the
+  line and column for typing mistakes ("settings.json line 4, column 3:
+  expected `,` or `}`");
+- the tray menu gets a **⚠** item naming the first problem (click it to open
+  the file), and the tray tooltip says "settings.json has a problem".
+
+Fix the line it names and save; the banner goes away within a few seconds.
+Common causes: a missing comma between entries, a comma after the last
+entry, a missing quote, a `//` comment, or a number in quotes where a number
+belongs. Dwell never writes over a file that has a mistake, so your typing
+is safe.
+
+To start over, quit Dwell, rename `settings.json` (to keep a copy) and start
+Dwell again: it writes a fresh file. Note that a missing settings.json is
+what starts the import from the old app, so if the old app's settings are
+still on the PC (`%USERPROFILE%\.screensaver`), they are imported again;
+rename that folder first if you want plain defaults.
+
+### Secrets: tokens and private links
+
+A Todoist token and a private calendar link are secrets. Type or paste them
+into settings.json like any other value; when you save, Dwell moves the
+value into Windows Credential Manager and replaces it in the file with a
+reference such as `{ "secret": "todos.apiToken" }`. The file then holds no
+secret and is safe to share or back up. To change a secret, paste the new
+value over the reference and save again. In Credential Manager (Control
+Panel > Credential Manager > Windows Credentials) the entries are named
+`Dwell:todos.apiToken` and `Dwell:calendar.icsUrl`.
+
+## Layouts
+
+A layout is what the dashboard shows: a set of tiles on a grid. Switch with
+`V`, the ⋮ button on any tile, or the tray's **Layout** menu. Dwell remembers
+your choice.
+
+| Layout | Shows |
+|---|---|
+| **Sidecar** (the default) | Clock with the weather beside it and a five-day forecast. |
+| **Console** | Clock and weather as a compact panel of readings. |
+| **Clock** | A large clock alone. |
+| **Weather** | The weather in detail. |
+| **Everyday** | Sidecar, plus calendar and todos. |
+| **Focus** | Clock, pomodoro, and the one task to do next. |
+| **Developer** | Console, plus todos and calendar. |
+
+### Changing a layout
+
+Layouts are edited in settings.json. The easy start: show the layout you
+want to change, then right-click the tray icon > **Layout** > **Edit layouts
+in settings.json…**. Dwell copies that layout into the file (as
+`"layouts": [ ... ]`) and opens it. Your copy replaces the built-in one; delete
+it from the file to get the original back.
+
+A layout looks like this:
+
+```json
+{ "id": "night", "name": "Night", "tiles": [
+  { "widget": "time-weather", "col": 0, "row": 0, "cols": 13, "rows": 16, "options": { "variant": "clock" } },
+  { "widget": "pomodoro", "col": 13, "row": 0, "cols": 11, "rows": 8 }
+] }
+```
+
+- `id` is a short name for the layout, `name` what the menu shows.
+- Each tile names a `widget` (`time-weather`, `todos`, `pomodoro`,
+  `calendar`, or `custom:<name>` for a widget made by others), where it sits
+  (`col`, `row`, counted from 0) and how big it is (`cols` wide, `rows` tall).
+  The three-tile built-ins are 24 steps wide and 16 tall; copy one to see
+  sizes that work.
+- `options.variant` picks the widget's look (listed with each widget below).
+  Each look has a smallest size; a tile that is too small, tiles that
+  overlap, or an unknown widget are reported in the banner with what to fix.
+- `"fallback": "clock"` on a layout names a simpler layout to show on
+  screens too small for it.
+
+To add a layout of your own, add another entry to `"layouts"` with a new
+`id`. It then appears in the tray menu and in the `V` cycle.
+
+## Schedules
+
+A schedule switches layouts by the time of day, for example Focus on
+weekday mornings:
+
+```json
+"schedule": [
+  { "layout": "focus", "days": ["weekdays"], "from": "09:00", "to": "12:00" },
+  { "layout": "clock", "days": ["daily"], "from": "22:00", "to": "07:00" }
+]
+```
+
+- `days`: `mon`, `tue`, `wed`, `thu`, `fri`, `sat`, `sun`, `weekdays`,
+  `weekend` or `daily`; leave it out for every day.
+- `from` and `to` as `HH:MM`, 24-hour. When `to` is earlier than `from` the
+  rule runs past midnight, counted from the day it starts.
+- When rules overlap, the first one in the list wins.
+- Outside every rule, the layout you chose by hand is shown.
+- Switching by hand (`V`, the tray) wins until the next time any rule starts
+  or ends; then the schedule decides again. The tray tooltip shows when that
+  is ("next change 12:00").
+
+## Time and weather
+
+The clock, the date, your time zone and the weather where you are.
+
+**Set your city.** In settings.json:
+
+```json
+"location": { "city": "Lisbon" }
+```
+
+A city name is enough; add the country if the name is common
+(`"Springfield, US"`). Until a city is set, the clock works and the weather
+part says **Set your location**. Weather comes from
+[Open-Meteo](https://open-meteo.com) (no account or key needed), with
+wttr.in as a stand-by when Open-Meteo doesn't answer. It is refreshed every
+10 minutes while the dashboard is open and never while it is hidden. When
+both services are unreachable, the last reading stays on screen marked as
+offline.
+
+**Looks** (`options.variant` on the tile): `sidecar`, `console`, `clock`,
+`weather`. The built-in layouts of the same names show each one alone.
+
+Clock options are the general `clock` settings above. Temperatures are in
+degrees Celsius and wind in km/h; there is no setting for other units yet.
+
+## Todos
+
+Your tasks: overdue first, then today, upcoming and undated, with Todoist's
+priority colours. The tile is for glancing; open a task to change it.
+
+**Where the tasks come from** (`widgets.todos.provider`):
+
+- `"local"` (the default): a list kept on this PC, in `todos-local.json`.
+  Nothing to set up; press **+** on the tile to add a task.
+- `"todoist"`: your Todoist tasks.
+
+**Connect Todoist.**
+
+1. In Todoist, open Settings > Integrations > Developer and copy your API
+   token.
+2. In settings.json:
+
+   ```json
+   "widgets": {
+     "todos": { "provider": "todoist", "apiToken": "paste-the-token-here" }
+   }
+   ```
+
+3. Save. Dwell moves the token into Credential Manager and your tasks
+   appear within seconds.
+
+**Using the tile.**
+
+- **Add** with **+**: type and press Enter. Todoist understands dates and
+  priorities in the text ("Call Sam tomorrow p2"); the local list
+  understands `p1` to `p4` and a trailing `today` or `tomorrow`.
+- **Complete** a task with its circle. It stays crossed out with **UNDO** for
+  six seconds.
+- **Open** a task by clicking its title: change the title, priority, due date
+  and time, notes; complete it or delete it. **SAVE** keeps the changes. A
+  delete can be undone for eight seconds (for Todoist, the delete is only
+  sent once those seconds are over).
+- In the `matrix` look, drag a task to another square to change how urgent
+  or important it is, or use the buttons in the opened task.
+
+**Looks** (`options.variant`): `list` (the default), `focus` (the one task
+to do next, large) and `matrix` (four squares: urgent and important).
+
+**Options** in `widgets.todos`:
+
+| Option | Default | What it does |
+|---|---|---|
+| `provider` | `"local"` | `"local"` or `"todoist"`. |
+| `apiToken` | | Your Todoist token (moved to Credential Manager when you save). |
+| `filter` | all tasks | A Todoist filter, for example `"today \| overdue"`. |
+| `hideDone` | `false` | Hide completed tasks in the local list. |
+| `sort` | `"manual"` | Order of tasks without a date: `"manual"` (your order in Todoist, or the order you added them), `"newest"`, `"oldest"`, `"alphabetical"`. |
+
+Todoist changes made elsewhere (phone, web) show up within about 15 seconds
+while the dashboard is open. Completed tasks in the local list are kept; the
+tile shows the latest 20.
+
+## Pomodoro
+
+A focus timer: work for a set time, then take a short break; after every
+few rounds, a longer break. The timer keeps running while the dashboard is
+hidden, so you can start it and go back to work.
+
+- Start, pause, resume and skip on the tile, or from the tray menu.
+- When a round ends you hear a soft chime and get a Windows notification.
+- Focus pauses by itself when you lock the PC, when you walk away and the
+  dashboard opens over an idle screen, or when the PC sleeps. It never
+  resumes by itself; a notification tells you when you are back. Breaks
+  carry on regardless.
+- The tile counts today's completed rounds and the last seven days. Only
+  rounds that run to the end count.
+- A focus round that was running when Dwell or the PC restarted comes back
+  paused.
+
+**Options** in `widgets.pomodoro` (minutes may have decimals):
+
+| Option | Default | What it does |
+|---|---|---|
+| `workMinutes` | `25` | Length of a focus round (0.1 to 180). |
+| `shortBreakMinutes` | `5` | Short break (0.1 to 60). |
+| `longBreakMinutes` | `15` | Long break (0.1 to 120). |
+| `cyclesUntilLongBreak` | `4` | Focus rounds before a long break (2 to 12). |
+| `autoStartBreaks` | `true` | Start the break when focus ends. |
+| `autoStartWork` | `false` | Start the next focus round when a break ends (only if you are at the PC). |
+| `enableSound` | `true` | Chime when a round ends. |
+| `enableNotifications` | `true` | Windows notification when a round ends. |
+| `showDashboardOnBreak` | `false` | Open the dashboard when a break starts. |
+| `trayMenu` | `true` | Pomodoro items in the tray menu. |
+
+The **Focus** layout has the pomodoro; add a `pomodoro` tile to any other
+layout to have it there.
+
+## Calendar
+
+What's next and when, from one calendar, readable from across the room.
+
+**Connect your calendar.** Dwell reads a calendar's private "iCal" or "ICS"
+link, the kind most calendar services offer for subscribing:
+
+- **Google Calendar:** on the web, Settings > your calendar (left, under
+  "Settings for my calendars") > Integrate calendar > **Secret address in
+  iCal format**. Copy it.
+- **Outlook.com / Microsoft 365:** in the calendar settings, look for
+  **Shared calendars** > **Publish a calendar**; publish the calendar and
+  copy its **ICS** link. (Menu names vary between versions.)
+- Other services: look for "subscribe", "iCal", "ICS" or "webcal" in the
+  calendar's sharing settings.
+
+Then in settings.json:
+
+```json
+"widgets": {
+  "calendar": { "icsUrl": "paste-the-link-here" }
+}
+```
+
+Save. Dwell moves the link into Credential Manager (the link works like a
+password: anyone who has it can read your calendar) and shows your events.
+
+The link must start with `https://` or `webcal://`. A plain `http://` link
+is refused, because it would send your private link unencrypted; most
+services give the same link with `https://`.
+
+**Looks** (`options.variant`): `agenda` (the default: the event now or next,
+large, then the rest by day), `month` (the month with dots for events), and
+`split` (both side by side; needs a wide tile).
+
+**Options** in `widgets.calendar`:
+
+| Option | Default | What it does |
+|---|---|---|
+| `icsUrl` | | Your calendar link. |
+| `provider` | `"ics"` | `"none"` shows a plain month without events. |
+| `refreshInterval` | `"15m"` | How often to re-read the calendar while the dashboard is open: `"5m"`, `"15m"`, `"1h"`, or minutes as a number (at least 5). |
+| `heatmap` | `true` | In the month look, tint busy days. |
+| `weekStart` | your Windows setting | `"monday"`, `"sunday"` or `"saturday"`. |
+
+Only one calendar can be shown. To show several, combine them in your
+calendar service first (for example, share them into one Google calendar).
+Events up to 60 days ahead are listed. The last copy is kept, so events show
+straight away and stay up while you are offline, with a note saying how old
+they are.
+
+## Widgets made by others
+
+Besides the four built-in widgets, Dwell can show widgets that other people
+(or an AI assistant, for you) have written: for example the Hacker News
+front page, your GitHub pull requests, or free disk space. A widget is a
+small folder of text files.
+
+**Install one** from its repository address. Open a terminal in the folder
+that holds `dwell.exe` (in Explorer: right-click the folder background >
+**Open in Terminal**) and type:
+
+```
+.\dwell widget install https://github.com/<owner>/<repository> | Out-String
+```
+
+(In Command Prompt: `dwell widget install https://...` without `.\` and
+`| Out-String`.)
+
+The widget's author tells you the exact address. Dwell downloads it, checks
+it, and puts it in your widgets folder (tray > **Layout** > **Open widgets
+folder**). Installing never runs anything.
+
+**Show it:** add a tile for it to a layout, named `custom:` plus the
+widget's name:
+
+```json
+{ "widget": "custom:hn-front-page", "col": 13, "row": 0, "cols": 11, "rows": 9 }
+```
+
+`dwell widget list` shows installed widgets, the smallest tile each needs,
+and whether they need your approval.
+
+**Approval.** A widget that only shows things, or fetches public data
+from the sites it names, runs at once. A widget that would run a program
+on your PC, or send one of your tokens to a website, shows an approval
+screen on its tile first: what it runs or sends, and where. Nothing happens
+until you press **ALLOW**. If anything in its folder changes later (an
+update, an edit), it asks again. Only allow widgets you trust: a widget that
+runs a program can do anything your Windows account can.
+
+If a widget needs a token, its tile asks for it after you allow it, with a
+password field; the token goes into Credential Manager, never into a file.
+
+**Update one** installed from a repository: `dwell widget update <name>`.
+**Remove one:** delete its folder from the widgets folder and its tile from
+your layout.
+
+Writing your own widgets: [custom-widgets.md](custom-widgets.md).
+
+## Where your data lives
+
+Everything is in one folder, `%APPDATA%\Dwell` (paste that into the Explorer
+address bar), plus secrets in Windows Credential Manager. Nothing is sent
+anywhere except the requests each widget needs (the weather service,
+Todoist, your calendar's server, GitHub for updates, and the sites a widget
+made by others names).
+
+| File | What it is |
+|---|---|
+| `settings.json` | Your settings. |
+| `todos-local.json` | Your local task list. |
+| `pomodoro.json`, `pomodoro-log.json` | The running timer, and completed rounds (30 days). |
+| `weather-cache.json`, `calendar-cache.json`, `todos-todoist.json` | Last copies, so the dashboard has something to show at once and while offline. Safe to delete. |
+| `migration.txt` | What was imported from the old app. |
+| `crash-log.txt`, `recovery.json` | Crash history (see below). |
+| `update-check.json`, `update-install.json`, `updates\` | Update state. |
+| `widgets\` | Widgets made by others. |
+
+**Backing up:** copy `settings.json` and `todos-local.json`. Secrets are not
+in the folder; after restoring on another PC, paste your token and calendar
+link into settings.json again.
+
+**Removing Dwell completely:** untick **Start at login**, **Quit Dwell**,
+delete `dwell.exe` (and `dwell.previous.exe` next to it, if there), delete
+`%APPDATA%\Dwell`, and in Credential Manager > Windows Credentials remove
+the entries that start with `Dwell:`.
+
+## Updates
+
+Dwell checks for a new version about once a day (only when the PC is online
+and not on a metered connection). When one is found, a notification says
+so, and the tray menu gets **Update to v...**. Click it to install: Dwell
+downloads the new version, checks that it really comes from Dwell's author
+(every release is signed), replaces itself and restarts, hidden, the way it
+was. It never installs while the dashboard is on screen, a focus round is
+running or a full-screen app is in front; it waits for a good moment.
+
+If the new version fails to start, Dwell goes back to the previous one by
+itself and tells you.
+
+**Check now:** tray > **Check for updates…**. It answers either way ("Dwell
+is up to date", or why it couldn't check).
+
+**Options** in `updates`:
+
+| Option | Default | What it does |
+|---|---|---|
+| `autoCheck` | `true` | The daily check. `false`: only **Check for updates…** looks. |
+| `autoInstall` | `false` | Install without waiting for your click (still only at a good moment). |
+| `prerelease` | `false` | Also offer test versions. |
+
+If installing fails because Dwell's folder can't be written (for example it
+is in `Program Files`, or Windows' Controlled Folder Access blocks it), the
+message says so: move `dwell.exe` to a folder of your own such as
+`%LOCALAPPDATA%\Programs\Dwell`, or allow Dwell under Windows Security >
+Virus & threat protection > Ransomware protection > Allow an app.
+
+Details for the curious: [updates.md](updates.md).
+
+## If Dwell crashes
+
+Dwell restarts by itself within a few seconds, hidden, and a notification
+says it restarted. Your settings, tasks and timer are kept (a running focus
+round comes back paused).
+
+- **A widget made by others that crashed Dwell** is turned off; its tile says
+  so, with **Try again** and **Open folder**. The other widgets keep
+  working.
+- **Safe mode.** If Dwell crashes three times within ten minutes for no
+  clear reason, it restarts in safe mode: widgets made by others are off, and
+  a built-in widget that was working when it crashed is paused. A note on the
+  dashboard and the tray menu offer **Try again normally**. Safe mode lasts
+  until you choose that (or a new version is installed), also across a
+  restart of the PC.
+- **Giving up.** If it keeps crashing even in safe mode, Dwell stops and shows
+  one message with the path of its crash log.
+
+**Crash log:** tray > **Open crash log** (shown once there has been a
+crash), or `crash-log.txt` in the Dwell folder. It records what Dwell was
+doing, with personal details removed. It is never sent anywhere; attach it
+if you report a problem.
+
+Quitting from the tray, or ending Dwell in Task Manager, is never treated
+as a crash: it stays closed.
+
+More detail: [recovery.md](recovery.md).
+
+## Troubleshooting and questions
+
+**I started Dwell and nothing happened.** That's expected: Dwell lives in
+the tray. Look for its icon by the clock (it may be behind the ^ arrow) and
+click it, or press `Ctrl+Alt+Space`. Running `dwell.exe` again also opens
+the dashboard.
+
+**`Ctrl+Alt+Space` does nothing.** Another program holds that shortcut
+(often the old Dwell app; see [Moving from the old Dwell app](#moving-from-the-old-dwell-app)).
+Dwell tells you once with a notification, and the tray menu then reads
+"Show now" without the shortcut. Click the tray icon instead, or quit the
+other program and restart Dwell. The shortcut can't be changed yet.
+
+**The dashboard never opens by itself.** It waits for 5 minutes (or your
+`idle.timeoutSeconds`) without mouse or keyboard input, and not while a
+full-screen app is in front (set `idle.suppressWhenFullscreen` to `false` to
+change that). Anything that moves the mouse or presses keys for you (a
+"mouse jiggler" app, a very sensitive mouse) keeps resetting the count. In
+safe mode after repeated crashes it may only open when you ask.
+
+**The weather says "Set your location" or "No place called ...".** Add your
+city to settings.json ([Time and weather](#time-and-weather)). If the name
+isn't found, check its spelling or add the country, for example
+`"Paris, FR"`.
+
+**The calendar says "Connect a calendar" but I don't use one.** Pick a
+layout without a calendar (Sidecar, Clock, Focus), or set
+`"widgets": { "calendar": { "provider": "none" } }` for a plain month.
+
+**Todoist says the token was rejected.** Copy a fresh token from Todoist
+(Settings > Integrations > Developer) and paste it over the
+`{ "secret": ... }` value of `apiToken` in settings.json, then save.
+
+**I edited settings.json and nothing changed.** Look for an amber banner on
+the dashboard or a ⚠ item in the tray menu: there is a mistake in the file,
+and Dwell is still using the last good settings. See
+[When settings.json has a mistake](#when-settingsjson-has-a-mistake).
+Also make sure you saved the file (Ctrl+S).
+
+**The dashboard shows only one tile and a line saying it needs a larger
+screen.** The screen is too small for that layout to be readable; see
+[Small screens](#small-screens). On a larger monitor it shows the full
+layout again.
+
+**How do I quit?** Right-click the tray icon > **Quit Dwell**.
+
+**How do I stop it starting with Windows?** Untick **Start at login** in the
+tray menu.
+
+**Can I move `dwell.exe`?** Yes. If **Start at login** is ticked, start the
+moved copy once: Dwell updates the start-up entry to the new path.
+
+**`dwell --help` and other commands print nothing, or print after the
+prompt.** `dwell.exe` is a tray program, so a terminal doesn't wait for it.
+In PowerShell add `| Out-String` (`.\dwell --help | Out-String`); in Command
+Prompt the text appears after the next prompt.
+
+**Does Dwell work on Mac or Linux?** Not yet; Windows only.
+
+**Is there a light theme or a settings window?** Not yet. Settings are the
+file described above.
+
+**Where do I report a problem?** On the project's GitHub page
+(github.com/priyanshu0x/dwell), with the crash log if there is one.
