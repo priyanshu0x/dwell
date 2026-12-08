@@ -51,7 +51,11 @@ to the repository root.
   (shown, marked stale, when both services are unreachable) and the city's
   geocoded coordinates, so the place search runs once per city. With no
   `location.city` set nothing is fetched: the clock runs and the weather part
-  says "Set your location" with a button that opens settings.json.
+  says "Set your location" with a button that opens the settings screen.
+- Units: `units` is `"metric"` (default; °C, km/h, visibility in km) or
+  `"imperial"` (°F, mph, miles). Readings are fetched and cached in metric
+  and converted when drawn, so both weather services agree and switching
+  needs no new request.
 - Restarts itself after a crash, within a second or two, through a small
   supervisor process of the same exe; a custom widget that crashes it is
   turned off (its tile says so, with Try again), and repeated crashes lead
@@ -66,7 +70,8 @@ to the repository root.
 - Tray menu: show, a warning item when settings.json has a problem (opens
   the file), the pomodoro's next step (start, pause, resume, skip a break), a
   Layout submenu (every layout, the one on screen checked, plus "Edit layouts
-  in settings.json…" and "Open widgets folder"), "Open settings.json…"
+  in settings.json…" and "Open widgets folder"), "Settings…" (shows the
+  dashboard with the settings screen open), "Open settings.json…"
   (writes the defaults first if the file was deleted), start at login (its
   own `DwellRs` Run-key value, separate from the Kotlin build's), check for
   updates (and the update itself when there is one), safe mode's Try again
@@ -75,11 +80,63 @@ to the repository root.
   layout on screen, the next scheduled change and a running pomodoro; a dot
   on the icon marks a running timer (white) or one waiting for you (amber).
 
-Keys while the dashboard is open: `Esc` hide, `V` next layout, `Ctrl+R`
+Keys while the dashboard is open: `Esc` hide, `V` next layout, `S` or
+`Ctrl+,` settings, `Ctrl+R`
 refresh widgets, `Ctrl+X` / `Ctrl+Q` hide, `F1` or `?` help. Right-click also hides it. The ⋮ button
 on a tile does the same as `V`. While a text field has focus (adding or
 editing a task) keys go to the field. `Esc` closes the innermost thing first:
-the field, then an open task sheet, and only then the dashboard.
+the field, then an open task sheet or the settings screen, and only then
+the dashboard.
+
+## Settings screen
+
+A sheet on the dashboard (`ui/settings.slint`, `src/settings_ui.rs`,
+`src/settings/form.rs`). It is a second way to edit settings.json, not a
+second store: it opens from the file's current settings, saves by patching
+the file and then takes the change in through the same reload as a hand
+edit.
+
+- **Opens** with `S` or `Ctrl+,`, the **SETTINGS** label in the top right
+  corner, a tile's **OPEN SETTINGS** button (`HostApi.settings()`), the tray
+  item **Settings…** (shows the dashboard first), and the screen-saver
+  argument `/c`. Hiding the dashboard closes it without saving.
+- **Rows.** General: City (`location.city`), Units (`units`), Open after
+  (`idle.timeoutSeconds`, typed in minutes; `90s` and `0,5` are understood),
+  Layout (`activeLayout`, every layout by name), Start at login. Then one
+  section per built-in widget that declares fields in `WidgetSpec::settings`
+  (todos: `provider`, `apiToken`, `filter`; calendar: `provider`, `icsUrl`),
+  Updates (`updates.autoCheck`, `updates.autoInstall`), and three links:
+  edit layouts (same as the tray item), open settings.json, open the guide.
+  A value in the file that the screen has no choice for (a provider written
+  by hand) is shown as it is and kept unless another one is picked.
+- **Secrets.** A secret field shows only SAVED or NOT SET, never the value.
+  Typing replaces it; REMOVE deletes the Credential Manager entry and the
+  field in the file on save (KEEP undoes that before saving). A typed secret
+  goes to Credential Manager and the file gets `{"secret": "<widget>.<field>"}`
+  (or keeps the reference id already there).
+- **Save** (the button or `Enter`) is never disabled. It checks every row
+  first: the idle range, each widget field's own `check` (the calendar link
+  must be https or webcal), then the whole result against the same
+  validation as the file. Any problem is written under its field with what
+  to type instead, the row is scrolled into view, and nothing is
+  written. A changed city is then looked up at Open-Meteo off the UI thread
+  (the button reads CHECKING…); "no place called …" is shown under the
+  field and nothing is written; when the lookup can't be made (offline) the
+  city is saved and the weather tile reports the connection.
+- **What is written.** Only the fields that changed, through the same
+  patching writer as a layout switch: key order, unknown fields and
+  everything not on the screen stay. An untouched screen writes nothing.
+  Picking a layout also sets `activeSince`, like `V` does.
+- **Start at login** writes the real Run-key value (`DwellRs`), only when
+  the choice changed, and never in a `--dev` run.
+- **A file with a mistake.** The screen opens on the last valid settings and
+  says the file has to be fixed first; Save refuses to write over it.
+- `--dev` runs apply a save in memory only: no file, no Credential Manager.
+- `Tab` and `Shift+Tab` walk the fields in order and the list scrolls to the
+  focused one; Left/Right or Space change a choice; `Esc` in a text field
+  leaves the field, the next `Esc` closes the screen, the one after hides
+  the dashboard. The sheet is at most 600 px wide and scrolls inside the
+  window, so it fits the smallest supported screen.
 
 ## Todos
 
@@ -311,6 +368,7 @@ JSON and refuses comments.
 {
   "version": 1,                         // files from newer builds are refused, not guessed at
   "location": { "city": "Springfield" },// the one place every widget uses; empty: no weather
+  "units": "metric",                    // or "imperial": °F, mph, miles
   "clock": { "hour24": true, "seconds": false, "date": true },
   "idle": { "timeoutSeconds": 300, "suppressWhenFullscreen": true },
   "trayIcon": true,
@@ -328,7 +386,8 @@ JSON and refuses comments.
 
 Every field is optional; missing ones take the defaults and unknown ones are
 ignored (and kept when Dwell writes the file). Dwell only writes the file to
-record a layout switch, to copy a built-in layout for editing, and to replace
+record a layout switch, to copy a built-in layout for editing, to save what
+was changed on the [settings screen](#settings-screen), and to replace
 a secret typed in plain text with a `{"secret": ...}` reference after moving
 the value into Credential Manager.
 

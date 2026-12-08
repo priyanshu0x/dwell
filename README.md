@@ -27,27 +27,32 @@ first; the new one imports its settings once. See
 
 ## The five things people do first
 
-Settings are a text file, `settings.json`: right-click the tray icon >
-**Open settings.json…**, change a value, save. Dwell picks it up within
-seconds; a mistake shows as an amber banner that names the line.
+The first four are on the settings screen: press `S` on the dashboard, or
+right-click the tray icon > **Settings…**. Change what you want and press
+**SAVE**; the dashboard changes straight away.
 
-1. **Show the weather:** set your city,
-   `"location": { "city": "Lisbon" }`.
-   ([guide](docs/guide.md#time-and-weather))
+1. **Show the weather:** type your city into **City** (and pick °C or °F
+   under **Units**). ([guide](docs/guide.md#time-and-weather))
 2. **Show your tasks:** the todo list works on its own (press **+**); for
-   Todoist, add `"widgets": { "todos": { "provider": "todoist", "apiToken": "..." } }`.
+   Todoist, choose **TODOIST** and paste your API token.
    ([guide](docs/guide.md#todos))
-3. **Show your calendar:** paste your calendar's private iCal link as
-   `"widgets": { "calendar": { "icsUrl": "https://..." } }`.
-   ([guide](docs/guide.md#calendar))
-4. **Pick a layout:** press `V` on the dashboard, or tray > **Layout**.
+3. **Show your calendar:** paste your calendar's private iCal link into
+   **Calendar link**. ([guide](docs/guide.md#calendar))
+4. **Pick a layout:** under **Layout**, or press `V` on the dashboard.
    **Everyday** has clock, calendar and todos; **Focus** has the pomodoro
    timer. ([guide](docs/guide.md#layouts))
 5. **Switch layouts by time of day**, for example Focus on weekday
-   mornings. ([guide](docs/guide.md#schedules))
+   mornings. This one is set in the settings file.
+   ([guide](docs/guide.md#schedules))
 
-Tokens and calendar links are moved out of the file into Windows Credential
-Manager as soon as you save.
+Tokens and calendar links go to Windows Credential Manager, never into a
+file, and the settings screen never shows them again.
+
+Everything on the screen, and more (clock format, your own layouts,
+schedules), is in one text file, `settings.json`: tray icon > **Open
+settings.json…**, change a value, save. Dwell picks it up within seconds; a
+mistake shows as an amber banner that names the line.
+([guide](docs/guide.md#the-settings-file))
 
 ## Where to go next
 
@@ -99,7 +104,8 @@ triggers and update test overrides into `target\testhooks\dwell.exe`,
 never into a normal build (docs/recovery.md, docs/updates.md).
 
 Launch arguments match the Kotlin app: `--show`, `--daemon`, `/s`, `/p`, `/c`
-(`dwell --help` lists them all; an unknown `--option` is refused with exit
+(`/c` opens the dashboard with the settings screen; `dwell --help` lists
+them all; an unknown `--option` is refused with exit
 code 2 instead of starting the daemon).
 
 Only one of the two apps can hold `Ctrl+Alt+Space`: whichever registers it

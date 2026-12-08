@@ -66,8 +66,11 @@ quick things make it yours (each is explained below):
 - your tasks, from Todoist or a list kept on this PC: [Todos](#todos);
 - your calendar: [Calendar](#calendar).
 
-Then pick a layout that shows them, such as **Everyday**: right-click the
-tray icon > **Layout** > **Everyday**.
+All three are on the settings screen: open the dashboard and press `S`, or
+right-click the tray icon > **Settings…**. See [Settings](#settings).
+
+Then pick a layout that shows them, such as **Everyday**: on the settings
+screen, or right-click the tray icon > **Layout** > **Everyday**.
 
 ## Moving from the old Dwell app
 
@@ -114,7 +117,7 @@ new Dwell you can uninstall the old one.
 The dashboard opens:
 
 - by itself, after 5 minutes without mouse or keyboard input (change it with
-  `idle.timeoutSeconds`, see [Settings](#settings)). It waits while a
+  **Open after** in [Settings](#settings)). It waits while a
   full-screen app (a video, a game, a presentation) is in front, and opens
   once that app goes away if you are still away;
 - when you press `Ctrl+Alt+Space`, anywhere;
@@ -128,6 +131,7 @@ It opens on the monitor the mouse pointer is on.
 |---|---|
 | `Esc` | Hide the dashboard. In a text field, it leaves the field first; with a task open, it closes the task first. |
 | `V`, or the ⋮ button on any tile | Show the next layout |
+| `S` or `Ctrl+,`, or **SETTINGS** in the top right corner | Open the settings screen |
 | `Ctrl+R` | Refresh every widget now |
 | `Ctrl+X` or `Ctrl+Q` | Hide the dashboard |
 | `F1` or `?` | Show or hide the list of keys |
@@ -166,7 +170,8 @@ Click the icon to open the dashboard. Right-click it for the menu:
 | **Update to v...** | Only when an update is available: install it. |
 | Pomodoro items | **Start focus**, **Pause focus**, **Resume focus**, **Start break**, **Skip break, start focus**: the timer without opening the dashboard. |
 | **Layout** > | Every layout (the one on screen is ticked), then **Edit layouts in settings.json…** and **Open widgets folder**. |
-| **Open settings.json…** | Open your settings in a text editor. |
+| **Settings…** | Open the dashboard with the settings screen on it. |
+| **Open settings.json…** | Open the settings file in a text editor. |
 | **Start at login** | Start Dwell when you log in to Windows. |
 | **Check for updates…** | Look for a new version now. |
 | **Open crash log** | Only after a crash: the log of what happened. |
@@ -180,12 +185,48 @@ ready for the next round).
 
 ## Settings
 
-Dwell has no settings window yet. Its settings are one text file,
-`settings.json`, which you edit with Notepad or any text editor.
+### The settings screen
 
-**Open it:** right-click the tray icon > **Open settings.json…**. Tiles
-that need something from you (a city, a token) have an **OPEN SETTINGS.JSON**
-button too. The file lives in `%APPDATA%\Dwell\settings.json`.
+**Open it:** on the dashboard press `S` (or `Ctrl+,`), or click **SETTINGS**
+in the top right corner; from anywhere, right-click the tray icon >
+**Settings…**. Tiles that need something from you (a city, a token) have an
+**OPEN SETTINGS** button too.
+
+| On the screen | What it does |
+|---|---|
+| **City** | Your city, for the weather. Dwell looks the name up when you save and tells you if it finds no such place. Empty: a clock without weather. |
+| **Units** | °C and km/h, or °F and mph. |
+| **Open after** | Minutes without mouse or keyboard before the dashboard opens by itself: 0.5 to 240. |
+| **Layout** | Which layout the dashboard shows. |
+| **Start at login** | Start Dwell when you log in to Windows. |
+| **Tasks from**, **Todoist token**, **Todoist filter** | [Todos](#todos). |
+| **Calendar**, **Calendar link** | [Calendar](#calendar). |
+| **Check for updates**, **Install by itself** | [Updates](#updates). |
+| **Edit layouts**, **Open settings.json**, **Open the guide** | The settings file, for everything that is not on the screen (see below), and this guide. |
+
+**SAVE** (or `Enter`) saves everything at once and the dashboard changes
+straight away. If something can't be saved, nothing is: the field in
+question says what is wrong and what to type instead, and you press Save
+again. **CANCEL**, `Esc` or a click beside the sheet closes it without
+saving (in a text field, the first `Esc` leaves the field). `Tab` moves
+between fields; the arrow keys change a choice.
+
+A token or a private calendar link is never shown again once saved. Its
+field says **SAVED** or **NOT SET**; type a new value to replace it, or
+press **REMOVE** to delete it. See
+[Secrets](#secrets-tokens-and-private-links).
+
+### The settings file
+
+The settings screen is a way to edit one text file, `settings.json`.
+Everything on the screen is in the file, and the file has more: clock
+format, your own layouts, schedules, widget options. You can edit it with
+Notepad or any text editor, and use both ways side by side; the screen only
+changes the values you changed and leaves the rest of the file alone.
+
+**Open it:** right-click the tray icon > **Open settings.json…**, or
+**Open settings.json** at the bottom of the settings screen. The file lives
+in `%APPDATA%\Dwell\settings.json`.
 
 **Save it, and Dwell picks the change up within a few seconds.** There is
 no need to restart.
@@ -201,6 +242,7 @@ A complete example with the settings most people change:
 {
   "version": 1,
   "location": { "city": "Lisbon" },
+  "units": "metric",
   "clock": { "hour24": true, "seconds": false, "date": true },
   "idle": { "timeoutSeconds": 300, "suppressWhenFullscreen": true },
   "trayIcon": true,
@@ -215,17 +257,20 @@ A complete example with the settings most people change:
 
 ### General settings
 
+Settings marked "(on the screen)" can be changed on the settings screen too.
+
 | Setting | Default | What it does |
 |---|---|---|
-| `location.city` | empty | Your city, for the weather. Empty: no weather is fetched and the tile asks for one. |
+| `location.city` | empty | Your city, for the weather (on the screen). Empty: no weather is fetched and the tile asks for one. |
+| `units` | `"metric"` | `"metric"`: °C and km/h. `"imperial"`: °F and mph (on the screen). |
 | `clock.hour24` | `true` | 24-hour clock; `false` for 12-hour with AM/PM. |
 | `clock.seconds` | `false` | Show seconds. |
 | `clock.date` | `true` | Show the date under the time. |
-| `idle.timeoutSeconds` | `300` | Seconds without input before the dashboard opens by itself: 30 to 14400 (4 hours). |
+| `idle.timeoutSeconds` | `300` | Seconds without input before the dashboard opens by itself: 30 to 14400 (4 hours). On the screen as **Open after**, in minutes. |
 | `idle.suppressWhenFullscreen` | `true` | Don't open over a full-screen app, and hold back chimes and notifications while one is in front. |
 | `trayIcon` | `true` | Show the tray icon. Without it, `Ctrl+Alt+Space` is the only way in, and notifications can't show. |
 | `rightClickHides` | `true` | A right click on the dashboard hides it. |
-| `activeLayout` | `"sidecar"` | The layout last chosen by hand. Dwell updates it when you switch. |
+| `activeLayout` | `"sidecar"` | The layout last chosen by hand (on the screen). Dwell updates it when you switch. |
 | `layouts`, `schedule` | none | Your own layouts and time rules: [Layouts](#layouts), [Schedules](#schedules). |
 | `widgets` | none | Options per widget, under the widget's name: see each widget below. |
 | `updates` | | [Updates](#updates). |
@@ -235,6 +280,10 @@ A complete example with the settings most people change:
 ignored and kept.
 
 ### When settings.json has a mistake
+
+This is about editing the file by hand; the settings screen checks what you
+type before it saves. While the file has a mistake the settings screen says
+so and can't save until the file is fixed.
 
 Dwell never stops because of a mistake in the file. It keeps using the last
 settings that worked and tells you:
@@ -259,12 +308,18 @@ rename that folder first if you want plain defaults.
 
 ### Secrets: tokens and private links
 
-A Todoist token and a private calendar link are secrets. Type or paste them
-into settings.json like any other value; when you save, Dwell moves the
-value into Windows Credential Manager and replaces it in the file with a
-reference such as `{ "secret": "todos.apiToken" }`. The file then holds no
-secret and is safe to share or back up. To change a secret, paste the new
-value over the reference and save again. In Credential Manager (Control
+A Todoist token and a private calendar link are secrets. Dwell keeps them
+in Windows Credential Manager, never in settings.json; the file only holds a
+reference such as `{ "secret": "todos.apiToken" }`, so it is safe to share
+or back up.
+
+On the settings screen, paste the value into its field and save. The screen
+never shows a saved value, only **SAVED** or **NOT SET**; type a new value
+to replace it, or press **REMOVE**.
+
+In the file, type or paste a secret like any other value; when you save,
+Dwell moves it into Credential Manager and puts the reference in its place.
+To change it, paste the new value over the reference and save again. In Credential Manager (Control
 Panel > Credential Manager > Windows Credentials) the entries are named
 `Dwell:todos.apiToken` and `Dwell:calendar.icsUrl`.
 
@@ -342,7 +397,10 @@ weekday mornings:
 
 The clock, the date, your time zone and the weather where you are.
 
-**Set your city.** In settings.json:
+**Set your city.** Open [Settings](#settings) (`S` on the dashboard) and
+type it into **City**. When you save, Dwell looks the name up; if it finds
+no such place it says so next to the field and saves nothing. In
+settings.json the same setting is:
 
 ```json
 "location": { "city": "Lisbon" }
@@ -360,8 +418,12 @@ offline.
 **Looks** (`options.variant` on the tile): `sidecar`, `console`, `clock`,
 `weather`. The built-in layouts of the same names show each one alone.
 
-Clock options are the general `clock` settings above. Temperatures are in
-degrees Celsius and wind in km/h; there is no setting for other units yet.
+**Units.** Temperatures are in °C and wind in km/h. For °F and mph choose
+**°F · MPH** under **Units** on the settings screen, or set
+`"units": "imperial"` in settings.json (`"metric"` is the default). Visibility
+then reads in miles.
+
+Clock options are the general `clock` settings above.
 
 ## Todos
 
@@ -378,16 +440,19 @@ priority colours. The tile is for glancing; open a task to change it.
 
 1. In Todoist, open Settings > Integrations > Developer and copy your API
    token.
-2. In settings.json:
+2. In Dwell, open [Settings](#settings) (`S` on the dashboard), choose
+   **TODOIST** under **Tasks from** and paste the token into **Todoist
+   token**.
+3. Save. Dwell keeps the token in Credential Manager and your tasks appear
+   within seconds.
 
-   ```json
-   "widgets": {
-     "todos": { "provider": "todoist", "apiToken": "paste-the-token-here" }
-   }
-   ```
+The same in settings.json:
 
-3. Save. Dwell moves the token into Credential Manager and your tasks
-   appear within seconds.
+```json
+"widgets": {
+  "todos": { "provider": "todoist", "apiToken": "paste-the-token-here" }
+}
+```
 
 **Using the tile.**
 
@@ -471,7 +536,10 @@ link, the kind most calendar services offer for subscribing:
 - Other services: look for "subscribe", "iCal", "ICS" or "webcal" in the
   calendar's sharing settings.
 
-Then in settings.json:
+Then open [Settings](#settings) (`S` on the dashboard), paste the link into
+**Calendar link** and save. The link must start with `https://` (or
+`webcal://`); Dwell says so next to the field if it doesn't. The same in
+settings.json:
 
 ```json
 "widgets": {

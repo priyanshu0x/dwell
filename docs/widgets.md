@@ -141,7 +141,7 @@ view: there is no Undo in a menu.
 
 | Field | Use |
 |---|---|
-| `settings` | Global settings: `location.city` (the one shared location; empty until the user sets it, and then the tile says so and offers `HostApi.open-settings()` instead of guessing a place), `clock` (12/24 h, seconds, date). Never keep your own city. |
+| `settings` | Global settings: `location.city` (the one shared location; empty until the user sets it, and then the tile says so and offers `HostApi.settings()` instead of guessing a place), `units` (metric or imperial: fetch and cache in metric, convert when you draw), `clock` (12/24 h, seconds, date). Never keep your own city or units. |
 | `options` | This widget's global slice, `widgets.<id>` in settings.json (things that are not per-tile, e.g. the todo provider). Empty object when absent. |
 | `secrets` | The secret store. Read a secret field with `secrets::resolve(env.secrets, value)`. |
 | `data_dir` | Dwell's data directory for caches and widget data; name files after your widget (`todos-*.json`). |
@@ -160,6 +160,17 @@ view: there is no Undo in a menu.
   range and the default. They show in the settings banner like any other
   mistake in the file, and the last valid settings stay in use. Widgets with
   nothing to refuse use `accept_any`.
+- **On the settings screen**: list the fields of your slice that a person
+  should be able to set without the file in `WidgetSpec::settings`
+  (`SettingField`: `key`, `label`, `kind`, `placeholder`, `help`, `check`).
+  The screen builds one row per field under your widget's name; you write no
+  UI. `FieldKind::Text` is a line of text (empty removes the field),
+  `Choice` a short list of `(value, label)` pairs, `Secret` a field that is
+  only ever shown as SAVED or NOT SET and must also be in `secret_fields`.
+  `check` runs when Save is pressed, before anything is written: return what
+  is wrong and what to type instead (`any_text` when there is nothing to
+  check). Keep it to the few things people set once; rarely changed options
+  stay file-only. Widgets with none use `settings: &[]`.
 - **Secrets** never sit in settings.json. List secret fields of your slice in
   `WidgetSpec::secret_fields`. In the file they look like
   `"apiToken": { "secret": "todos.apiToken" }`; the value is in Windows
@@ -179,7 +190,12 @@ view: there is no Undo in a menu.
   `~/.screensaver` anywhere else.
 - A secret that can't be resolved is a state of the tile, not an error in
   settings.json: explain where it goes (`--dev` runs have an empty secret
-  store, so say that too) and offer `HostApi.open-settings()`.
+  store, so say that too) and offer `HostApi.settings()`.
+- A secret can change while settings.json stays the same (replaced on the
+  settings screen under the same reference). The host then calls
+  `Widget::secrets_changed`; if you remember what you last resolved, forget
+  it there so the next `update` reads the store again. The default does
+  nothing.
 - A secret URL (the calendar's ICS link) is a secret in every message too:
   describe failures in fixed words, never with the URL or an HTTP library's
   error text (which may quote it), and key caches by a one-way fingerprint.
@@ -321,9 +337,13 @@ Mouse first: every action must work with clicks alone; keys are extras.
   `ui.global::<HostApi>().invoke_return_focus()`. Push the form's values once
   when it opens and read them when a button is pressed; never overwrite
   what the user is typing.
-- **"Fix it in settings".** `HostApi.open-settings()` hides the dashboard and
-  opens settings.json in the user's editor (the `--dev` window stays). Hot
-  reload brings the change back into the widget.
+- **"Fix it in settings".** `HostApi.settings()` opens the settings screen
+  on the dashboard; use it when the missing thing is one of your
+  `WidgetSpec::settings` fields or a general setting on the screen (the
+  city). `HostApi.open-settings()` hides the dashboard and opens
+  settings.json in the user's editor (the `--dev` window stays); use it for
+  what only the file has. Either way the change comes back through the
+  normal reload.
 
 ## States
 

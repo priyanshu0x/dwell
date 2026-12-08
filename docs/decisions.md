@@ -116,8 +116,8 @@ Dates are when the work landed (the Rust port ran from 2026-12-07 to
   Controlled Folder Access, and apart from where the Kotlin installer put its
   program. A settings file that never holds a secret can be shared and backed
   up. A second daemon would mean a second tray icon and two dashboards.
-- **Rejected:** keeping secrets in the file; a settings window for now
-  (see Open questions).
+- **Rejected:** keeping secrets in the file. (A settings screen was added
+  later on top of the file; see "A settings screen on the dashboard".)
 
 ### Todos: completed tasks are kept; Todoist synced every 15 s while visible
 
@@ -241,14 +241,49 @@ Dates are when the work landed (the Rust port ran from 2026-12-07 to
 
 ## Making it easy to start (2026-12-08, user-experience review)
 
-### Settings stay a file for now, but are one click away
+### Settings are one click away
 
-- **Decision:** no settings window yet. Instead: a tray item **Open
-  settings.json…**, a first-run notification and dashboard note saying where
-  Dwell went and where settings are, the settings path in **About**, and a
-  user guide with copy-paste snippets (docs/guide.md).
-- **Why:** these are small and safe; a settings screen is a larger piece of
-  work for the owner to decide on (see Open questions).
+- **Decision:** a tray item **Open settings.json…**, a first-run
+  notification and dashboard note saying where Dwell went and where settings
+  are, the settings path in **About**, and a user guide with copy-paste
+  snippets (docs/guide.md).
+- **Why:** small and safe first steps. The settings screen below followed
+  the same day, once the owner asked for it.
+
+### A settings screen on the dashboard; the file stays the source of truth
+
+- **Decision:** a settings sheet on the dashboard (`S`, the corner label,
+  tray **Settings…**, `/c`) for what people set first: city, units, idle
+  time, layout, start at login, Todoist, the calendar link, update options.
+  It reads the current settings, patches only the changed fields into
+  settings.json and takes them in through the same reload as a hand edit.
+  Widget rows come from the widget contract (`WidgetSpec::settings`).
+  Secrets go to Credential Manager and are only ever shown as saved or not
+  set. Save is never disabled; problems are written next to their field.
+  (2026-12-08)
+- **Why:** every setting being a JSON edit was the biggest hurdle for
+  people who are not developers. Keeping the file as the one store means
+  hand edits, backups and the documented snippets keep working, the two
+  ways can't disagree, and the screen needs no migration of its own. Rows
+  from the contract mean a new widget gets its settings on the screen by
+  declaring them.
+- **Rejected:** a separate settings window (a second window to place, focus
+  and theme; the dashboard already has sheets); a layout editor and a
+  schedule editor in this version (the screen links to the file and the
+  guide instead); showing or pre-filling a stored secret; options of custom
+  widgets on the screen (their own tiles already ask for their secrets).
+
+### Units: one setting, converted when drawn
+
+- **Decision:** `units` is `"metric"` (default; °C, km/h) or `"imperial"`
+  (°F, mph, miles), one setting for the whole dashboard. Weather is fetched
+  and cached in metric and converted at display time. (2026-12-08)
+- **Why:** one switch is what people expect; converting at the edge keeps
+  the two weather services and the cache identical whatever is chosen, and
+  switching redraws without a request.
+- **Rejected:** separate temperature and wind settings; asking the services
+  for imperial values (two code paths, and a cache tied to the setting);
+  guessing units from the Windows region.
 
 ### Opening dwell.exe again opens the dashboard
 
@@ -297,14 +332,6 @@ Defaults in the code that the owner has not confirmed:
 6. **No keyless URL-only example.** The examples are a script, a URL source
    that needs a token, and a script; there is no example of the simplest
    case, a public JSON API with only a `map`.
-7. **Licence of the public `priyanshu0x/dwell-widgets` repository** (and of
-   Dwell itself: **About** says "License: MIT", but the repository has no
-   LICENSE file).
-8. **A settings screen.** Every setting is a JSON edit today, which is the
-   biggest hurdle for non-developers. A first version (city, Todoist token,
-   calendar link, idle time, layout, start at login) is roughly 2-4 days of
-   work in Slint; a full one with a layout editor considerably more.
-9. **Units.** Temperature is Celsius and wind km/h with no setting.
-10. **Releases.** The guide and README point to the GitHub releases page,
+7. **Releases.** The guide and README point to the GitHub releases page,
     which has no release yet (`dwell update check` answers "no published
     release found (HTTP 404)").
