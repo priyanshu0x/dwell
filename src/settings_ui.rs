@@ -287,15 +287,21 @@ fn press(app: &Rc<App>, index: i32) {
         }
     };
     close(app);
+    // The picker and the grid editor draw on the dashboard, which
+    // therefore stays.
     if link == Link::ChooseLayout {
-        // The picker draws on the dashboard, which therefore stays.
         host::open_layout_picker(app);
+        return;
+    }
+    if link == Link::ArrangeTiles {
+        let shown = app.shown_layout.borrow().clone();
+        crate::layout_ui::edit(app, &shown);
         return;
     }
     // The fullscreen dashboard would cover whatever opens.
     host::leave_dashboard_for(app);
     match link {
-        Link::ChooseLayout => {}
+        Link::ChooseLayout | Link::ArrangeTiles => {}
         Link::SettingsFile => tray::open_settings(app),
         Link::Layouts => tray::edit_layouts(app),
         Link::Guide => win::open_url(GUIDE_URL),

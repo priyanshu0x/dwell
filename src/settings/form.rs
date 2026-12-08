@@ -55,6 +55,8 @@ pub enum Link {
     Guide,
     /// The layout picker with live previews.
     ChooseLayout,
+    /// The grid editor, on the layout on screen.
+    ArrangeTiles,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -230,7 +232,8 @@ pub fn rows(config: &Config, secrets: &dyn SecretStore, start_at_login: bool, cu
         },
     );
     add(TAB_LAYOUT, "", Row::link(Link::ChooseLayout, "See them", "CHOOSE LAYOUT…", "Shows each layout on the dashboard so you can pick by looking."));
-    add(TAB_LAYOUT, "", Row::link(Link::Layouts, "Tiles", "EDIT LAYOUTS", "Copies the layout on screen into settings.json so you can change its tiles. Schedule rules are edited there too."));
+    add(TAB_LAYOUT, "", Row::link(Link::ArrangeTiles, "Tiles", "MOVE AND RESIZE TILES…", "Edits the layout on screen on its grid: drag tiles, resize them, add and remove widgets."));
+    add(TAB_LAYOUT, "", Row::link(Link::Layouts, "By hand", "EDIT IN SETTINGS.JSON", "Copies the layout on screen into settings.json. Schedule rules are edited there too."));
 
     add(TAB_UPDATES, "", Row::switch(Target::AutoCheck, "Check for updates", settings.updates.auto_check, "A few times a day, in the background."));
     add(
@@ -638,6 +641,7 @@ mod tests {
         assert_eq!(rows[at(&rows, Target::City)].anchor, "time-weather");
         assert_eq!((rows[at(&rows, Target::Layout)].tab, rows[at(&rows, Target::AutoInstall)].tab), (TAB_LAYOUT, TAB_UPDATES));
         assert_eq!(rows[at(&rows, Target::Link(Link::ChooseLayout))].tab, TAB_LAYOUT);
+        assert_eq!(rows[at(&rows, Target::Link(Link::ArrangeTiles))].tab, TAB_LAYOUT);
     }
 
     #[test]
