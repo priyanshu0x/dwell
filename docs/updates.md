@@ -6,14 +6,18 @@ version for users is in the guide: [Updates](guide.md#updates).
 
 Dwell updates itself from this project's GitHub releases
 (`priyanshu0x/dwell`, named once, in `src/update/github.rs`). A new version
-is offered in the tray; one click downloads it, checks its signature,
-installs it and restarts Dwell into it. Nothing is installed without the
-click unless you opt in.
+is downloaded, checked against its signature, installed and started without
+a click, at a moment when it disturbs nothing. With `updates.autoInstall`
+off it is offered in the tray instead and waits for one click.
 
 ## Checking
 
-- About 10–20 minutes after Dwell starts (unless it checked in the last day),
-  then about once a day (24 h ± up to 2 h). Only when Windows says the
+- About 2–5 minutes after Dwell starts (unless it checked in the last six
+  hours), then about four times a day (6 h + up to 1 h). The first check is
+  early so a PC that is on for an hour still updates, and late enough to
+  stay out of the login rush; four a day gets a fix to a running PC the same
+  day. A check that could not be made (offline, a fullscreen app) is tried
+  again an hour later. Only when Windows says the
   internet is reachable and not over a data limit, and never while a
   fullscreen app is in front. *Check for updates…* in the tray checks now
   and always answers (up to date, not configured, couldn't reach GitHub).
@@ -21,7 +25,7 @@ click unless you opt in.
   (or `/releases?per_page=10` with pre-releases on). The only things sent
   are the URL and a `User-Agent: Dwell/<version>` header: no account, no
   machine or install id. Anonymous GitHub API calls are limited to 60 an
-  hour per IP address; Dwell makes one a day.
+  hour per IP address; Dwell makes about four a day.
 - Versions are compared as semantic versions against Cargo.toml's.
   Pre-releases are ignored unless `updates.prerelease` is on. A release
   needs an asset ending in `-windows-x64.exe` and the same name plus
@@ -31,23 +35,28 @@ click unless you opt in.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `autoCheck` | `true` | The daily check. Off: only *Check for updates…* asks. |
+| `autoCheck` | `true` | The background checks. Off: only *Check for updates…* asks. |
 | `prerelease` | `false` | Offer pre-releases too. |
-| `autoInstall` | `false` | Install a found update without the click (still only at a good moment, below). |
+| `autoInstall` | `true` | Install a found update without a click (still only at a good moment, below). A file without the field gets the default. Off: wait for the click. |
 
 ## What you see
 
-- When an update is found: a notification "Dwell 0.2.0 is available" with
+- By default, nothing until it is done: the update is downloaded, verified
+  and installed at the next good moment, Dwell restarts into it, hidden, the
+  way it was, and about 15 s after the new version starts one notification
+  says "Updated to v0.2.0". Meanwhile the tray item reads "Downloading
+  v0.2.0 … 40%" or "Update to v0.2.0 (installs when the dashboard is
+  hidden)" for anyone who looks. *Check for updates…* still answers ("Dwell
+  0.2.0 is available. It installs by itself at the next quiet moment.").
+- With `autoInstall` off: a notification "Dwell 0.2.0 is available" with
   the first ~280 characters of the release notes (as plain text: markup is
   stripped, nothing is rendered), once per version. The tray menu gets
   **Update to v0.2.0…**, the tooltip "Update available: v0.2.0", and the
-  dashboard a line with an **UPDATE** button.
-- Clicking it: the tray item becomes "Downloading v0.2.0 … 40%" (the
-  dashboard line too), then the download is verified, installed, and Dwell
-  restarts into it, hidden, the way it was.
-- About 15 s after the new version starts: "Updated to v0.2.0", once.
-- **When it installs.** Never while the dashboard is on screen (clicking
-  UPDATE on the dashboard hides it first), while a pomodoro focus round is
+  dashboard a line with an **UPDATE** button. Clicking it downloads,
+  verifies and installs as above.
+- **When it installs.** Never while the dashboard is shown (clicking
+  UPDATE on the dashboard hides it first; one left behind another app on
+  its own monitor hides itself after a minute), while a pomodoro focus round is
   running (the tray says "installs when the focus round ends"; a restart
   would bring the round back paused), or while a fullscreen app is in front.
   Breaks don't hold it up: they carry on through a restart.

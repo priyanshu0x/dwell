@@ -35,7 +35,7 @@ implementations, one per built-in widget:
 | Static facts (`WidgetSpec`) + behaviour (`impl Widget`) | `src/widgets/<name>.rs` or `src/widgets/<name>/mod.rs` |
 | Registration | `SPECS` and `create_all()` in `src/widgets/mod.rs` |
 | Slint tile + its global | `ui/widgets/<name>.slint` |
-| Host hook | one `if tile.widget == "<id>": <Name>Tile { ... pulse-group: Math.mod(floor(i / 3), 6); }` line in the stage of `ui/app.slint`, plus re-exporting the widget's global (and its structs) there so Rust can reach them |
+| Host hook | one `if tile.widget == "<id>": <Name>Tile { ... }` line in the stage of `ui/app.slint`, plus re-exporting the widget's global (and its structs) there so Rust can reach them |
 | Sheet hook (optional) | one `if <Name>View.sheet-open: <Name>Sheet { width: root.width; height: root.height; }` line after the stage in `ui/app.slint`, for a widget with a modal sheet (see [Sheets](#sheets)) |
 
 A widget that is not ported yet can have a `WidgetSpec` with
@@ -260,20 +260,20 @@ rectangle. The contract:
 
 - Import only `ui/widget_api.slint`: theme tokens `T`, `Mono`, `PulseDot`,
   `Panel` (the standard card with outline and scope corner), `Topbar`
-  (eyebrow, subtitle and the ⋮ button), `MenuButton`, `ToolButton` (a ⋮-sized
-  `+` / `×` button for the widget's own action, placed at
+  (eyebrow, subtitle and, with `settings-id` set, the settings gear),
+  `ToolButton` (a small `+` / `×` button for the widget's own action, placed
+  at
   `x: parent.width - 68px` in the Topbar row), `PillButton` (text button),
   `Field` (one-line text input, see below), and the `HostApi` global. Don't
   import from `app.slint`.
 - Wrap your tile in `Panel` and start it with `Topbar` so every tile shares
-  the same chrome. ⋮ calls `HostApi.menu()`, which switches to the next
-  layout.
-- Give the tile `in property <int> pulse-group;`, pass it to its `Topbar`
-  (`pulse-group: root.pulse-group;`) and to any `PulseDot` (`group:`), and
-  set it in the stage line in `ui/app.slint` like the other tiles do. The
-  header dots breathe one group of at most three tiles per step: more dots
-  changing in one frame make Slint repaint large strips of the dashboard
-  12.5 times a second.
+  the same chrome. Give the Topbar `settings-id: "<widget id>";` when the
+  widget declares `settings` in its spec: the gear then opens the settings
+  screen on the widget's section (`HostApi.widget-settings(id)`; call the
+  same from an "open settings" button in the tile).
+- Nothing on a tile animates forever. The header dots used to breathe; that
+  repainted 12.5 times a second for as long as the dashboard was up and was
+  removed. A dashboard at rest should repaint only when the clock changes.
 - Publish data through one global named `<Name>View`, filled by `render`.
   For data that differs per tile, publish arrays and index them with the
   tile's `slot` (0, 1, ... among tiles of the same widget), which the host

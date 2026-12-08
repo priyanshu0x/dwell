@@ -63,7 +63,7 @@ Dates are when the work landed (the Rust port ran from 2026-12-07 to
 - **Decision:** what is on screen is a **layout** (a named grid of tiles).
   Seven are built in (`src/builtin_layouts.json`); any can be copied and
   edited in settings.json, and new ones added. Switching is by hand (tray,
-  `V`, ⋮) or by weekly time rules (`schedule`); a hand switch wins until the
+  `V`) or by weekly time rules (`schedule`); a hand switch wins until the
   next rule boundary. (2026-12-07)
 - **Why:** the Kotlin app had overlapping concepts (profiles, modes,
   variants, a console grid) that users had to combine; one concept covers
@@ -231,13 +231,13 @@ Dates are when the work landed (the Rust port ran from 2026-12-07 to
   against keys compiled into the build. The new exe runs on trial and is
   rolled back if it doesn't start. The signing key lives outside the
   repository (`scripts/release.ps1` refuses a path inside it); the owner's
-  public key was added on 2026-12-08. Installs wait for a click unless
-  `updates.autoInstall` is on, and never happen while the dashboard is up, a
-  focus round runs or a full-screen app is in front. (2026-12-08;
-  docs/updates.md)
+  public key was added on 2026-12-08. Installs never happen while the
+  dashboard is up, a focus round runs or a full-screen app is in front.
+  They first waited for a click; since the same day they don't (see
+  "Updates install by themselves" below). (2026-12-08; docs/updates.md)
 - **Why:** an update is code from the internet; the signature protects
   against a compromised release page or network, not only TLS.
-- **Rejected:** trusting TLS alone; silent automatic installs by default.
+- **Rejected:** trusting TLS alone.
 
 ## Making it easy to start (2026-12-08, user-experience review)
 
@@ -308,6 +308,88 @@ Dates are when the work landed (the Rust port ran from 2026-12-07 to
   from its label.
 - **Why:** the shortcut doing nothing, with no explanation, was the most
   likely first-day frustration while the old app ran beside the new one.
+
+## After the first day of use (2026-12-08, owner decisions)
+
+### Other apps can come in front of the dashboard
+
+- **Decision:** the dashboard is topmost only while it is the foreground
+  window. When another window takes the foreground it drops behind it; it
+  is topmost again when activated or shown. Left behind an app on the same
+  monitor for a minute it hides (not with its settings open); idle brings a
+  dashboard that is not in front to the front. (Owner: "alt+tab must allow
+  the other apps to come on top.")
+- **Why:** an always-on-top fullscreen window kept covering the app the
+  user had just switched to. Hiding a covered dashboard matters because a
+  shown dashboard polls its widgets and holds back updates; a minute is
+  long enough to look something up and come back.
+- **Rejected:** hiding at once on losing the foreground (a glance at
+  another app would close the dashboard and its half-typed fields); never
+  topmost (the taskbar and other topmost windows would draw over it).
+
+### A dashboard on top always has the keyboard
+
+- **Decision:** every show is followed by up to four checks in the first
+  second that the dashboard is the foreground window with the keyboard
+  focus, each asking again if not. While the machine is idle past the
+  timeout, a shown dashboard that lost the foreground takes it back on the
+  next tick. Together with the rule above, a dashboard is either in front
+  with the keyboard or visibly behind the window that has it.
+- **Why:** the owner found the dashboard covering VS Code after an idle
+  show while the keys went to VS Code ("I tried pressing vvvvvvv but
+  nothing happened … the vvvvvvv was written in vs code"). In that case
+  test windows opened by an assistant had taken the foreground from the
+  shown dashboard and then closed, which handed it to VS Code; any window
+  that opens by itself can do the same.
+- **Rejected:** a keyboard hook that swallows the first key (it would see
+  every key typed anywhere); taking the foreground back whenever it is
+  lost (that is the Alt+Tab problem again).
+
+### Updates install by themselves
+
+- **Decision:** `updates.autoInstall` defaults to `true`, also for files
+  that don't have the field. A new version is downloaded, verified,
+  installed and started with no click and no "available" notification; one
+  "Updated to vX" note follows. Checks run 2–5 minutes after start and then
+  about every six hours. Every safety rule stays: signature, trial run,
+  rollback, never while the dashboard is up, a focus round runs or a
+  fullscreen app is in front, and a version that was rolled back is not
+  fetched again. The setting stays for those who want the click. (Owner:
+  "it must autoupdate totally, without a single click.")
+- **Why:** the owner does not want to tend the app. The signature and the
+  rollback are what make that safe.
+- **Rejected:** asking once ("install automatically from now on?"); a
+  notification per stage.
+
+### Tile headers: a gear instead of ⋮, and a dot that doesn't breathe
+
+- **Decision:** the ⋮ button (next layout, the same as `V`) is gone from
+  every tile. In its place a tile with settings has a gear that opens the
+  settings screen on that widget's section. The header dot no longer
+  pulses. (Owner: "remove the 3 dot menu from each widget, I think it's
+  useless"; "if the blinking dot uses cpu, remove it.")
+- **Why:** the pulse repainted 12.5 times a second for as long as the
+  dashboard was up. Measured on a release build over 30 s (percent of one
+  core, layouts everyday / clock / focus): 1.35 / 1.30 / 1.67 with the
+  pulse, 0.05 / 0.00 / 0.10 without. A button on every tile that changed
+  the whole dashboard was misleading.
+
+### The settings screen has tabs, and each widget its own section
+
+- **Decision:** four tabs (General, Widgets, Layout, Updates) instead of one
+  long page. The Widgets tab has a section per widget, from
+  `WidgetSpec::settings`, plus one per custom widget that declares secrets.
+  A tile's gear and its OPEN SETTINGS button open that section,
+  highlighted. A problem marks its tab. City, units and the clock's format
+  moved into the time-and-weather section; the pomodoro's lengths and
+  switches are on the screen now. (Owner: "make tabs instead of scrolling
+  the page. give a tab to widgets setting … clicking on a widget setting
+  icon should take it to it's own setting (highlighted)".)
+- **Why:** widget options were crowding out the few general ones, and a
+  tile that needed a token sent the user to the top of a long page.
+- **Rejected:** a separate sheet per widget (the same fields in two
+  places); custom widgets' free-form options on the screen (manifests don't
+  declare them; only their secrets are known).
 
 ## Open questions
 

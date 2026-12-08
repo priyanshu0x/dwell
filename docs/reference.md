@@ -13,6 +13,23 @@ to the repository root.
 - Tray daemon with idle auto-show; a fullscreen app in the foreground
   suppresses it, and the dashboard opens once that app goes away if the
   machine is still idle.
+- The dashboard is topmost only while it is the foreground window
+  (`win::spawn_foreground_watch`, an `EVENT_SYSTEM_FOREGROUND` hook): when
+  another window takes the foreground (Alt+Tab, the Windows key, a click on
+  another monitor, a notification) it drops behind that window, and it is
+  topmost again when it is activated or shown. It stays in Alt+Tab. Left
+  behind an app on its own monitor for 60 s it hides (not while the
+  settings screen is open, not when the app in front is on another
+  monitor); an idle timeout brings a dashboard that is not in front to the
+  front. The `--dev` window is an ordinary window and is left alone.
+- **On top means it has the keyboard.** After every show the host checks at
+  120, 300, 600 and 1000 ms that the dashboard is the foreground window and
+  holds the keyboard focus of its thread (`win::own_window_has_keyboard`),
+  and asks again if not (`confirm_front`); it stops at the first check that
+  passes, so a later switch away is the user's. While nobody is at the
+  machine (idle past the timeout) a shown dashboard that is not in front is
+  brought to the front on every one-second tick, so a window that opened by
+  itself meanwhile doesn't get the first keys of whoever comes back.
 - `Ctrl+Alt+Space` or a tray click opens the dashboard at any time, on the
   monitor the pointer is on. If another program holds the shortcut, a
   notification says so once per start (not after a crash restart) and the
@@ -36,7 +53,7 @@ to the repository root.
   `mockups/combined-widget-v2`, [todos](#todos), [pomodoro](#pomodoro) and
   [calendar](#calendar);
   tiles for widgets not ported yet draw as tidy placeholders.
-- Layouts switch by hand (tray, `V`, the ⋮ button) or by a weekly
+- Layouts switch by hand (tray, `V`, the settings screen) or by a weekly
   [schedule](#schedule), also while the dashboard is on screen.
 - Its own settings file, `%APPDATA%\Dwell\settings.json`, hot-reloaded when
   edited by hand. On first run it imports what applies from the Kotlin app's
@@ -82,8 +99,7 @@ to the repository root.
 
 Keys while the dashboard is open: `Esc` hide, `V` next layout, `S` or
 `Ctrl+,` settings, `Ctrl+R`
-refresh widgets, `Ctrl+X` / `Ctrl+Q` hide, `F1` or `?` help. Right-click also hides it. The ⋮ button
-on a tile does the same as `V`. While a text field has focus (adding or
+refresh widgets, `Ctrl+X` / `Ctrl+Q` hide, `F1` or `?` help. Right-click also hides it. While a text field has focus (adding or
 editing a task) keys go to the field. `Esc` closes the innermost thing first:
 the field, then an open task sheet or the settings screen, and only then
 the dashboard.
@@ -97,18 +113,35 @@ the file and then takes the change in through the same reload as a hand
 edit.
 
 - **Opens** with `S` or `Ctrl+,`, the **SETTINGS** label in the top right
-  corner, a tile's **OPEN SETTINGS** button (`HostApi.settings()`), the tray
-  item **Settings…** (shows the dashboard first), and the screen-saver
-  argument `/c`. Hiding the dashboard closes it without saving.
-- **Rows.** General: City (`location.city`), Units (`units`), Open after
-  (`idle.timeoutSeconds`, typed in minutes; `90s` and `0,5` are understood),
-  Layout (`activeLayout`, every layout by name), Start at login. Then one
-  section per built-in widget that declares fields in `WidgetSpec::settings`
-  (todos: `provider`, `apiToken`, `filter`; calendar: `provider`, `icsUrl`),
-  Updates (`updates.autoCheck`, `updates.autoInstall`), and three links:
-  edit layouts (same as the tray item), open settings.json, open the guide.
-  A value in the file that the screen has no choice for (a provider written
-  by hand) is shown as it is and kept unless another one is picked.
+  corner, the tray item **Settings…** (shows the dashboard first), and the
+  screen-saver argument `/c`: on the General tab. The gear in a tile's
+  header and a tile's **OPEN SETTINGS** button
+  (`HostApi.widget-settings(id)`) open it on the Widgets tab, scrolled to
+  that widget's section, which is tinted. Only tiles with a section have a
+  gear: the four built-ins, and a custom widget whose manifest declares
+  secrets. Hiding the dashboard closes the screen without saving.
+- **Tabs.** GENERAL, WIDGETS, LAYOUT, UPDATES (`form::TABS`). A click,
+  `Ctrl+Tab` / `Ctrl+Shift+Tab` from anywhere on the screen, or Left/Right
+  while no control has the keyboard. Rust keeps every row's entry and
+  problem and hands Slint one tab's rows, so what was typed survives a tab
+  switch. The card has one height for every tab.
+- **Rows.** General: Open after (`idle.timeoutSeconds`, typed in minutes;
+  `90s` and `0,5` are understood), Start at login, and the links open
+  settings.json and open the guide. Widgets: one section per widget from
+  `WidgetSpec::settings` (time-weather: City `location.city`, Units `units`,
+  `clock.hour24`, `clock.seconds`, `clock.date`; calendar: `provider`,
+  `icsUrl`; todos: `provider`, `apiToken`, `filter`; pomodoro: the four
+  lengths and its five switches), then one section per installed custom
+  widget that declares secrets, with a row for each. A field is text, a
+  choice, a secret, a number with a range (`FieldKind::Number`) or a switch
+  (`FieldKind::Switch`). Layout: Layout (`activeLayout`, every layout by
+  name), **Choose layout…** (`host::open_layout_picker`) and edit layouts
+  (same as the tray item). Updates: `updates.autoCheck`,
+  `updates.autoInstall`. A value in the file that the screen has no choice
+  for (a provider written by hand) is shown as it is and kept unless another
+  one is picked. A custom widget's free-form options
+  (`widgets["custom:<id>"]`) are not on the screen: manifests don't declare
+  them.
 - **Secrets.** A secret field shows only SAVED or NOT SET, never the value.
   Typing replaces it; REMOVE deletes the Credential Manager entry and the
   field in the file on save (KEEP undoes that before saving). A typed secret
@@ -118,7 +151,8 @@ edit.
   first: the idle range, each widget field's own `check` (the calendar link
   must be https or webcal), then the whole result against the same
   validation as the file. Any problem is written under its field with what
-  to type instead, the row is scrolled into view, and nothing is
+  to type instead, its tab gets an amber dot, the screen moves to the first
+  tab with a problem if the one on screen has none, and nothing is
   written. A changed city is then looked up at Open-Meteo off the UI thread
   (the button reads CHECKING…); "no place called …" is shown under the
   field and nothing is written; when the lookup can't be made (offline) the
@@ -135,8 +169,9 @@ edit.
 - `Tab` and `Shift+Tab` walk the fields in order and the list scrolls to the
   focused one; Left/Right or Space change a choice; `Esc` in a text field
   leaves the field, the next `Esc` closes the screen, the one after hides
-  the dashboard. The sheet is at most 600 px wide and scrolls inside the
-  window, so it fits the smallest supported screen.
+  the dashboard. The sheet is at most 620 px wide and 580 px high; a tab
+  longer than that scrolls inside it, so it fits the smallest supported
+  screen.
 
 ## Todos
 

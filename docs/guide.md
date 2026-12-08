@@ -125,12 +125,21 @@ The dashboard opens:
 
 It opens on the monitor the mouse pointer is on.
 
+The dashboard covers the screen, but it doesn't hold you there: `Alt+Tab`,
+the Windows key, a click on another screen or on a notification bring the
+other app in front as usual. The dashboard stays open behind it; pick it
+with `Alt+Tab`, click it or press `Ctrl+Alt+Space` to have it in front
+again. If you leave it behind an app on the same screen for a minute, it
+hides itself (it stays when it is on a screen of its own, or while its
+settings are open). When you have been away long enough, it comes to the
+front again like any other time.
+
 ### Keys
 
 | Key | What it does |
 |---|---|
 | `Esc` | Hide the dashboard. In a text field, it leaves the field first; with a task open, it closes the task first. |
-| `V`, or the ⋮ button on any tile | Show the next layout |
+| `V` | Show the next layout |
 | `S` or `Ctrl+,`, or **SETTINGS** in the top right corner | Open the settings screen |
 | `Ctrl+R` | Refresh every widget now |
 | `Ctrl+X` or `Ctrl+Q` | Hide the dashboard |
@@ -167,7 +176,7 @@ Click the icon to open the dashboard. Right-click it for the menu:
 | **Show now (Ctrl+Alt+Space)** | Open the dashboard. ("Show now" alone if another program holds the shortcut.) |
 | **Safe mode · Try again normally** | Only in safe mode: restart Dwell normally. See [If Dwell crashes](#if-dwell-crashes). |
 | **⚠ ...** | Only when settings.json has a mistake: names it; click to open the file. |
-| **Update to v...** | Only when an update is available: install it. |
+| **Update to v...** | Only while an update is on its way in (it shows what it is waiting for), or, with **Install by itself** off, to install it. |
 | Pomodoro items | **Start focus**, **Pause focus**, **Resume focus**, **Start break**, **Skip break, start focus**: the timer without opening the dashboard. |
 | **Layout** > | Every layout (the one on screen is ticked), then **Edit layouts in settings.json…** and **Open widgets folder**. |
 | **Settings…** | Open the dashboard with the settings screen on it. |
@@ -189,27 +198,38 @@ ready for the next round).
 
 **Open it:** on the dashboard press `S` (or `Ctrl+,`), or click **SETTINGS**
 in the top right corner; from anywhere, right-click the tray icon >
-**Settings…**. Tiles that need something from you (a city, a token) have an
-**OPEN SETTINGS** button too.
+**Settings…**. Every tile that has settings has a small gear in its top
+right corner: it opens the screen on that widget's own settings, marked in
+green. Tiles that need something from you (a city, a token) have an
+**OPEN SETTINGS** button that does the same.
 
-| On the screen | What it does |
-|---|---|
-| **City** | Your city, for the weather. Dwell looks the name up when you save and tells you if it finds no such place. Empty: a clock without weather. |
-| **Units** | °C and km/h, or °F and mph. |
-| **Open after** | Minutes without mouse or keyboard before the dashboard opens by itself: 0.5 to 240. |
-| **Layout** | Which layout the dashboard shows. |
-| **Start at login** | Start Dwell when you log in to Windows. |
-| **Tasks from**, **Todoist token**, **Todoist filter** | [Todos](#todos). |
-| **Calendar**, **Calendar link** | [Calendar](#calendar). |
-| **Check for updates**, **Install by itself** | [Updates](#updates). |
-| **Edit layouts**, **Open settings.json**, **Open the guide** | The settings file, for everything that is not on the screen (see below), and this guide. |
+The screen has four tabs. Click one, or press `Ctrl+Tab` and
+`Ctrl+Shift+Tab` (the Left and Right arrow keys work too while no field has
+the keyboard).
+
+| Tab | On it | What it does |
+|---|---|---|
+| **GENERAL** | **Open after** | Minutes without mouse or keyboard before the dashboard opens by itself: 0.5 to 240. |
+| | **Start at login** | Start Dwell when you log in to Windows. |
+| | **Open settings.json**, **Open the guide** | The settings file, for everything that is not on the screen (see below), and this guide. |
+| **WIDGETS** | Time and weather: **City** | Your city, for the weather. Dwell looks the name up when you save and tells you if it finds no such place. Empty: a clock without weather. |
+| | **Units**, **24-hour clock**, **Seconds**, **Date** | °C and km/h, or °F and mph; how the clock reads. |
+| | Calendar: **Calendar**, **Calendar link** | [Calendar](#calendar). |
+| | Todos: **Tasks from**, **Todoist token**, **Todoist filter** | [Todos](#todos). |
+| | Pomodoro: the lengths of a focus round and the breaks, what starts by itself, sound and notifications | [Pomodoro](#pomodoro). |
+| | Your own widgets: their tokens | One section for each installed widget that needs a token. |
+| **LAYOUT** | **Layout** | Which layout the dashboard shows. |
+| | **Choose layout…**, **Edit layouts** | Look through the layouts on the dashboard itself; open the layouts in the settings file. |
+| **UPDATES** | **Check for updates**, **Install by itself** | [Updates](#updates). |
 
 **SAVE** (or `Enter`) saves everything at once and the dashboard changes
 straight away. If something can't be saved, nothing is: the field in
 question says what is wrong and what to type instead, and you press Save
-again. **CANCEL**, `Esc` or a click beside the sheet closes it without
-saving (in a text field, the first `Esc` leaves the field). `Tab` moves
-between fields; the arrow keys change a choice.
+again; a tab with a problem on it gets an amber dot, and the screen moves
+to it if the tab you are on has none. **CANCEL**, `Esc` or a click beside
+the sheet closes it without saving (in a text field, the first `Esc` leaves
+the field). `Tab` moves between fields; the arrow keys change a choice.
+What you typed on one tab is kept while you look at another.
 
 A token or a private calendar link is never shown again once saved. Its
 field says **SAVED** or **NOT SET**; type a new value to replace it, or
@@ -225,7 +245,7 @@ Notepad or any text editor, and use both ways side by side; the screen only
 changes the values you changed and leaves the rest of the file alone.
 
 **Open it:** right-click the tray icon > **Open settings.json…**, or
-**Open settings.json** at the bottom of the settings screen. The file lives
+**Open settings.json** on the settings screen's General tab. The file lives
 in `%APPDATA%\Dwell\settings.json`.
 
 **Save it, and Dwell picks the change up within a few seconds.** There is
@@ -326,7 +346,7 @@ Panel > Credential Manager > Windows Credentials) the entries are named
 ## Layouts
 
 A layout is what the dashboard shows: a set of tiles on a grid. Switch with
-`V`, the ⋮ button on any tile, or the tray's **Layout** menu. Dwell remembers
+`V`, the tray's **Layout** menu, or the settings screen's **Layout** tab. Dwell remembers
 your choice.
 
 | Layout | Shows |
@@ -653,13 +673,18 @@ the entries that start with `Dwell:`.
 
 ## Updates
 
-Dwell checks for a new version about once a day (only when the PC is online
-and not on a metered connection). When one is found, a notification says
-so, and the tray menu gets **Update to v...**. Click it to install: Dwell
-downloads the new version, checks that it really comes from Dwell's author
-(every release is signed), replaces itself and restarts, hidden, the way it
-was. It never installs while the dashboard is on screen, a focus round is
-running or a full-screen app is in front; it waits for a good moment.
+Dwell updates itself; there is nothing to click. It looks for a new version
+a few minutes after it starts and then about every six hours (only when the
+PC is online and not on a metered connection). When there is one, Dwell
+downloads it, checks that it really comes from Dwell's author (every release
+is signed), replaces itself and restarts, hidden, the way it was. It never
+does this while the dashboard is open, a focus round is running or a
+full-screen app is in front; it waits for a quiet moment. Afterwards one
+notification says "Updated to v...". That is all you see of it.
+
+If you would rather decide yourself, turn **Install by itself** off on the
+settings screen's Updates tab: then a notification tells you about a new
+version and the tray menu gets **Update to v...** to click.
 
 If the new version fails to start, Dwell goes back to the previous one by
 itself and tells you.
@@ -671,8 +696,8 @@ is up to date", or why it couldn't check).
 
 | Option | Default | What it does |
 |---|---|---|
-| `autoCheck` | `true` | The daily check. `false`: only **Check for updates…** looks. |
-| `autoInstall` | `false` | Install without waiting for your click (still only at a good moment). |
+| `autoCheck` | `true` | Look for new versions in the background. `false`: only **Check for updates…** looks. |
+| `autoInstall` | `true` | Install a new version without a click (still only at a quiet moment). `false`: wait for your click on **Update to v...**. |
 | `prerelease` | `false` | Also offer test versions. |
 
 If installing fails because Dwell's folder can't be written (for example it

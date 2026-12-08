@@ -526,7 +526,8 @@ whose **last exported component** is the widget. It inherits `Rectangle`
 (never `Window`; leave its own `background` unset so the tile's panel shows
 through, and put borders or rounded corners on a child) and fills the area
 Dwell gives it: Dwell draws the tile's
-panel and header (the widget's name, the subtitle, the ⋮ button) and hands
+panel and header (the widget's name, the subtitle and, for a widget with
+secrets, a gear that opens its section of the settings screen) and hands
 the widget the body below the header. It works in design pixels; Dwell
 scales the whole dashboard to the screen.
 
@@ -771,7 +772,10 @@ allow the widget its tile asks for each required secret with a password
 field; SAVE stores it in Credential Manager and the widget runs. To set one
 from a terminal: `Get-Clipboard | dwell widget secret set github-prs GITHUB_TOKEN`
 (or `$value | ...`; the value is read from standard input, never from the
-command line). `dwell widget secret delete <id> <NAME>` removes it.
+command line). `dwell widget secret delete <id> <NAME>` removes it. A
+stored secret can be replaced or removed on the settings screen too: the
+gear in the tile's header opens the widget's section on the Widgets tab,
+one row per declared secret, showing only SAVED or NOT SET.
 `--dev` windows keep secrets in memory only.
 
 For `dwell widget check` and `preview` in a terminal, a secret that isn't
