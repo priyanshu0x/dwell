@@ -13,6 +13,7 @@
 pub mod cli;
 pub mod fetch;
 pub mod github;
+pub mod handover;
 pub mod install;
 pub mod sign;
 pub mod version;
@@ -384,6 +385,25 @@ impl Updater {
             Status::Ready { staged, .. } => Some(format!("Update v{} ready", staged.statement.version)),
             Status::Downloading { done, total, .. } => Some(format!("Downloading update… {}%", percent(*done, *total))),
             _ => None,
+        }
+    }
+
+    /// One line for the settings screen; "" when there is nothing to say.
+    pub fn status_line(&self) -> String {
+        let current = version::current();
+        match &self.status {
+            Status::Idle => String::new(),
+            Status::Checking { .. } => "Checking…".into(),
+            Status::UpToDate => format!("Dwell {current} is up to date."),
+            Status::NotConfigured => "This copy of Dwell has no update signing key, so it can't verify updates and won't install any.".into(),
+            Status::Failed(why) => format!("That didn't work: {why}"),
+            Status::Available(offer) => format!("Dwell {} is available (this is {current}). Update in the tray menu installs it.", offer.version),
+            Status::Downloading { offer, done, total } => format!("Downloading Dwell {} · {}%", offer.version, percent(*done, *total)),
+            Status::Ready { staged, .. } if self.wanted => {
+                format!("Dwell {} is downloaded and verified; it {}.", staged.statement.version, self.waiting.as_deref().unwrap_or("installs now"))
+            }
+            Status::Ready { staged, .. } => format!("Dwell {} is downloaded and verified. Update in the tray menu installs it.", staged.statement.version),
+            Status::Installing => "Installing the update…".into(),
         }
     }
 

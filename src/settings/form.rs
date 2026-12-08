@@ -57,6 +57,13 @@ pub enum Link {
     ChooseLayout,
     /// The grid editor, on the layout on screen.
     ArrangeTiles,
+    /// Asks for a newer version now; the answer replaces the row's help.
+    CheckUpdates,
+}
+
+/// Under "Check now" until a check has something to say.
+pub fn check_updates_help() -> String {
+    format!("This is Dwell {}. Asks GitHub for a newer version now.", crate::update::version::current())
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -235,6 +242,7 @@ pub fn rows(config: &Config, secrets: &dyn SecretStore, start_at_login: bool, cu
     add(TAB_LAYOUT, "", Row::link(Link::ArrangeTiles, "Tiles", "MOVE AND RESIZE TILES…", "Edits the layout on screen on its grid: drag tiles, resize them, add and remove widgets."));
     add(TAB_LAYOUT, "", Row::link(Link::Layouts, "By hand", "EDIT IN SETTINGS.JSON", "Copies the layout on screen into settings.json. Schedule rules are edited there too."));
 
+    add(TAB_UPDATES, "", Row::link(Link::CheckUpdates, "Check now", "CHECK FOR UPDATES", &check_updates_help()));
     add(TAB_UPDATES, "", Row::switch(Target::AutoCheck, "Check for updates", settings.updates.auto_check, "A few times a day, in the background."));
     add(
         TAB_UPDATES,

@@ -286,6 +286,14 @@ fn press(app: &Rc<App>, index: i32) {
             _ => return,
         }
     };
+    // The answer comes back onto this screen, so it stays open.
+    if link == Link::CheckUpdates {
+        let prerelease = app.config.borrow().settings.updates.prerelease;
+        app.updater.borrow_mut().check_now(true, prerelease);
+        tray::sync_update(app);
+        sync_update_row(app);
+        return;
+    }
     close(app);
     // The picker and the grid editor draw on the dashboard, which
     // therefore stays.
@@ -301,10 +309,30 @@ fn press(app: &Rc<App>, index: i32) {
     // The fullscreen dashboard would cover whatever opens.
     host::leave_dashboard_for(app);
     match link {
-        Link::ChooseLayout | Link::ArrangeTiles => {}
+        Link::ChooseLayout | Link::ArrangeTiles | Link::CheckUpdates => {}
         Link::SettingsFile => tray::open_settings(app),
         Link::Layouts => tray::edit_layouts(app),
         Link::Guide => win::open_url(GUIDE_URL),
+    }
+}
+
+/// Puts what the updater is doing under "Check now". Called after every
+/// updater tick; cheap when the screen is closed or nothing changed.
+pub fn sync_update_row(app: &Rc<App>) {
+    let mut form = app.form.borrow_mut();
+    let Some(form) = form.as_mut() else {
+        return;
+    };
+    let Some(index) = form.rows.iter().position(|row| row.target == Target::Link(Link::CheckUpdates)) else {
+        return;
+    };
+    let line = app.updater.borrow().status_line();
+    let help = if line.is_empty() { form::check_updates_help() } else { line };
+    if form.rows[index].help != help {
+        form.rows[index].help = help;
+        if let Some(at) = form.shown.iter().position(|shown| *shown == index) {
+            form.model.set_row_data(at, form.view(index));
+        }
     }
 }
 

@@ -140,8 +140,9 @@ edit.
   name), **Choose layout…** (`host::open_layout_picker`), **Move and resize
   tiles…** (the grid editor on the layout on screen) and **Edit in
   settings.json** (same as the tray item). The first two close the settings
-  screen: they draw on the dashboard. Updates: `updates.autoCheck`,
-  `updates.autoInstall`. A value in the file that the screen has no choice
+  screen: they draw on the dashboard. Updates: **Check for updates** now
+  (the answer replaces the row's help, the screen stays open),
+  `updates.autoCheck`, `updates.autoInstall`. A value in the file that the screen has no choice
   for (a provider written by hand) is shown as it is and kept unless another
   one is picked. A custom widget's free-form options
   (`widgets["custom:<id>"]`) are not on the screen: manifests don't declare
