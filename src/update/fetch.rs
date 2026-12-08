@@ -16,6 +16,8 @@ const MAX_API: u64 = 2 * 1024 * 1024;
 const API_TIMEOUT: Duration = Duration::from_secs(20);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 pub const FOLDER: &str = "updates";
+/// Longer than any download may take (`DOWNLOAD_TIMEOUT`).
+const STALE_PART: Duration = Duration::from_secs(60 * 60);
 
 /// Where releases come from. Normal builds always ask GitHub over HTTPS;
 /// `test-hooks` builds honour `DWELL_UPDATE_URL` (and then allow plain
@@ -126,7 +128,15 @@ pub fn download(offer: &Offer, data_dir: &Path, progress: &dyn Fn(u64, u64)) -> 
     let dir = folder(data_dir);
     std::fs::create_dir_all(&dir).map_err(|error| format!("couldn't create {}: {error}", dir.display()))?;
     let name = format!("dwell-{}.exe", statement.version);
-    let (exe, part, sig) = (dir.join(&name), dir.join(format!("{name}.part")), dir.join(format!("{name}.sig")));
+    let (exe, sig) = (dir.join(&name), dir.join(format!("{name}.sig")));
+    // Already here and intact (the tray and `dwell update install` can both
+    // be asked for the same version): nothing to fetch.
+    if let Ok(statement) = verify_staged(&exe, &sig) {
+        return Ok(Staged { exe, sig, statement });
+    }
+    // A name of its own: two downloads of one version must not write, check
+    // and rename the same file under each other.
+    let part = dir.join(format!("{name}.{}.part", std::process::id()));
     let mut response = agent.get(&offer.exe_url).call().map_err(describe)?;
     // One byte over the signed size is already wrong; stop there.
     let mut reader = response.body_mut().with_config().limit(statement.size + 1).reader();
@@ -163,7 +173,15 @@ pub fn download(offer: &Offer, data_dir: &Path, progress: &dyn Fn(u64, u64)) -> 
     }
     std::fs::write(&sig, &sig_text).map_err(|error| format!("couldn't write {}: {error}", sig.display()))?;
     let _ = std::fs::remove_file(&exe);
-    std::fs::rename(&part, &exe).map_err(|error| format!("couldn't keep the download: {error}"))?;
+    if let Err(error) = std::fs::rename(&part, &exe) {
+        let _ = std::fs::remove_file(&part);
+        // Another download of the same version finished first and its file
+        // is in use; that copy is as good as this one.
+        return match verify_staged(&exe, &sig) {
+            Ok(statement) => Ok(Staged { exe, sig, statement }),
+            Err(_) => Err(format!("couldn't keep the download: {error}")),
+        };
+    }
     Ok(Staged { exe, sig, statement })
 }
 
@@ -224,7 +242,10 @@ pub fn prune(data_dir: &Path) {
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         let version = name.strip_prefix("dwell-").and_then(|rest| rest.split(".exe").next()).and_then(Version::parse);
-        if version.is_none_or(|version| version <= current) || name.ends_with(".part") {
+        // A fresh .part may be a download running in another process
+        // right now (`dwell update install`); only an abandoned one goes.
+        let abandoned = name.ends_with(".part") && entry.metadata().and_then(|meta| meta.modified()).ok().and_then(|at| at.elapsed().ok()).is_none_or(|age| age > STALE_PART);
+        if version.is_none_or(|version| version <= current) && !name.ends_with(".part") || abandoned {
             let _ = std::fs::remove_file(entry.path());
         }
     }
