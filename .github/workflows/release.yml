@@ -58,4 +58,11 @@ jobs:
             # tag the commit that was built, not whatever main is by then.
             gh release create $tag --draft --target $env:GITHUB_SHA --title "Dwell $tag" --notes "Unsigned build. Sign locally with scripts/release.ps1 -Exe, upload the .sig, then publish."
           }
+          # A release made with scripts/release.ps1 already holds the signed
+          # exe under the same name; replacing it would break its signature.
+          $assets = gh release view $tag --json assets --jq ".assets[].name"
+          if ($assets -match "\.exe\.sig$") {
+            Write-Host "Release $tag already has a signed exe; nothing uploaded."
+            exit 0
+          }
           gh release upload $tag (Get-ChildItem dist | ForEach-Object FullName) --clobber
