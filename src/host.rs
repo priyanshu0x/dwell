@@ -230,12 +230,18 @@ pub fn choose_layout(app: &Rc<App>, id: &str) {
 
 /// Next layout in tray-menu order, after the one on screen.
 pub fn cycle_layout(app: &Rc<App>) {
+    step_layout(app, false);
+}
+
+/// The layout after (or, with `back`, before) the one on screen, wrapping.
+pub fn step_layout(app: &Rc<App>, back: bool) {
     let next = {
         let config = app.config.borrow();
         let shown = app.shown_layout.borrow();
         let ids: Vec<&str> = config.layouts.iter().map(|entry| entry.layout.id.as_str()).collect();
         let at = ids.iter().position(|id| *id == shown.as_str()).unwrap_or(ids.len() - 1);
-        ids[(at + 1) % ids.len()].to_string()
+        let step = if back { ids.len() - 1 } else { 1 };
+        ids[(at + step) % ids.len()].to_string()
     };
     choose_layout(app, &next);
 }

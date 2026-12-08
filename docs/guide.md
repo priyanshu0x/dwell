@@ -140,6 +140,7 @@ front again like any other time.
 |---|---|
 | `Esc` | Hide the dashboard. In a text field, it leaves the field first; with a task open, it closes the task first. |
 | `V` | Show the next layout |
+| `Shift+V` | Show the previous layout |
 | `S` or `Ctrl+,`, or **SETTINGS** in the top right corner | Open the settings screen |
 | `Ctrl+R` | Refresh every widget now |
 | `Ctrl+X` or `Ctrl+Q` | Hide the dashboard |

@@ -97,7 +97,7 @@ to the repository root.
   layout on screen, the next scheduled change and a running pomodoro; a dot
   on the icon marks a running timer (white) or one waiting for you (amber).
 
-Keys while the dashboard is open: `Esc` hide, `V` next layout, `S` or
+Keys while the dashboard is open: `Esc` hide, `V` next layout (`Shift+V` previous), `S` or
 `Ctrl+,` settings, `Ctrl+R`
 refresh widgets, `Ctrl+X` / `Ctrl+Q` hide, `F1` or `?` help. Right-click also hides it. While a text field has focus (adding or
 editing a task) keys go to the field. `Esc` closes the innermost thing first:

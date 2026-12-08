@@ -869,6 +869,14 @@ fn wire_dashboard(app: &Rc<App>, ui: &Dashboard) {
         }
     };
     ui.global::<Host>().on_cycle_layout(cycle);
+    ui.global::<Host>().on_previous_layout({
+        let app = Rc::downgrade(app);
+        move || {
+            if let Some(app) = app.upgrade() {
+                host::step_layout(&app, true);
+            }
+        }
+    });
     ui.global::<HostApi>().on_return_focus({
         let ui = ui.as_weak();
         move || {
