@@ -24,7 +24,14 @@ pub const SPEC: WidgetSpec = WidgetSpec {
     // Reserved for the WeatherAPI.com provider, which isn't ported yet.
     secret_fields: &["weatherApiKey"],
     validate: super::accept_any,
+    // The city and units are shared settings, not this widget's.
+    settings: &[],
 };
+
+/// For the settings screen. Blocking: run it off the UI thread.
+pub fn knows_city(city: &str) -> Result<(), Option<String>> {
+    weather::knows_city(city)
+}
 
 /// Long enough that reopening the dashboard reuses the last reading.
 const WEATHER_TTL: Duration = Duration::from_secs(10 * 60);
@@ -193,7 +200,7 @@ impl Widget for TimeWeather {
             (None, Some(error)) if !cache.loading => view::Feed::Failed(error),
             _ => view::Feed::Loading,
         };
-        let weather = view::weather(feed);
+        let weather = view::weather(feed, settings.units);
         data.set_status(weather.status.into());
         data.set_weather(WeatherData {
             live: weather.live,
@@ -219,7 +226,7 @@ impl Widget for TimeWeather {
                 .report
                 .as_ref()
                 .filter(|_| !city.is_empty())
-                .map(|report| view::forecast(&report.days))
+                .map(|report| view::forecast(&report.days, settings.units))
                 .unwrap_or_default()
                 .into_iter()
                 .map(|day| ForecastDay {

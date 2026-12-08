@@ -43,6 +43,19 @@ fn geocode(agent: &ureq::Agent, city: &str) -> Result<Location, String> {
     parse_geocode(city, &get(agent, &geocode_url(city))?)
 }
 
+/// Whether the place search knows `city`. `Err(None)` when it couldn't be
+/// asked (offline), `Err(Some(message))` when it has no such place.
+pub fn knows(agent: &ureq::Agent, city: &str) -> Result<(), Option<String>> {
+    let body = get(agent, &geocode_url(city)).map_err(|_| None)?;
+    match parse_geocode(city, &body) {
+        Ok(_) => Ok(()),
+        Err(message) if message.starts_with(NO_PLACE) => Err(Some(message)),
+        Err(_) => Err(None),
+    }
+}
+
+const NO_PLACE: &str = "No place called";
+
 fn geocode_url(city: &str) -> String {
     format!(
         "https://geocoding-api.open-meteo.com/v1/search?name={}&count=1&language=en&format=json",
@@ -65,7 +78,7 @@ fn parse_geocode(city: &str, body: &str) -> Result<Location, String> {
     let doc: GeoResponse =
         serde_json::from_str(body).map_err(|err| format!("Open-Meteo sent an unreadable place search: {err}"))?;
     // No match omits `results` entirely rather than sending an empty list.
-    let hit = doc.results.into_iter().next().ok_or_else(|| format!("No place called \"{}\"", city.trim()))?;
+    let hit = doc.results.into_iter().next().ok_or_else(|| format!("{NO_PLACE} \"{}\"", city.trim()))?;
     Ok(Location { query: city.to_string(), latitude: hit.latitude, longitude: hit.longitude })
 }
 

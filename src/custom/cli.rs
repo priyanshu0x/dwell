@@ -53,7 +53,7 @@ dwell widget - write and check custom widgets
   --out <file>  write the output to a file (UTF-8) instead of standard output
   --json        machine-readable output (non-ASCII escaped)
 Exit codes: 0 ok, 1 problems found, 2 usage error.
-Docs: docs/custom-widgets.md
+Docs: docs/custom-widgets.md in https://github.com/priyanshu0x/dwell
 ";
 
 #[derive(Default)]

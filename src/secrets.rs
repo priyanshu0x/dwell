@@ -13,7 +13,6 @@ pub trait SecretStore {
     fn get(&self, id: &str) -> Result<Option<String>, String>;
     fn set(&self, id: &str, value: &str) -> Result<(), String>;
     /// Deleting a missing secret is not an error.
-    #[allow(dead_code, reason = "for the settings UI and widgets that drop a credential")]
     fn delete(&self, id: &str) -> Result<(), String>;
 }
 

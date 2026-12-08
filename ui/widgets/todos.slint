@@ -39,7 +39,7 @@ export struct TodoCell {
 export struct TodoNotice {
     title: string,
     body: string,
-    // Button labels ("" for none) and what they do: 1 retry · 2 open settings.json
+    // Button labels ("" for none) and what they do: 1 retry · 2 open settings
     action: string,
     action-id: int,
     second: string,
@@ -704,7 +704,7 @@ component NoticeBody inherits VerticalLayout {
     }
     function run(action: int) {
         if (action == 2) {
-            HostApi.open-settings();
+            HostApi.settings();
         } else {
             TodosView.act(action);
         }

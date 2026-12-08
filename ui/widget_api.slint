@@ -56,8 +56,10 @@ export global HostApi {
     // V, F1, Ctrl+R). Call it when a widget closes a focused Field.
     callback return-focus();
     // Hides the dashboard and opens settings.json in the user's editor, for
-    // "fix it in settings" buttons.
+    // fixes the settings screen doesn't offer.
     callback open-settings();
+    // Opens the settings screen, for "fix it in settings" buttons.
+    callback settings();
 }
 
 export component Mono inherits Text {

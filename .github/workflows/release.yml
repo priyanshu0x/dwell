@@ -2,8 +2,6 @@
 # GitHub release. Signing is deliberately not done here: the signing key
 # stays on the owner's machine (scripts/release.ps1 -Exe <downloaded exe>),
 # and Dwell refuses any update without a valid signature.
-#
-# UNTESTED: written without being run. Check the first run's logs.
 name: release
 
 on:

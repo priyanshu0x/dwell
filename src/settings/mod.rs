@@ -2,6 +2,7 @@
 //! the app runs on. Storage is in `store`, the one-time import from the
 //! Kotlin app in `migrate`.
 
+pub mod form;
 pub mod migrate;
 pub mod store;
 
@@ -28,6 +29,8 @@ pub struct Settings {
     pub version: u32,
     /// Shared by every widget that needs a place (weather, time zone label).
     pub location: Location,
+    /// Shared by every widget that shows a temperature, speed or distance.
+    pub units: Units,
     pub clock: Clock,
     pub idle: Idle,
     pub tray_icon: bool,
@@ -104,6 +107,15 @@ pub struct Location {
     pub city: String,
 }
 
+/// Metric: °C, km/h, km. Imperial: °F, mph, miles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Units {
+    #[default]
+    Metric,
+    Imperial,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Clock {
@@ -133,6 +145,7 @@ impl Default for Settings {
         Settings {
             version: CURRENT_VERSION,
             location: Location::default(),
+            units: Units::Metric,
             clock: Clock::default(),
             idle: Idle::default(),
             tray_icon: true,
@@ -337,6 +350,13 @@ mod tests {
         assert!(parsed.updates.auto_check && !parsed.updates.auto_install && !parsed.updates.prerelease);
         assert!(!serde_json::to_string(&parsed).unwrap().contains("updates"), "defaults aren't written");
         assert!(settings(json!({ "updates": { "autoInstall": true } })).updates.auto_install);
+    }
+
+    #[test]
+    fn units_are_metric_unless_asked_and_a_typo_is_an_error() {
+        assert_eq!(settings(json!({})).units, Units::Metric);
+        assert_eq!(settings(json!({ "units": "imperial" })).units, Units::Imperial);
+        assert!(serde_json::from_value::<Settings>(json!({ "units": "freedom" })).is_err());
     }
 
     #[test]

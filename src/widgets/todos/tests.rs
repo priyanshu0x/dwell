@@ -370,7 +370,7 @@ fn expired_undo_drops_closed_todoist_tasks() {
 #[test]
 fn notices_name_the_fix() {
     let no_token = notice(&Blocker::NoToken { dev: false });
-    assert!(no_token.body.contains("apiToken"));
+    assert!(no_token.body.contains("Todoist token"));
     assert_eq!(no_token.action_id, ACTION_SETTINGS);
     assert!(notice(&Blocker::NoToken { dev: true }).body.contains("--dev"));
     assert_eq!(notice(&Blocker::Unreachable("x".into())).action_id, ACTION_RETRY);

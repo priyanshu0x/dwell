@@ -15,7 +15,8 @@ dwell update - check for and install new versions of Dwell
       Download, verify and install it. A running Dwell installs it itself
       (when the dashboard is hidden and no focus round runs) and restarts.
 
-  Release tools (for whoever publishes Dwell; see docs/updates.md):
+  Release tools (for whoever publishes Dwell; see docs/updates.md in
+  https://github.com/priyanshu0x/dwell):
   dwell update keygen --out <private key file>
   dwell update sign --key <private key file> --version <x.y.z> <exe> [--out <exe>.sig]
   dwell update verify <exe> <sig> [--pubkey <base64>]

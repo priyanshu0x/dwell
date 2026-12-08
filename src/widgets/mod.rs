@@ -42,6 +42,40 @@ pub struct WidgetSpec {
     /// Problems make settings.json invalid like any other mistake in it (the
     /// banner lists them and the last valid settings stay in use).
     pub validate: fn(&Map<String, Value>) -> Vec<String>,
+    /// The fields of the slice the settings screen offers, in order. Fields
+    /// not listed stay editable in settings.json only.
+    pub settings: &'static [SettingField],
+}
+
+/// How the settings screen edits one field of a widget's slice.
+#[derive(Debug)]
+pub enum FieldKind {
+    /// A string stored as typed (trimmed); empty removes the field.
+    Text,
+    /// One of `secret_fields`: typed once, stored in the secret store, shown
+    /// afterwards only as "saved".
+    Secret,
+    /// `(value, label)` pairs; the first is what an absent field means.
+    Choice(&'static [(&'static str, &'static str)]),
+}
+
+#[derive(Debug)]
+pub struct SettingField {
+    /// The key in `widgets.<id>`.
+    pub key: &'static str,
+    pub label: &'static str,
+    pub kind: FieldKind,
+    pub placeholder: &'static str,
+    /// One line under the field: where to find the value, what it is for.
+    pub help: &'static str,
+    /// Checks a typed value before anything is saved; the message says what
+    /// is wrong and how to fix it. Not called for an empty value.
+    pub check: fn(&str) -> Result<(), String>,
+}
+
+/// For fields with nothing to check before saving.
+pub fn any_text(_: &str) -> Result<(), String> {
+    Ok(())
 }
 
 /// For widgets whose slice has nothing worth refusing.
@@ -239,6 +273,10 @@ pub trait Widget {
 
     /// One of this widget's tray items was chosen.
     fn tray_action(&mut self, _id: &str, _env: &Env) {}
+
+    /// The settings screen replaced one of this widget's secrets. The slice
+    /// still holds the same reference, so nothing else tells the widget.
+    fn secrets_changed(&mut self) {}
 
     /// What a restart now would interrupt ("the focus round"), if anything.
     /// An update waits until this is `None`.

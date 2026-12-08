@@ -1,5 +1,9 @@
 # Updates
 
+**Who this is for:** anyone who wants to know how updates are found,
+checked and installed, and the owner publishing a release. The short
+version for users is in the guide: [Updates](guide.md#updates).
+
 Dwell updates itself from this project's GitHub releases
 (`priyanshu0x/dwell`, named once, in `src/update/github.rs`). A new version
 is offered in the tray; one click downloads it, checks its signature,
@@ -98,9 +102,12 @@ The Ed25519 code is [`ed25519-compact`](https://crates.io/crates/ed25519-compact
 from Windows' `BCryptGenRandom`). SHA-256 is Windows' CNG, already used for
 custom widget fingerprints. Size effect: see the README.
 
-**Until the owner adds a key, a build trusts no key**: *Check for updates…*
-says "Updates are not configured in this build", no request is made, and
-nothing can be installed.
+Builds from this repository trust the owner's release key (added on
+2026-12-08). A build whose `TRUSTED_KEYS` is empty (an older build, or a
+fork that removed it) trusts no key: *Check for updates…* says "Updates are
+not configured in this build", no request is made, and nothing can be
+installed. Until the first release is published, a check says "no published
+release found (HTTP 404)".
 
 ## Installing, restarting, rolling back
 
@@ -181,7 +188,7 @@ Each release:
 3. Create the GitHub release for the tag, upload the exe, the `.sig` and
    `SHA256SUMS.txt`, paste the notes (main change first), publish.
 
-`.github/workflows/release.yml` (untested) builds the exe on a tag push and
+`.github/workflows/release.yml` builds the exe on a tag push and
 attaches it, unsigned, to a draft release. To use it: download that exe,
 `.\scripts\release.ps1 -Exe <it>`, upload the `.sig` (and the signed
 script's SHA256SUMS), publish. Signing stays on your machine.
