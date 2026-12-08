@@ -22,7 +22,7 @@ const KEY_HEADER: &str = "dwell-update-signing-key-v1";
 /// Public keys whose signatures this build accepts (base64, 32 bytes).
 /// Empty until the owner runs `scripts/release.ps1 -Keygen` and pastes the
 /// printed key here; until then updates say they are not configured.
-pub const TRUSTED_KEYS: &[&str] = &[];
+pub const TRUSTED_KEYS: &[&str] = &["LTnYEzZqZQOVgScYE5Q4o7JHAHMDzancmkfH+24CzaI="];
 
 pub fn trusted_keys() -> Vec<PublicKey> {
     #[allow(unused_mut)]
