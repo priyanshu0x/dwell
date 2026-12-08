@@ -179,6 +179,8 @@ pub struct App {
     /// Set once the dashboard has auto-opened for the current idle stretch,
     /// so dismissing it doesn't immediately reopen it.
     idle_handled: Cell<bool>,
+    /// Seconds the dashboard has been covered by another app on its screen.
+    covered_secs: Cell<u32>,
     ticks: Cell<u32>,
     /// The previous beat's monotonic readings (with sleep, without).
     beat_clocks: Cell<Option<(Duration, Duration)>>,
@@ -333,6 +335,7 @@ fn run_app(launch: Launch) -> Result<u32, slint::PlatformError> {
         visible: Cell::new(false),
         tray: RefCell::new(None),
         idle_handled: Cell::new(false),
+        covered_secs: Cell::new(0),
         ticks: Cell::new(0),
         beat_clocks: Cell::new(None),
         alerts: RefCell::new(alerts::Queue::default()),
@@ -376,6 +379,8 @@ fn run_app(launch: Launch) -> Result<u32, slint::PlatformError> {
         );
         win::spawn_show_hotkey(|| on_ui_thread(show_dashboard), |registered| on_ui_thread(move |app| hotkey_result(app, registered)));
         win::spawn_show_listener(|| on_ui_thread(show_dashboard));
+        // Other apps can come in front of the dashboard (Alt+Tab and the rest).
+        win::spawn_foreground_watch(WINDOW_TITLE);
         win::spawn_update_listener(|| {
             on_ui_thread(|app| {
                 app.updater.borrow_mut().adopt_staged();
@@ -582,6 +587,7 @@ fn tick(app: &Rc<App>) {
     if app.keeps_running() {
         recovery::crumb::beat();
         watch_idle(app);
+        hide_covered_dashboard(app);
         update_tick(app);
     }
     #[cfg(feature = "test-hooks")]
@@ -615,18 +621,18 @@ fn test_invoke(app: &Rc<App>, invocation: &str) {
                 ui.invoke_dismiss();
             }
         }
-        ("try-again", _) => host::recovery_action(app, arg.trim(), 1),
-        // A custom tile's button: `tile-act <tile index> <action>` (1 retry, 3 allow).
-        ("tile-act", _) => {
-            let mut numbers = arg.split_whitespace().filter_map(|word| word.parse::<i32>().ok());
-            if let (Some(tile), Some(action), Some(ui)) = (numbers.next(), numbers.next(), app.dashboard()) {
-                ui.global::<CustomView>().invoke_act(tile, action);
         // As a tile's gear does: `settings [widget id]`, then `settings-tab <n>`.
         ("settings", _) => settings_ui::open_at(app, arg.trim()),
         ("settings-tab", _) => settings_ui::show_tab(app, arg.trim().parse().unwrap_or(0)),
         ("settings-save", _) => settings_ui::save(app),
         // Lets the idle auto-show fire again without real input in between.
         ("forget-idle", _) => app.idle_handled.set(false),
+        ("try-again", _) => host::recovery_action(app, arg.trim(), 1),
+        // A custom tile's button: `tile-act <tile index> <action>` (1 retry, 3 allow).
+        ("tile-act", _) => {
+            let mut numbers = arg.split_whitespace().filter_map(|word| word.parse::<i32>().ok());
+            if let (Some(tile), Some(action), Some(ui)) = (numbers.next(), numbers.next(), app.dashboard()) {
+                ui.global::<CustomView>().invoke_act(tile, action);
             }
         }
         _ => {}
@@ -672,7 +678,16 @@ fn watch_idle(app: &Rc<App>) {
         app.idle_handled.set(false);
         return;
     }
-    if app.idle_handled.get() || app.visible.get() {
+    // While nobody is at the machine a shown dashboard is the front window,
+    // every tick: whatever took the keyboard from it (a window that opened
+    // by itself, a show that Windows refused the foreground) would otherwise
+    // get the first keys of whoever comes back. Nobody is there to have
+    // switched away on purpose.
+    if app.visible.get() {
+        if !dashboard_left_behind(app) {
+            return;
+        }
+    } else if app.idle_handled.get() {
         return;
     }
     // Safe mode after crashes with the dashboard up and no known cause.
@@ -688,10 +703,36 @@ fn watch_idle(app: &Rc<App>) {
     show_dashboard(app);
 }
 
+/// Shown, but another app was brought in front of it (`win::spawn_foreground_watch`).
+fn dashboard_left_behind(app: &Rc<App>) -> bool {
+    app.visible.get() && app.keeps_running() && !win::own_window_is_foreground(WINDOW_TITLE)
+}
+
+/// How long a dashboard may sit unseen behind an app on its own screen
+/// before it is hidden: it still polls its widgets and holds back updates.
+/// Long enough to look something up and come back. On another screen it is
+/// in view and stays.
+const COVERED_HIDE_SECS: u32 = 60;
+
+fn hide_covered_dashboard(app: &Rc<App>) {
+    // Open settings stay: what was typed would be lost with the dashboard.
+    let covered = app.visible.get() && app.keeps_running() && app.form.borrow().is_none() && win::own_window_covered(WINDOW_TITLE);
+    app.covered_secs.set(if covered { app.covered_secs.get() + 1 } else { 0 });
+    if app.covered_secs.get() >= COVERED_HIDE_SECS {
+        app.covered_secs.set(0);
+        if let Some(ui) = app.dashboard() {
+            ui.invoke_dismiss();
+        }
+    }
+}
+
 fn show_dashboard(app: &Rc<App>) {
     host::reload_settings_if_changed(app);
 
     if app.visible.get() {
+        if app.keeps_running() {
+            win::raise_own_window(WINDOW_TITLE);
+        }
         win::focus_own_window(WINDOW_TITLE);
         return;
     }
@@ -728,6 +769,9 @@ fn show_dashboard(app: &Rc<App>) {
         ui.invoke_present();
         win::set_own_window_shown(WINDOW_TITLE, true);
     }
+    if app.keeps_running() {
+        win::raise_own_window(WINDOW_TITLE);
+    }
     win::focus_own_window(WINDOW_TITLE);
     // The real window size is only known once the window is mapped.
     Timer::single_shot(Duration::from_millis(30), {
@@ -738,7 +782,37 @@ fn show_dashboard(app: &Rc<App>) {
                 win::cap_own_window_size(WINDOW_TITLE);
                 fit_to_window(&app);
                 win::focus_own_window(WINDOW_TITLE);
+                confirm_front(&app, 0);
             }
+        }
+    });
+}
+
+/// Checks after a show that the dashboard really got the keyboard, and asks
+/// again if not: Windows can refuse the foreground, or hand it back to the
+/// app that had it, a moment after saying yes. It stops at the first check
+/// that finds the dashboard in front, so a switch away after that is the
+/// user's and is left alone.
+fn confirm_front(app: &Rc<App>, attempt: usize) {
+    const AFTER_MS: [u64; 4] = [120, 300, 600, 1000];
+    let Some(delay) = AFTER_MS.get(attempt) else {
+        return;
+    };
+    if !app.keeps_running() {
+        return;
+    }
+    Timer::single_shot(Duration::from_millis(*delay), {
+        let app = Rc::downgrade(app);
+        move || {
+            let Some(app) = app.upgrade() else {
+                return;
+            };
+            if !app.visible.get() || win::own_window_has_keyboard(WINDOW_TITLE) {
+                return;
+            }
+            win::raise_own_window(WINDOW_TITLE);
+            win::focus_own_window(WINDOW_TITLE);
+            confirm_front(&app, attempt + 1);
         }
     });
 }

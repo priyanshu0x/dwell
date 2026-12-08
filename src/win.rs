@@ -157,7 +157,7 @@ pub fn pointer_monitor_bounds() -> Option<(i32, i32, u32, u32)> {
 /// goes to the app behind it, so each refusal is followed by a stronger way.
 pub fn focus_own_window(title: &str) {
     use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SendInput, SetFocus, INPUT, INPUT_MOUSE};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SendInput, SetFocus, INPUT, INPUT_MOUSE};
     use windows_sys::Win32::UI::WindowsAndMessaging::{BringWindowToTop, IsHungAppWindow};
 
     let hwnd = own_window(title);
@@ -166,6 +166,11 @@ pub fn focus_own_window(title: &str) {
     }
     unsafe {
         if GetForegroundWindow() == hwnd {
+            // In front, yet the keys may still go nowhere: the focus inside
+            // the thread can be left unset by an activation from outside.
+            if GetFocus() != hwnd {
+                SetFocus(hwnd);
+            }
             return;
         }
         SetForegroundWindow(hwnd);
@@ -214,6 +219,134 @@ pub fn set_own_window_shown(title: &str, shown: bool) {
 
 fn own_window(title: &str) -> HWND {
     find_own_window(title, false)
+}
+
+fn class_of(hwnd: HWND) -> String {
+    let mut class = [0u16; 64];
+    let len = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) }.max(0) as usize;
+    String::from_utf16_lossy(&class[..len])
+}
+
+/// The desktop and the taskbar: in front without covering anything.
+fn is_shell(hwnd: HWND) -> bool {
+    matches!(class_of(hwnd).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+}
+
+fn is_topmost(hwnd: HWND) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongW, GWL_EXSTYLE, WS_EX_TOPMOST};
+    unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 }
+}
+
+fn set_topmost(hwnd: HWND, after: HWND) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE};
+    // Async: the watch thread must not wait on a busy UI thread.
+    unsafe { SetWindowPos(hwnd, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS) };
+}
+
+/// Puts the dashboard back above everything; every show does it, because
+/// `yield_to_foreground` may have taken that away.
+pub fn raise_own_window(title: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::HWND_TOPMOST;
+    let hwnd = own_window(title);
+    if !hwnd.is_null() {
+        set_topmost(hwnd, HWND_TOPMOST);
+    }
+}
+
+pub fn own_window_is_foreground(title: &str) -> bool {
+    let hwnd = own_window(title);
+    !hwnd.is_null() && unsafe { GetForegroundWindow() } == hwnd
+}
+
+/// Foreground, and the keyboard focus inside the UI thread is on the window
+/// too: being the foreground window alone does not deliver keys to it.
+pub fn own_window_has_keyboard(title: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetGUIThreadInfo, GUITHREADINFO};
+    let hwnd = own_window(title);
+    if hwnd.is_null() || unsafe { GetForegroundWindow() } != hwnd {
+        return false;
+    }
+    unsafe {
+        let mut info: GUITHREADINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+        let thread = GetWindowThreadProcessId(hwnd, null_mut());
+        // Fails open: without the answer, the foreground is what we know.
+        GetGUIThreadInfo(thread, &mut info) == 0 || info.hwndFocus == hwnd
+    }
+}
+
+/// True when another app's window is in front on the dashboard's own
+/// monitor: the dashboard is shown but nobody can see it.
+pub fn own_window_covered(title: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    let hwnd = own_window(title);
+    unsafe {
+        let front = GetForegroundWindow();
+        if hwnd.is_null() || front.is_null() || front == hwnd || IsWindowVisible(hwnd) == 0 || is_shell(front) {
+            return false;
+        }
+        MonitorFromWindow(front, MONITOR_DEFAULTTONEAREST) == MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+    }
+}
+
+/// The dashboard is always on top so nothing draws over it, which also kept
+/// it over an app the user switched to (Alt+Tab, the Windows key, a click on
+/// another screen, a notification). So it is on top only while it is the
+/// foreground window: when another window takes the foreground it drops
+/// behind that one, and it is on top again when it gets the foreground back.
+fn yield_to_foreground(title: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindowVisible, HWND_NOTOPMOST, HWND_TOPMOST};
+    let hwnd = own_window(title);
+    unsafe {
+        let front = GetForegroundWindow();
+        if hwnd.is_null() || front.is_null() || IsWindowVisible(hwnd) == 0 {
+            return;
+        }
+        if front == hwnd {
+            set_topmost(hwnd, HWND_TOPMOST);
+            return;
+        }
+        if !is_topmost(hwnd) {
+            return;
+        }
+        // No longer topmost puts it at the head of the ordinary windows,
+        // still over the app that just came forward: go behind that one.
+        // Not behind the desktop (that is behind everything), nor "behind"
+        // a topmost window (that would make this one topmost again).
+        set_topmost(hwnd, HWND_NOTOPMOST);
+        if !is_shell(front) && !is_topmost(front) {
+            set_topmost(hwnd, front);
+        }
+    }
+}
+
+/// Runs `yield_to_foreground` for the window called `title` on every change
+/// of the foreground window, from a thread of its own (the hook needs a
+/// message loop).
+pub fn spawn_foreground_watch(title: &'static str) {
+    use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT};
+    static WATCHED: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+    unsafe extern "system" fn changed(_hook: HWINEVENTHOOK, _event: u32, _hwnd: HWND, _object: i32, _child: i32, _thread: u32, _time: u32) {
+        if let Some(title) = WATCHED.get() {
+            yield_to_foreground(title);
+        }
+    }
+
+    if WATCHED.set(title).is_err() {
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("dwell-foreground".into()).spawn(|| unsafe {
+        let hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, null_mut(), Some(changed), 0, 0, WINEVENT_OUTOFCONTEXT);
+        if hook.is_null() {
+            return;
+        }
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {}
+    });
+    // Without the thread the dashboard simply stays on top, as it used to.
+    drop(spawned);
 }
 
 /// A top-level window of this process whose title (or class) is `name`.
@@ -312,13 +445,24 @@ const INSTANCE_MUTEX: &str = "Local\\DwellRs.Instance";
 const SHOW_EVENT: &str = "Local\\DwellRs.Show";
 const UPDATE_EVENT: &str = "Local\\DwellRs.Update";
 
+/// The name as this build uses it. An end-to-end test daemon gets names of
+/// its own (`DWELL_TEST_INSTANCE`), so it can run beside the user's real one
+/// instead of that one being stopped for the test.
+fn instance_name(name: &str) -> Vec<u16> {
+    #[cfg(feature = "test-hooks")]
+    if let Some(suffix) = std::env::var("DWELL_TEST_INSTANCE").ok().filter(|suffix| !suffix.is_empty()) {
+        return wide(&format!("{name}.{suffix}"));
+    }
+    wide(name)
+}
+
 /// Claims the single-instance mutex. False when another instance already
 /// holds it. The handle is deliberately leaked: the OS releases it when the
 /// process exits, however it exits.
 pub fn claim_single_instance() -> bool {
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
     use windows_sys::Win32::System::Threading::CreateMutexW;
-    let name = wide(INSTANCE_MUTEX);
+    let name = instance_name(INSTANCE_MUTEX);
     unsafe {
         let handle = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
         // Without a mutex we can't tell; running is better than refusing to start.
@@ -330,7 +474,7 @@ pub fn claim_single_instance() -> bool {
 pub fn daemon_running() -> bool {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
-    let name = wide(INSTANCE_MUTEX);
+    let name = instance_name(INSTANCE_MUTEX);
     unsafe {
         let handle = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr());
         if handle.is_null() {
@@ -346,7 +490,7 @@ pub fn daemon_running() -> bool {
 /// before the first has started listening.
 fn named_event(name: &str) -> windows_sys::Win32::Foundation::HANDLE {
     use windows_sys::Win32::System::Threading::CreateEventW;
-    let name = wide(name);
+    let name = instance_name(name);
     unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) }
 }
 
