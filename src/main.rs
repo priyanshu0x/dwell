@@ -291,6 +291,18 @@ fn run_app(launch: Launch) -> Result<u32, slint::PlatformError> {
         if app.config.borrow().settings.tray_icon || app.launch.mode == LaunchMode::Show {
             tray::install(&app)?;
         }
+        // Logoff or shutdown: quit as from the tray, so the pomodoro timer
+        // and the rest are saved and the supervisor doesn't restart us.
+        win::spawn_session_end_watch(
+            || {
+                on_ui_thread(|app| {
+                    recovery::crumb::quitting();
+                    app.exit_code.set(recovery::policy::code::QUIT);
+                    let _ = slint::quit_event_loop();
+                })
+            },
+            Duration::from_secs(4),
+        );
         win::spawn_show_hotkey(|| on_ui_thread(show_dashboard));
         win::spawn_show_listener(|| on_ui_thread(show_dashboard));
         win::spawn_update_listener(|| {
@@ -491,6 +503,8 @@ fn test_invoke(app: &Rc<App>, invocation: &str) {
         ("check-updates", Some(tray)) => tray.invoke_check_updates(),
         ("update", Some(tray)) => tray.invoke_update(),
         ("leave-safe-mode", Some(tray)) => tray.invoke_leave_safe_mode(),
+        ("open-widgets-folder", Some(tray)) => tray.invoke_open_widgets_folder(),
+        ("open-crash-log", Some(tray)) => tray.invoke_open_crash_log(),
         ("show", _) => show_dashboard(app),
         ("hide", _) => {
             if let Some(ui) = app.dashboard() {
@@ -498,6 +512,13 @@ fn test_invoke(app: &Rc<App>, invocation: &str) {
             }
         }
         ("try-again", _) => host::recovery_action(app, arg.trim(), 1),
+        // A custom tile's button: `tile-act <tile index> <action>` (1 retry, 3 allow).
+        ("tile-act", _) => {
+            let mut numbers = arg.split_whitespace().filter_map(|word| word.parse::<i32>().ok());
+            if let (Some(tile), Some(action), Some(ui)) = (numbers.next(), numbers.next(), app.dashboard()) {
+                ui.global::<CustomView>().invoke_act(tile, action);
+            }
+        }
         _ => {}
     }
 }

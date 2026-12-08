@@ -65,6 +65,10 @@ pub fn fault_reporters() -> Vec<(u32, u32)> {
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
     const NAMES: [&str; 4] = ["werfault.exe", "werfaultsecure.exe", "vsjitdebugger.exe", "dwwin.exe"];
     let mut found = Vec::new();
+    #[cfg(feature = "test-hooks")]
+    let stand_in = super::testhooks::reporter_name();
+    #[cfg(not(feature = "test-hooks"))]
+    let stand_in: Option<String> = None;
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snapshot == INVALID_HANDLE_VALUE {
@@ -76,7 +80,7 @@ pub fn fault_reporters() -> Vec<(u32, u32)> {
         while more {
             let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
             let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase();
-            if NAMES.contains(&name.as_str()) {
+            if NAMES.contains(&name.as_str()) || stand_in.as_deref() == Some(name.as_str()) {
                 found.push((entry.th32ProcessID, entry.th32ParentProcessID));
             }
             more = Process32NextW(snapshot, &mut entry) != 0;

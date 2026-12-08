@@ -819,7 +819,11 @@ fn start_run(widget: &mut WidgetRt, manifest: &Manifest, context: &Context) {
         Source::Script { run, .. } => {
             let job = super::script_job(&widget.installed.dir, manifest, run, run_context(widget, manifest, context, None), context.hour24);
             script_started(widget, context);
+            #[cfg(feature = "test-hooks")]
+            let id = widget.id().to_string();
             std::thread::spawn(move || {
+                #[cfg(feature = "test-hooks")]
+                crate::recovery::testhooks::maybe_crash_in_script(&id);
                 let outcome = script::run(job);
                 let result = outcome.result.map_err(|failure| (failure.short(), failure.fix));
                 if let Ok(mut slot) = slot.lock() {

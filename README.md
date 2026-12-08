@@ -19,11 +19,11 @@ the same Windows 11 laptop (1920x1200, release builds):
 
 | | Kotlin (JVM) | Rust |
 |---|---|---|
-| Memory, hidden in the tray | 472 MB | 24-37 MB |
-| Memory, dashboard visible | ~550 MB | 33 MB |
+| Memory, hidden in the tray | 472 MB | supervisor + daemon: 5.4 MB private, 38 MB working set (most of it the exe's pages, shared by the two); after the first show 16 MB private, 53 MB working set (the window is kept) |
+| Memory, dashboard visible | ~550 MB | supervisor + daemon: 16.5 MB private, 53 MB working set |
 | CPU, hidden | — | under 1% of one core |
 | Hotkey to first paint | — | ~0.2-0.3 s |
-| Shipped size | bundled JVM runtime image | one exe (19.8 MB with the runtime Slint compiler and the Rhai script engine for custom widgets; 12.4 MB without either) |
+| Shipped size | bundled JVM runtime image | one exe (20.4 MB with the runtime Slint compiler and the Rhai script engine for custom widgets; 12.4 MB without either) |
 
 The Kotlin column measures the full app with every widget; the Rust column
 was measured with the time + weather widget only, so the gap will narrow

@@ -356,6 +356,61 @@ pub fn spawn_process_watch(pid: u32, on_exit: impl FnOnce() + Send + 'static) {
     drop(spawned);
 }
 
+/// Calls `on_end` (on a thread of its own) when Windows ends the session:
+/// logoff, shutdown or restart. Windows may end the process at any moment
+/// after WM_ENDSESSION returns, so the handler then waits up to `grace` for
+/// `on_end`'s work (saving, quitting) to end the process first.
+pub fn spawn_session_end_watch(on_end: impl Fn() + Send + Sync + 'static, grace: std::time::Duration) {
+    use std::sync::OnceLock;
+    use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, RegisterClassW, TranslateMessage, WM_ENDSESSION, WM_QUERYENDSESSION, WNDCLASSW, WS_OVERLAPPED,
+    };
+    type Handler = (Box<dyn Fn() + Send + Sync>, std::time::Duration);
+    static HANDLER: OnceLock<Handler> = OnceLock::new();
+    if HANDLER.set((Box::new(on_end), grace)).is_err() {
+        return;
+    }
+
+    unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        match msg {
+            WM_QUERYENDSESSION => 1,
+            // wparam 0: the session end was cancelled.
+            WM_ENDSESSION if wparam != 0 => {
+                if let Some((on_end, grace)) = HANDLER.get() {
+                    on_end();
+                    std::thread::sleep(*grace);
+                }
+                0
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+
+    let spawned = std::thread::Builder::new().name("dwell-session-end".into()).spawn(|| unsafe {
+        // A hidden top-level window: message-only windows aren't told
+        // about the session ending.
+        let class = wide("DwellSessionEnd");
+        let instance = GetModuleHandleW(std::ptr::null());
+        let mut wc: WNDCLASSW = std::mem::zeroed();
+        wc.lpfnWndProc = Some(proc);
+        wc.hInstance = instance;
+        wc.lpszClassName = class.as_ptr();
+        RegisterClassW(&wc);
+        let hwnd = CreateWindowExW(0, class.as_ptr(), class.as_ptr(), WS_OVERLAPPED, 0, 0, 0, 0, null_mut(), null_mut(), instance, std::ptr::null());
+        if hwnd.is_null() {
+            return;
+        }
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    });
+    drop(spawned);
+}
+
 /// Whether the internet looks reachable, from Windows' own connectivity
 /// hint (no request sent). Unknown counts as reachable.
 pub fn network_reachable() -> bool {
@@ -376,11 +431,13 @@ pub fn network_reachable() -> bool {
 }
 
 /// A plain message box, on its own thread so the caller isn't held up.
+/// Topmost: shown by a background process (the supervisor), it otherwise
+/// opened behind the active window, where it was easy to miss for good.
 pub fn message_box(title: &str, text: &str, wait: bool) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONWARNING;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_SETFOREGROUND, MB_TOPMOST};
     let (title, text) = (wide(title), wide(text));
     let show = move || unsafe {
-        MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONWARNING);
+        MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND);
     };
     if wait {
         show();
@@ -576,5 +633,42 @@ mod tests {
         assert_eq!(clamp_window_size(1400, 33_000), (1400, MAX_WINDOW_SIDE));
         assert_eq!(clamp_window_size(1_000_000, 65_535), (MAX_WINDOW_SIDE, MAX_WINDOW_SIDE));
         assert!(MAX_WINDOW_SIDE < i16::MAX as i32);
+    }
+
+    #[test]
+    fn the_session_end_watch_acts_only_when_the_session_really_ends() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SendMessageW, WM_ENDSESSION, WM_QUERYENDSESSION};
+        static CALLS: AtomicU32 = AtomicU32::new(0);
+        spawn_session_end_watch(|| { CALLS.fetch_add(1, Ordering::SeqCst); }, std::time::Duration::ZERO);
+
+        unsafe extern "system" fn find(hwnd: HWND, found: LPARAM) -> BOOL {
+            let mut pid = 0;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            let mut class = [0u16; 32];
+            let len = GetClassNameW(hwnd, class.as_mut_ptr(), 32) as usize;
+            if pid == GetCurrentProcessId() && String::from_utf16_lossy(&class[..len]) == "DwellSessionEnd" {
+                *(found as *mut HWND) = hwnd;
+                return 0;
+            }
+            1
+        }
+        let mut hwnd: HWND = null_mut();
+        for _ in 0..100 {
+            unsafe { EnumWindows(Some(find), &mut hwnd as *mut HWND as LPARAM) };
+            if !hwnd.is_null() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!hwnd.is_null(), "no session-end window");
+        unsafe {
+            assert_eq!(SendMessageW(hwnd, WM_QUERYENDSESSION, 0, 0), 1, "must never veto a logoff");
+            // A cancelled logoff changes nothing.
+            SendMessageW(hwnd, WM_ENDSESSION, 0, 0);
+            assert_eq!(CALLS.load(Ordering::SeqCst), 0);
+            SendMessageW(hwnd, WM_ENDSESSION, 1, 0);
+        }
+        assert_eq!(CALLS.load(Ordering::SeqCst), 1);
     }
 }
