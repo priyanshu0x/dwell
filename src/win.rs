@@ -146,11 +146,57 @@ pub fn pointer_monitor_bounds() -> Option<(i32, i32, u32, u32)> {
     }
 }
 
+/// Gives the window the keyboard. Call it on the UI thread.
+///
+/// Windows refuses `SetForegroundWindow` to a process that did not get the
+/// last input, which is every show the user did not start here: idle,
+/// a restart, an update. The window then covers the screen while Esc still
+/// goes to the app behind it, so each refusal is followed by a stronger way.
 pub fn focus_own_window(title: &str) {
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SendInput, SetFocus, INPUT, INPUT_MOUSE};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{BringWindowToTop, IsHungAppWindow};
+
     let hwnd = own_window(title);
-    if !hwnd.is_null() {
-        unsafe { SetForegroundWindow(hwnd) };
+    if hwnd.is_null() {
+        return;
     }
+    unsafe {
+        if GetForegroundWindow() == hwnd {
+            return;
+        }
+        SetForegroundWindow(hwnd);
+        if GetForegroundWindow() == hwnd {
+            return;
+        }
+        // Sharing the front window's input queue makes this thread count
+        // as the one with the input. Not with a hung app: the calls below
+        // would wait on it.
+        let front = GetForegroundWindow();
+        let theirs = if front.is_null() { 0 } else { GetWindowThreadProcessId(front, null_mut()) };
+        let ours = GetCurrentThreadId();
+        if !skip_attach() && theirs != 0 && theirs != ours && IsHungAppWindow(front) == 0 && AttachThreadInput(ours, theirs, 1) != 0 {
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+            SetFocus(hwnd);
+            AttachThreadInput(ours, theirs, 0);
+        }
+        if GetForegroundWindow() == hwnd {
+            return;
+        }
+        // Attaching fails against elevated or hung windows. An empty mouse
+        // event makes this process the last to have had input; it moves
+        // and presses nothing.
+        let mut nothing: INPUT = std::mem::zeroed();
+        nothing.r#type = INPUT_MOUSE;
+        SendInput(1, &nothing, std::mem::size_of::<INPUT>() as i32);
+        SetForegroundWindow(hwnd);
+    }
+}
+
+/// Lets the end-to-end test reach the last resort in `focus_own_window`.
+fn skip_attach() -> bool {
+    cfg!(feature = "test-hooks") && std::env::var_os("DWELL_TEST_FOCUS_NO_ATTACH").is_some()
 }
 
 /// Hides or reveals the window without telling Slint, which would destroy
