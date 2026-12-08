@@ -2,6 +2,7 @@
 //! Kept free of UI types so the wording and number formatting are testable.
 
 use super::weather::{Day, Kind, Report};
+use crate::settings::Units;
 use chrono::{Datelike, NaiveDateTime, Timelike};
 use std::time::Duration;
 
@@ -144,7 +145,26 @@ pub struct WeatherView {
     pub status: String,
 }
 
-pub fn weather(feed: Feed) -> WeatherView {
+/// Readings are fetched and cached in metric and converted here, so both
+/// weather sources agree and switching units needs no new request.
+fn degrees(celsius: f64, units: Units) -> String {
+    match units {
+        // Truncates toward zero, matching the Kotlin widget.
+        Units::Metric => format!("{}°", celsius as i64),
+        Units::Imperial => format!("{}°", (celsius * 9.0 / 5.0 + 32.0).round() as i64),
+    }
+}
+
+const MILES_PER_KM: f64 = 0.621371;
+
+fn speed(kph: f64, units: Units) -> String {
+    match units {
+        Units::Metric => format!("{} km/h", kph as i64),
+        Units::Imperial => format!("{} mph", (kph * MILES_PER_KM).round() as i64),
+    }
+}
+
+pub fn weather(feed: Feed, units: Units) -> WeatherView {
     match feed {
         Feed::Unset => placeholder("No location", "", "Set your location", "location not set"),
         Feed::Loading => placeholder("Loading", "", "Fetching weather...", "syncing…"),
@@ -155,8 +175,7 @@ pub fn weather(feed: Feed) -> WeatherView {
         Feed::Ready { report, age, stale } => {
             let now = &report.current;
             let condition = if now.condition.is_empty() { "Weather".to_string() } else { now.condition.clone() };
-            // Temperatures truncate toward zero, matching the Kotlin widget.
-            let feels = now.feels_like_c.map(|value| format!("{}°", value as i64));
+            let feels = now.feels_like_c.map(|value| degrees(value, units));
             let humidity = now.humidity.map(|value| format!("{value}%"));
             let facts: Vec<String> = [
                 feels.as_ref().map(|value| format!("feels {value}")),
@@ -169,15 +188,15 @@ pub fn weather(feed: Feed) -> WeatherView {
 
             WeatherView {
                 live: !stale,
-                temp: format!("{}°", now.temp_c as i64),
+                temp: degrees(now.temp_c, units),
                 quiet: format!("{} outside", condition.to_lowercase()),
                 details: capitalize(&facts),
                 subtitle: if facts.is_empty() { condition.clone() } else { format!("{condition} · {facts}") },
                 condition,
                 feels: feels.unwrap_or_else(|| MISSING.to_string()),
                 humidity: humidity.unwrap_or_else(|| MISSING.to_string()),
-                wind: now.wind_kph.map_or(MISSING.to_string(), |value| format!("{} km/h", value as i64)),
-                visibility: now.vis_km.map_or(MISSING.to_string(), format_visibility),
+                wind: now.wind_kph.map_or(MISSING.to_string(), |value| speed(value, units)),
+                visibility: now.vis_km.map_or(MISSING.to_string(), |km| format_visibility(km, units)),
                 source: if stale { "Cache".to_string() } else { report.source.clone() },
                 sync: if stale { "showing cached".to_string() } else { format_age(age) },
                 kind: now.kind,
@@ -215,11 +234,15 @@ fn capitalize(text: &str) -> String {
     }
 }
 
-fn format_visibility(km: f64) -> String {
-    if km >= 10.0 {
-        format!("{} km", km as i64)
+fn format_visibility(km: f64, units: Units) -> String {
+    let (value, unit) = match units {
+        Units::Metric => (km, "km"),
+        Units::Imperial => (km * MILES_PER_KM, "mi"),
+    };
+    if value >= 10.0 {
+        format!("{} {unit}", value as i64)
     } else {
-        format!("{:.1} km", (km * 10.0).trunc() / 10.0)
+        format!("{:.1} {unit}", (value * 10.0).trunc() / 10.0)
     }
 }
 
@@ -241,14 +264,14 @@ pub struct DayView {
     pub today: bool,
 }
 
-pub fn forecast(days: &[Day]) -> Vec<DayView> {
+pub fn forecast(days: &[Day], units: Units) -> Vec<DayView> {
     days.iter()
         .take(5)
         .enumerate()
         .map(|(index, day)| DayView {
             name: if index == 0 { "TODAY".to_string() } else { day.date.format("%a").to_string().to_uppercase() },
-            high: format!("{}°", day.high),
-            low: format!("{}°", day.low),
+            high: degrees(day.high as f64, units),
+            low: degrees(day.low as f64, units),
             kind: day.kind,
             today: index == 0,
         })
@@ -315,7 +338,7 @@ mod tests {
     #[test]
     fn live_weather_wording() {
         let report = report();
-        let view = weather(Feed::Ready { report: &report, age: Duration::from_secs(12), stale: false });
+        let view = weather(Feed::Ready { report: &report, age: Duration::from_secs(12), stale: false }, Units::Metric);
         assert!(view.live);
         assert_eq!(view.temp, "29°");
         assert_eq!(view.quiet, "mist outside");
@@ -329,7 +352,7 @@ mod tests {
         assert_eq!(view.source, "Open-Meteo");
         let mut fallback = report.clone();
         fallback.source = "wttr.in".to_string();
-        let view = weather(Feed::Ready { report: &fallback, age: Duration::ZERO, stale: false });
+        let view = weather(Feed::Ready { report: &fallback, age: Duration::ZERO, stale: false }, Units::Metric);
         assert_eq!(view.source, "wttr.in");
         assert_eq!(view.status, "");
     }
@@ -337,7 +360,7 @@ mod tests {
     #[test]
     fn stale_weather_is_flagged_not_hidden() {
         let report = report();
-        let view = weather(Feed::Ready { report: &report, age: Duration::from_secs(900), stale: true });
+        let view = weather(Feed::Ready { report: &report, age: Duration::from_secs(900), stale: true }, Units::Metric);
         assert!(!view.live);
         assert_eq!(view.temp, "29°");
         assert_eq!(view.source, "Cache");
@@ -353,7 +376,7 @@ mod tests {
         report.current.wind_kph = None;
         report.current.vis_km = Some(12.9);
         report.current.condition = String::new();
-        let view = weather(Feed::Ready { report: &report, age: Duration::ZERO, stale: false });
+        let view = weather(Feed::Ready { report: &report, age: Duration::ZERO, stale: false }, Units::Metric);
         assert_eq!((view.feels.as_str(), view.humidity.as_str(), view.wind.as_str()), ("—", "—", "—"));
         assert_eq!(view.visibility, "12 km");
         assert_eq!(view.details, "");
@@ -363,24 +386,37 @@ mod tests {
 
     #[test]
     fn loading_and_failed_placeholders() {
-        let loading = weather(Feed::Loading);
+        let loading = weather(Feed::Loading, Units::Metric);
         assert_eq!((loading.temp.as_str(), loading.condition.as_str()), ("—", "Loading"));
         assert_eq!(loading.source, "—");
-        let failed = weather(Feed::Failed(""));
+        let failed = weather(Feed::Failed(""), Units::Metric);
         assert_eq!(failed.condition, "Unavailable");
         assert_eq!(failed.subtitle, "Couldn't load weather");
-        assert_eq!(weather(Feed::Failed("No route")).subtitle, "No route");
+        assert_eq!(weather(Feed::Failed("No route"), Units::Metric).subtitle, "No route");
     }
 
     #[test]
     fn an_unset_location_asks_for_one_and_shows_no_numbers() {
-        let unset = weather(Feed::Unset);
+        let unset = weather(Feed::Unset, Units::Metric);
         assert!(!unset.live);
         assert_eq!((unset.temp.as_str(), unset.condition.as_str(), unset.source.as_str()), ("—", "No location", "—"));
         assert_eq!(unset.status, "");
         let notice = location_notice();
         assert!(notice.body.contains("\"location\" › \"city\"") && notice.body.contains("settings.json"));
         assert!(!notice.action.is_empty(), "the fix must be one click away");
+    }
+
+    #[test]
+    fn imperial_units_convert_every_reading() {
+        let report = report();
+        let view = weather(Feed::Ready { report: &report, age: Duration::ZERO, stale: false }, Units::Imperial);
+        // 29.7 °C, feels 28.2 °C, 6.9 km/h, 3.86 km.
+        assert_eq!((view.temp.as_str(), view.feels.as_str()), ("85°", "83°"));
+        assert_eq!((view.wind.as_str(), view.visibility.as_str()), ("4 mph", "2.3 mi"));
+        assert_eq!(view.subtitle, "Mist · feels 83° · humidity 48%");
+        let days = forecast(&report.days, Units::Imperial);
+        assert_eq!((days[0].high.as_str(), days[0].low.as_str()), ("113°", "86°"));
+        assert_eq!(degrees(-40.0, Units::Imperial), "-40°");
     }
 
     #[test]
@@ -392,7 +428,7 @@ mod tests {
 
     #[test]
     fn forecast_names_today_then_weekdays() {
-        let days = forecast(&report().days);
+        let days = forecast(&report().days, Units::Metric);
         assert_eq!(days[0].name, "TODAY");
         assert!(days[0].today);
         assert_eq!((days[0].high.as_str(), days[0].low.as_str()), ("45°", "30°"));

@@ -193,7 +193,7 @@ impl Widget for TimeWeather {
             (None, Some(error)) if !cache.loading => view::Feed::Failed(error),
             _ => view::Feed::Loading,
         };
-        let weather = view::weather(feed);
+        let weather = view::weather(feed, settings.units);
         data.set_status(weather.status.into());
         data.set_weather(WeatherData {
             live: weather.live,
@@ -219,7 +219,7 @@ impl Widget for TimeWeather {
                 .report
                 .as_ref()
                 .filter(|_| !city.is_empty())
-                .map(|report| view::forecast(&report.days))
+                .map(|report| view::forecast(&report.days, settings.units))
                 .unwrap_or_default()
                 .into_iter()
                 .map(|day| ForecastDay {
