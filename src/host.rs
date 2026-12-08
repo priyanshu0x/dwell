@@ -526,6 +526,9 @@ pub fn recovery_action(app: &Rc<App>, key: &str, action: i32) {
                 let _ = crate::recovery::save(&app.data_dir, &state);
             }
             app.recovery.borrow_mut().release(key);
+            // A crash in its script also left the widget paused; Try again
+            // answers both, so one press is enough.
+            crate::custom::mark_running(&crate::custom::cache_dir(&app.data_dir, app.persist, key), false);
             push_to_dashboard(app);
             pump_widgets(app, false, true);
         }

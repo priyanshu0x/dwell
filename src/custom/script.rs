@@ -260,7 +260,10 @@ pub fn run(job: Job) -> Outcome {
     let wait = job.timeout + GRACE;
     let file = job.file.clone();
     let flag = cancel.clone();
+    // The engine runs on its own thread; a crash there is still this widget's.
+    let crumb = crate::recovery::crumb::on_this_worker();
     let spawned = std::thread::Builder::new().name("widget-script".into()).stack_size(STACK_SIZE).spawn(move || {
+        let _crumb = crate::recovery::crumb::inherit(crumb);
         let _ = sender.send(execute(job, flag));
     });
     if let Err(error) = spawned {

@@ -42,6 +42,7 @@ pub fn install() {
 /// overflows): a few stores and one system call.
 unsafe extern "system" fn on_unhandled(info: *const windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS) -> i32 {
     let code = if info.is_null() || (*info).ExceptionRecord.is_null() { 0xC000_0001 } else { (*(*info).ExceptionRecord).ExceptionCode as u32 };
+    crumb::blame_this_thread();
     crumb::record_fault(code);
     terminate(code)
 }

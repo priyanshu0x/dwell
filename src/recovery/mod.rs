@@ -57,6 +57,7 @@ pub fn install_panic_hook() {
             .unwrap_or_else(|| "panic".to_string());
         let place = info.location().map(|at| format!(" at {}:{}:{}", at.file(), at.line(), at.column())).unwrap_or_default();
         let thread = std::thread::current().name().map(|name| format!(" (thread {name})")).unwrap_or_default();
+        crumb::blame_this_thread();
         crumb::record_panic(&format!("{message}{place}{thread}"));
         default(info);
         // Debug builds unwind, and a panic on a worker thread is not fatal there.

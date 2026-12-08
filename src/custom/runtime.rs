@@ -819,9 +819,9 @@ fn start_run(widget: &mut WidgetRt, manifest: &Manifest, context: &Context) {
         Source::Script { run, .. } => {
             let job = super::script_job(&widget.installed.dir, manifest, run, run_context(widget, manifest, context, None), context.hour24);
             script_started(widget, context);
-            #[cfg(feature = "test-hooks")]
             let id = widget.id().to_string();
             std::thread::spawn(move || {
+                let _crumb = crate::recovery::crumb::enter_on_worker(crate::recovery::crumb::Kind::Custom, &id, crate::recovery::crumb::Phase::Script);
                 #[cfg(feature = "test-hooks")]
                 crate::recovery::testhooks::maybe_crash_in_script(&id);
                 let outcome = script::run(job);
@@ -892,7 +892,9 @@ fn start_action(widget: &mut WidgetRt, manifest: &Manifest, context: &Context, n
         Run::Script(spec) => {
             let job = super::script_job(&widget.installed.dir, manifest, spec, run_context, context.hour24);
             script_started(widget, context);
+            let id = widget.id().to_string();
             std::thread::spawn(move || {
+                let _crumb = crate::recovery::crumb::enter_on_worker(crate::recovery::crumb::Kind::Custom, &id, crate::recovery::crumb::Phase::Script);
                 let outcome = script::run(job);
                 if let Ok(mut slot) = slot.lock() {
                     *slot = Some(outcome.result.map(|_| ()).map_err(|failure| failure.short()));

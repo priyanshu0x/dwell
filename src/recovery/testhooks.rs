@@ -71,6 +71,7 @@ fn phase_name(phase: Phase) -> &'static str {
         Phase::Pump => "pump",
         Phase::Show => "show",
         Phase::Action => "action",
+        Phase::Script => "script",
     }
 }
 

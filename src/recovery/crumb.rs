@@ -33,6 +33,8 @@ pub enum Phase {
     Pump = 6,
     Show = 7,
     Action = 8,
+    /// On a worker thread: one of its scripts.
+    Script = 9,
 }
 
 impl Phase {
@@ -46,6 +48,7 @@ impl Phase {
             6 => Phase::Pump,
             7 => Phase::Show,
             8 => Phase::Action,
+            9 => Phase::Script,
             _ => return None,
         })
     }
@@ -60,6 +63,7 @@ impl Phase {
             Phase::Pump => "updating",
             Phase::Show => "opening the dashboard",
             Phase::Action => "handling a click",
+            Phase::Script => "running its script",
         }
     }
 }
@@ -125,6 +129,7 @@ pub fn attach(supervisor_pid: u32) -> bool {
         }
         // The mapping and view live as long as the process.
         PAGE.store(page, Ordering::Release);
+        UI_THREAD.store(windows_sys::Win32::System::Threading::GetCurrentThreadId(), Ordering::Release);
     }
     true
 }
@@ -183,6 +188,67 @@ pub(super) fn enter_without_hook(kind: Kind, id: &str, phase: Phase) -> Guard {
         page.crumb_len = copy_id(&mut page.crumb_id, id);
     });
     Guard { before }
+}
+
+type Raw = (u32, u32, u32, [u8; ID_LEN]);
+const NO_CRUMB: Raw = (0, 0, 0, [0; ID_LEN]);
+
+/// The thread that attached the page: the UI thread, whose crumb the page holds.
+static UI_THREAD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+thread_local! {
+    /// What a worker thread is doing. It reaches the page only if that
+    /// thread is the one that crashes; until then the page is the UI thread's.
+    static WORKER: std::cell::Cell<Raw> = const { std::cell::Cell::new(NO_CRUMB) };
+}
+
+/// Clears the worker thread's crumb when dropped.
+pub struct WorkerGuard(());
+
+impl Drop for WorkerGuard {
+    fn drop(&mut self) {
+        let _ = WORKER.try_with(|crumb| crumb.set(NO_CRUMB));
+    }
+}
+
+/// Marks risky work on a worker thread until the guard is dropped.
+pub fn enter_on_worker(kind: Kind, id: &str, phase: Phase) -> WorkerGuard {
+    let mut raw = NO_CRUMB;
+    raw.0 = kind as u32;
+    raw.1 = phase as u32;
+    raw.2 = copy_id(&mut raw.3, id);
+    inherit(Inherited(raw))
+}
+
+/// A worker's crumb, to hand to a thread it starts for the same work.
+#[derive(Clone, Copy)]
+pub struct Inherited(Raw);
+
+pub fn on_this_worker() -> Inherited {
+    Inherited(WORKER.try_with(std::cell::Cell::get).unwrap_or(NO_CRUMB))
+}
+
+pub fn inherit(crumb: Inherited) -> WorkerGuard {
+    let _ = WORKER.try_with(|own| own.set(crumb.0));
+    WorkerGuard(())
+}
+
+/// From the panic hook and the fault filter, on the thread that is dying.
+/// A worker's crash is not the UI thread's doing: the page then names the
+/// worker's work, or nothing, rather than what the UI thread happened to
+/// be at.
+pub fn blame_this_thread() {
+    let ui = UI_THREAD.load(Ordering::Acquire);
+    if ui == 0 || ui == unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() } {
+        return;
+    }
+    let (kind, phase, len, id) = WORKER.try_with(std::cell::Cell::get).unwrap_or(NO_CRUMB);
+    with(|page| {
+        page.crumb_kind = kind;
+        page.crumb_phase = phase;
+        page.crumb_len = len;
+        page.crumb_id = id;
+    });
 }
 
 /// The custom widgets with tiles in the layout drawn now (empty when the
@@ -403,6 +469,39 @@ mod tests {
             assert_eq!(owner.read().crumb, Some((Kind::Custom, "stocks".into(), Phase::Compile)));
             owner.reset();
             assert_eq!(owner.read(), Snapshot::default());
+        });
+    }
+
+    #[test]
+    fn a_crashing_worker_is_blamed_for_its_own_work_not_the_ui_threads() {
+        with_page(|owner| {
+            UI_THREAD.store(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }, Ordering::Release);
+            let ui = enter(Kind::Host, "dashboard", Phase::Show);
+            // The UI thread crashing keeps its own crumb.
+            blame_this_thread();
+            assert_eq!(owner.read().crumb, Some((Kind::Host, "dashboard".into(), Phase::Show)));
+
+            // A script runs two threads deep; the inner one crashes.
+            std::thread::spawn(|| {
+                let _outer = enter_on_worker(Kind::Custom, "stocks", Phase::Script);
+                let crumb = on_this_worker();
+                std::thread::spawn(move || {
+                    let _inner = inherit(crumb);
+                    blame_this_thread();
+                })
+                .join()
+                .unwrap();
+            })
+            .join()
+            .unwrap();
+            assert_eq!(owner.read().crumb, Some((Kind::Custom, "stocks".into(), Phase::Script)));
+
+            // A worker with nothing marked: no crumb beats a wrong one.
+            std::thread::spawn(blame_this_thread).join().unwrap();
+            assert_eq!(owner.read().crumb, None);
+            drop(ui);
+            UI_THREAD.store(0, Ordering::Release);
+            owner.reset();
         });
     }
 
