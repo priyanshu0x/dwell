@@ -225,16 +225,26 @@ export component Dashboard inherits Window {
         }
     }
 
+    // A tile is being dragged in the editor. Each grid step it crosses
+    // repaints a tile-sized area, and on the software renderer the widgets
+    // and the two glows under it were most of that cost, so they wait.
+    property <bool> plain: LayoutView.editing && LayoutView.dragging;
+    // The settings.json warning is 720px wide at the top: on a narrow
+    // window the corner labels would be under it.
+    property <bool> corners-fit: Host.banner == "" || root.width >= 1060px;
+
     content := Rectangle {
         opacity: 0;
 
         Rectangle {
+            visible: !root.plain;
             property <length> r: max(root.width, root.height);
             property <length> cx: root.width * 0.18;
             property <length> cy: root.height * 0.2;
             background: @radial-gradient(circle r at cx cy, #315f7429 0%, #315f7400 34%);
         }
         Rectangle {
+            visible: !root.plain;
             property <length> r: max(root.width, root.height);
             property <length> cx: root.width * 0.86;
             property <length> cy: root.height * 0.84;
@@ -248,6 +258,7 @@ export component Dashboard inherits Window {
             y: (root.height - (LayoutView.picker-open ? LayoutView.strip-height : 0px) - self.height) / 2;
             width: Host.canvas-width;
             height: Host.canvas-height;
+            visible: !root.plain;
             for tile[i] in Host.tiles: Rise {
                 x: tile.x;
                 y: tile.y;

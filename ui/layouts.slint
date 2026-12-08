@@ -67,6 +67,9 @@ export global LayoutView {
     in property <bool> changed: false;
     // One grid step in design pixels (src/layout.rs PITCH).
     out property <length> step: 48px;
+    // A held tile has left its place. Until it is dropped the dashboard
+    // draws the grid alone (ui/app.slint), so each step repaints little.
+    in-out property <bool> dragging: false;
 
     callback open-picker();
     // Shows that layout on the dashboard without choosing it.
@@ -375,9 +378,9 @@ export component LayoutPicker inherits Rectangle {
     }
 }
 
-// Drawn over the stage while editing. The tiles underneath stay where they
-// are during a drag; an outline shows where the tile would land, so a drag
-// repaints two thin rectangles, not the widgets.
+// Drawn over the stage while editing. The tiles stay where they are during
+// a drag; an outline shows where the held one would land and moves only
+// when the pointer crosses a grid step, so nothing is drawn in between.
 export component EditOverlay inherits Rectangle {
     in property <length> stage-x;
     in property <length> stage-y;
@@ -387,8 +390,13 @@ export component EditOverlay inherits Rectangle {
 
     // The tile being dragged (index into edit-tiles), or -1.
     property <int> drag: -1;
-    // 1 move · 2 right edge · 3 bottom edge · 4 corner
+    // 1 move · 2 right edge · 3 bottom edge · 4 corner · 5 left edge · 6 top edge
     property <int> mode: 0;
+    // The pointer's offset since the press, in whole steps and as it is.
+    property <int> sx: 0;
+    property <int> sy: 0;
+    property <length> px: 0px;
+    property <length> py: 0px;
     property <int> dc: 0;
     property <int> dr: 0;
     property <int> dw: 0;
@@ -411,29 +419,49 @@ export component EditOverlay inherits Rectangle {
         root.why = "";
         root.stopped = false;
         root.adding = false;
+        root.px = 0px;
+        root.py = 0px;
         fs.focus();
+    }
+    // How far the pointer asks the tile to grow, in steps: the left and top
+    // edges grow it by moving the other way.
+    pure function grow-w() -> int {
+        return root.mode == 2 || root.mode == 4 ? root.sx : (root.mode == 5 ? -root.sx : 0);
+    }
+    pure function grow-h() -> int {
+        return root.mode == 3 || root.mode == 4 ? root.sy : (root.mode == 6 ? -root.sy : 0);
+    }
+    function let-go() {
+        root.drag = -1;
+        root.mode = 0;
+        LayoutView.dragging = false;
     }
     function track(dx: length, dy: length) {
         if (root.drag < 0) {
             return;
         }
         // Whole steps only; the outline snaps as the pointer crosses half a step.
+        root.sx = Math.round(dx / root.step);
+        root.sy = Math.round(dy / root.step);
         if (root.mode == 1) {
-            root.update(Math.round(dx / root.step), Math.round(dy / root.step), 0, 0);
+            root.px = dx;
+            root.py = dy;
+            root.update(root.sx, root.sy, 0, 0);
         } else {
-            root.update(0, 0,
-                root.mode == 3 ? 0 : max(root.held.min-cols - root.held.cols, Math.round(dx / root.step)),
-                root.mode == 2 ? 0 : max(root.held.min-rows - root.held.rows, Math.round(dy / root.step)));
+            root.resize(max(root.held.min-cols - root.held.cols, root.grow-w()), max(root.held.min-rows - root.held.rows, root.grow-h()));
             // The outline stopped following the pointer: say why.
-            if ((root.mode != 3 && Math.round(dx / root.step) < root.held.min-cols - root.held.cols)
-                || (root.mode != 2 && Math.round(dy / root.step) < root.held.min-rows - root.held.rows)) {
+            if (root.grow-w() < root.held.min-cols - root.held.cols || root.grow-h() < root.held.min-rows - root.held.rows) {
                 root.why = root.held.name + " can't be smaller than " + root.held.min-cols + " × " + root.held.min-rows + ".";
                 root.stopped = true;
             } else if (root.stopped) {
                 root.stopped = false;
-                root.why = root.dw == 0 && root.dh == 0 ? "" : LayoutView.probe(root.drag, 0, 0, root.dw, root.dh);
+                root.why = root.dw == 0 && root.dh == 0 ? "" : LayoutView.probe(root.drag, root.dc, root.dr, root.dw, root.dh);
             }
         }
+    }
+    // The left and top edges move the tile's corner as they resize it.
+    function resize(w: int, h: int) {
+        root.update(root.mode == 5 ? -w : 0, root.mode == 6 ? -h : 0, w, h);
     }
     function update(c: int, r: int, w: int, h: int) {
         if (c != root.dc || r != root.dr || w != root.dw || h != root.dh) {
@@ -442,14 +470,16 @@ export component EditOverlay inherits Rectangle {
             root.dw = w;
             root.dh = h;
             root.why = LayoutView.probe(root.drag, c, r, w, h);
+            // Not on the press: a click that only selects must not blank
+            // the widgets.
+            LayoutView.dragging = true;
         }
     }
     function drop() {
         if (root.drag >= 0 && (root.dc != 0 || root.dr != 0 || root.dw != 0 || root.dh != 0)) {
             LayoutView.commit(root.drag, root.dc, root.dr, root.dw, root.dh);
         }
-        root.drag = -1;
-        root.mode = 0;
+        root.let-go();
     }
     function finish() {
         LayoutView.done();
@@ -457,12 +487,15 @@ export component EditOverlay inherits Rectangle {
     }
 
     fs := FocusScope {
-        init => { self.focus(); }
+        init => {
+            self.focus();
+            // A drag cut short by the dashboard hiding.
+            LayoutView.dragging = false;
+        }
         key-pressed(e) => {
             if (e.text == Key.Escape) {
                 if (root.drag >= 0) {
-                    root.drag = -1;
-                    root.mode = 0;
+                    root.let-go();
                 } else if (root.adding) {
                     root.adding = false;
                 } else {
@@ -573,7 +606,8 @@ export component EditOverlay inherits Rectangle {
             }
 
             // A plate, so the name reads over whatever the widget shows.
-            Rectangle {
+            // While the tile is moved, the plate is in the pointer's hand.
+            if !(i == root.drag && root.mode == 1): Rectangle {
                 width: min(parent.width - 12px, 200px);
                 height: 46px;
                 border-radius: 10px;
@@ -635,6 +669,46 @@ export component EditOverlay inherits Rectangle {
                 }
                 moved => {
                     if (self.pressed && root.mode == 3) {
+                        root.track(0px, self.mouse-y - self.pressed-y);
+                    }
+                }
+            }
+            TouchArea {
+                x: -5px;
+                y: 18px;
+                width: 14px;
+                height: parent.height - 36px;
+                mouse-cursor: ew-resize;
+                pointer-event(e) => {
+                    if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                        root.begin(i, 5);
+                    }
+                    if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                        root.drop();
+                    }
+                }
+                moved => {
+                    if (self.pressed && root.mode == 5) {
+                        root.track(self.mouse-x - self.pressed-x, 0px);
+                    }
+                }
+            }
+            TouchArea {
+                x: 18px;
+                y: -5px;
+                width: parent.width - 36px;
+                height: 14px;
+                mouse-cursor: ns-resize;
+                pointer-event(e) => {
+                    if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                        root.begin(i, 6);
+                    }
+                    if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                        root.drop();
+                    }
+                }
+                moved => {
+                    if (self.pressed && root.mode == 6) {
                         root.track(0px, self.mouse-y - self.pressed-y);
                     }
                 }
@@ -718,6 +792,37 @@ export component EditOverlay inherits Rectangle {
                 text: (root.held.cols + root.dw) + " × " + (root.held.rows + root.dh);
                 color: root.why == "" ? T.mint : T.rose;
                 font-size: 11px;
+            }
+        }
+
+        // The held tile's name follows the pointer. Only the plate: a
+        // whole tile moving every frame is a tile-sized repaint every frame.
+        if root.drag >= 0 && root.mode == 1 && root.drag < LayoutView.edit-tiles.length: Rectangle {
+            width: min(root.held.width - 12px, 200px);
+            height: 46px;
+            x: root.held.x + root.px + (root.held.width - self.width) / 2;
+            y: root.held.y + root.py + (root.held.height - self.height) / 2;
+            border-radius: 10px;
+            background: #0b0b0f;
+            border-width: 1px;
+            border-color: T.mint;
+            clip: true;
+            VerticalLayout {
+                alignment: center;
+                spacing: 4px;
+                Mono {
+                    horizontal-alignment: center;
+                    text: root.held.name;
+                    color: T.text;
+                    font-size: 12px;
+                    letter-spacing: 1.4px;
+                }
+                Mono {
+                    horizontal-alignment: center;
+                    text: root.held.cols + " × " + root.held.rows;
+                    color: T.muted;
+                    font-size: 10px;
+                }
             }
         }
     }
