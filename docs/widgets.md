@@ -1,10 +1,15 @@
-# Writing a Dwell widget
+# Writing a built-in Dwell widget
+
+**Who this is for:** developers adding a widget to Dwell itself, in Rust and
+Slint, compiled into `dwell.exe`. To make a widget without rebuilding Dwell
+(a folder of text files anyone can install), read
+[custom-widgets.md](custom-widgets.md) instead. Users: see the [guide](guide.md).
 
 A widget is **a tile that is given a rectangle and data**. It owns its data
 refresh, its slice of settings and its view-model. It knows nothing about the
 window, the layout it sits in or the other tiles; what it may ask of the
-host (a tray line, an alert) goes through the contract below. Three reference
-implementations:
+host (a tray line, an alert) goes through the contract below. Four reference
+implementations, one per built-in widget:
 
 - **time + weather** (`src/widgets/time_weather/`, `ui/widgets/time_weather.slint`):
   display only, fixed natural size, a network fetch with an on-disk cache.

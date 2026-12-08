@@ -1,5 +1,10 @@
 # Custom widgets
 
+**Who this is for:** people who write custom widgets, or read one before
+allowing it, and AI assistants doing that for them. To install a widget
+someone shared and put it on your dashboard, the user guide's
+[Widgets made by others](guide.md#widgets-made-by-others) is enough.
+
 A custom widget is a folder of plain text files that Dwell loads at run
 time, without being rebuilt: a manifest (`widget.json`) and a Slint UI file
 (`widget.slint`). If it shows data, the manifest says where the data comes

@@ -1,5 +1,10 @@
 # Crash recovery
 
+**Who this is for:** anyone who wants to know exactly what Dwell does after
+a crash, and developers changing it. The short version for users is in the
+guide: [If Dwell crashes](guide.md#if-dwell-crashes). The last section,
+*Testing*, is for developers only.
+
 Dwell runs all day. If something crashes it (a custom widget's UI that
 breaks Slint's renderer with some live data, or a bug in Dwell), it comes
 back by itself, works out what probably caused it, and stops whatever keeps
