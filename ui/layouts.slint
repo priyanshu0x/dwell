@@ -80,6 +80,7 @@ export global LayoutView {
     callback duplicate(string);
     callback new-layout();
     callback delete(string);
+    callback rename(string, string);
     callback undo-delete();
     // Number keys: the n-th layout, counted from 1.
     callback jump(int);
@@ -171,8 +172,11 @@ export component LayoutPicker inherits Rectangle {
     property <length> card-w: 156px;
     property <length> card-gap: 10px;
     property <LayoutCard> current: LayoutView.cards[LayoutView.selected];
+    // The name is being typed where the hint was.
+    property <bool> renaming: false;
 
     function select(index: int) {
+        root.renaming = false;
         if (index >= 0 && index < LayoutView.cards.length) {
             LayoutView.selected = index;
             LayoutView.preview(LayoutView.cards[index].id);
@@ -227,6 +231,10 @@ export component LayoutPicker inherits Rectangle {
                 LayoutView.new-layout();
                 return accept;
             }
+            if (e.text == "r" || e.text == "R" || e.text == Key.F2) {
+                root.renaming = true;
+                return accept;
+            }
             if (e.text == Key.Delete || e.text == Key.Backspace) {
                 LayoutView.delete(root.current.id);
                 return accept;
@@ -273,13 +281,51 @@ export component LayoutPicker inherits Rectangle {
                 letter-spacing: 3.2px;
                 vertical-alignment: center;
             }
-            Mono {
+            if !root.renaming: Mono {
                 horizontal-stretch: 1;
                 text: LayoutView.status != "" ? LayoutView.status : "←  →  look   ·   Enter  keep   ·   Esc  back";
                 color: LayoutView.status != "" ? T.amber : T.faint;
                 font-size: 10px;
                 vertical-alignment: center;
                 overflow: elide;
+            }
+            if root.renaming: Rectangle {
+                horizontal-stretch: 1;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: T.mint;
+                background: #101014;
+                TextInput {
+                    x: 8px;
+                    width: parent.width - 16px;
+                    height: parent.height;
+                    vertical-alignment: center;
+                    single-line: true;
+                    text: root.current.name;
+                    font-family: T.sans;
+                    font-size: 13px;
+                    color: T.text-strong;
+                    selection-background-color: #a9dfad59;
+                    selection-foreground-color: T.text-strong;
+                    init => {
+                        self.focus();
+                        self.select-all();
+                    }
+                    accepted => {
+                        LayoutView.rename(root.current.id, self.text);
+                        root.renaming = false;
+                        fs.focus();
+                    }
+                    key-pressed(e) => {
+                        // Esc leaves the field, not the picker.
+                        if (e.text == Key.Escape) {
+                            root.renaming = false;
+                            fs.focus();
+                            return accept;
+                        }
+                        reject
+                    }
+                }
             }
             if LayoutView.can-undo-delete: Chip {
                 text: "UNDO";
@@ -294,6 +340,10 @@ export component LayoutPicker inherits Rectangle {
             Chip {
                 text: "EDIT";
                 clicked => { LayoutView.edit(root.current.id); root.closed(); }
+            }
+            Chip {
+                text: "RENAME";
+                clicked => { root.renaming = !root.renaming; if (!root.renaming) { fs.focus(); } }
             }
             Chip {
                 text: "DUPLICATE";

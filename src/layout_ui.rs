@@ -11,6 +11,9 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
 
+/// Longest layout name the picker takes: what fits on a card and in the tray.
+const NAME_LIMIT: usize = 40;
+
 /// A widget the editor can add: (tile `widget`, variant, columns, rows).
 type PaletteEntry = (String, Option<String>, u32, u32);
 
@@ -62,6 +65,7 @@ pub fn wire(app: &Rc<App>, ui: &crate::Dashboard) {
     on!(on_duplicate, |app, id| duplicate(&app, &id));
     on!(on_new_layout, |app| new_layout(&app));
     on!(on_delete, |app, id| delete(&app, &id));
+    on!(on_rename, |app, id, name| rename(&app, &id, &name));
     on!(on_undo_delete, |app| undo_delete(&app));
     on!(on_jump, |app, n| jump(&app, n));
     on!(on_start_editing, |app| {
@@ -602,13 +606,41 @@ fn created(app: &Rc<App>, layout: Layout) {
     let mut layouts = app.config.borrow().settings.layouts.clone();
     layouts.push(layout.clone());
     let text = match store_layouts(app, layouts, None) {
-        Ok(None) => format!("Added \"{}\". E edits it; its name can be changed in settings.json.", layout.name),
+        Ok(None) => format!("Added \"{}\". E edits it, R renames it.", layout.name),
         Ok(Some(warning)) => warning,
         Err(problem) => problem,
     };
     fill_cards(app, &layout.id);
     status(app, &text);
     preview(app, &layout.id);
+    tray::sync(app);
+}
+
+/// The name a layout gets from what was typed, or why not.
+fn renamed(layout: &Layout, typed: &str) -> Result<Layout, &'static str> {
+    let name: String = typed.trim().chars().take(NAME_LIMIT).collect();
+    if name.is_empty() {
+        return Err("A layout needs a name. Type one, then press Enter.");
+    }
+    Ok(Layout { name, ..layout.clone() })
+}
+
+fn rename(app: &Rc<App>, id: &str, typed: &str) {
+    let Some(layout) = app.config.borrow().layout(id).map(|entry| entry.layout.clone()) else {
+        return;
+    };
+    let text = match renamed(&layout, typed) {
+        Ok(new) if new.name == layout.name => String::new(),
+        // A built-in under a new name is a changed copy, like a moved tile.
+        Ok(new) => match save(app, &new) {
+            Ok(None) => format!("\"{}\" is now \"{}\".", layout.name, new.name),
+            Ok(Some(warning)) => warning,
+            Err(problem) => problem,
+        },
+        Err(problem) => problem.to_string(),
+    };
+    fill_cards(app, id);
+    status(app, &text);
     tray::sync(app);
 }
 
@@ -664,6 +696,19 @@ mod tests {
 
     fn tile(widget: &str, col: u32) -> Tile {
         Tile { widget: widget.into(), col, row: 0, cols: 7, rows: 6, options: Default::default() }
+    }
+
+    #[test]
+    fn a_rename_trims_refuses_an_empty_name_and_copies_a_builtin() {
+        let builtin = layout::builtins().into_iter().find(|layout| layout.id == "everyday").unwrap();
+        assert!(renamed(&builtin, "   ").is_err());
+        let new = renamed(&builtin, "  Desk  ").unwrap();
+        assert_eq!((new.id.as_str(), new.name.as_str()), ("everyday", "Desk"));
+        assert_eq!(renamed(&builtin, &"x".repeat(90)).unwrap().name.chars().count(), NAME_LIMIT);
+        // Only the name differs, and that is enough to keep a copy.
+        let user = with_layout(&[], &new);
+        assert_eq!(user, [new]);
+        assert_eq!(with_layout(&user, &renamed(&user[0], &builtin.name).unwrap()), Vec::<Layout>::new());
     }
 
     #[test]
