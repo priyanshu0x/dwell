@@ -131,7 +131,7 @@ other app in front as usual. The dashboard stays open behind it; pick it
 with `Alt+Tab`, click it or press `Ctrl+Alt+Space` to have it in front
 again. If you leave it behind an app on the same screen for a minute, it
 hides itself (it stays when it is on a screen of its own, or while its
-settings are open). When you have been away long enough, it comes to the
+settings, the layout strip or the grid editor are open). When you have been away long enough, it comes to the
 front again like any other time.
 
 ### Keys
@@ -182,7 +182,7 @@ Click the icon to open the dashboard. Right-click it for the menu:
 | **⚠ ...** | Only when settings.json has a mistake: names it; click to open the file. |
 | **Update to v...** | Only while an update is on its way in (it shows what it is waiting for), or, with **Install by itself** off, to install it. |
 | Pomodoro items | **Start focus**, **Pause focus**, **Resume focus**, **Start break**, **Skip break, start focus**: the timer without opening the dashboard. |
-| **Layout** > | Every layout (the one on screen is ticked), then **Edit layouts in settings.json…** and **Open widgets folder**. |
+| **Layout** > | Every layout (the one on screen is ticked), then **Choose with a live view…**, **Move and resize tiles…**, **Edit layouts in settings.json…** and **Open widgets folder**. |
 | **Settings…** | Open the dashboard with the settings screen on it. |
 | **Open settings.json…** | Open the settings file in a text editor. |
 | **Start at login** | Start Dwell when you log in to Windows. |
@@ -223,7 +223,7 @@ the keyboard).
 | | Pomodoro: the lengths of a focus round and the breaks, what starts by itself, sound and notifications | [Pomodoro](#pomodoro). |
 | | Your own widgets: their tokens | One section for each installed widget that needs a token. |
 | **LAYOUT** | **Layout** | Which layout the dashboard shows. |
-| | **Choose layout…**, **Edit layouts** | Look through the layouts on the dashboard itself; open the layouts in the settings file. |
+| | **Choose layout…**, **Move and resize tiles…**, **Edit in settings.json** | Look through the layouts on the dashboard itself; change the one on screen on its grid; open the layouts in the settings file. |
 | **UPDATES** | **Check for updates**, **Install by itself** | [Updates](#updates). |
 
 **SAVE** (or `Enter`) saves everything at once and the dashboard changes
@@ -367,8 +367,9 @@ and the tray's **Layout** menu and the settings screen's **Layout** tab
 list them by name.
 
 From the strip you can also **EDIT** the layout you are looking at (`E`),
-**DUPLICATE** it (`D`), start a **NEW** empty one (`N`), and **DELETE** one
-of your own (`Delete`). A built-in you changed has **RESET** in that place,
+**RENAME** it (`R`: type the name, `Enter` keeps it, `Esc` leaves it as it
+was), **DUPLICATE** it (`D`), start a **NEW** empty one (`N`), and
+**DELETE** one of your own (`Delete`). A built-in you changed has **RESET** in that place,
 which brings the original back. Deleting can be undone with **UNDO** (or
 `Ctrl+Z`) until you hide the dashboard. Built-in layouts can't be deleted.
 
@@ -390,8 +391,8 @@ dashboard zooms out a little and shows its grid, with room around the tiles.
 
 | To | Do this |
 |---|---|
-| Move a tile | Drag it. An outline shows where it will land; it snaps to the grid. |
-| Resize a tile | Drag its right edge, its bottom edge, or the corner mark in its bottom right. |
+| Move a tile | Drag it. Its name comes along with the pointer and an outline shows where it will land; it snaps to the grid. While you drag, the widgets step aside and you see the grid alone. |
+| Resize a tile | Drag any of its edges, or the corner mark in its bottom right. |
 | Add a widget | **+ ADD WIDGET** (or `A`), then pick one. It lands in the first free spot. |
 | Remove a tile | Click it, then the **×** in its corner (or `Delete`). |
 | Use the keyboard | `Tab` picks the next tile; arrow keys move it one step; `Shift` + arrow keys resize it. |
@@ -404,8 +405,8 @@ are refused, and a red line says why: a tile smaller than its widget needs
 outline turns red; move or shrink the other tile first). The widgets
 themselves can't be clicked while you edit.
 
-The first time you change a built-in layout, Dwell keeps your version in
-settings.json under the same name. **RESET** in the layout strip (or
+The first time you change a built-in layout (a renamed one counts), Dwell
+keeps your version in settings.json. **RESET** in the layout strip (or
 **REVERT** while editing) brings the original back.
 
 On a small screen a large layout may be shown as a simpler one. While you

@@ -411,8 +411,18 @@ Dates are when the work landed (the Rust port ran from 2026-12-07 to
 - **Changed on purpose:** the Kotlin editor allowed tiles to overlap partly
   and marked them red. Here overlapping tiles make settings.json invalid,
   so a drop onto another tile is refused with the reason. During a drag
-  only the outline moves, not the widget, so a drag repaints two thin
-  rectangles on the software renderer.
+  only the outline and the tile's name plate move, not the widget.
+- **A drag shows the grid alone.** From the first grid step until the drop
+  the widgets and the background glows are not drawn. The outline is as
+  large as the tile, so every step repaints a tile-sized area, and the
+  software renderer redraws everything under it: 32 ms a step for the
+  largest tile at 1920x1200, three quarters of it the widgets' text and the
+  two radial gradients. Without them a step takes 7 ms. A click that only
+  selects a tile hides nothing. Rejected: the whole tile following the
+  pointer (a tile-sized repaint on every frame, 20% of a core even with
+  the widgets hidden; the name plate follows instead), and an outline made
+  of four thin edges (Slint keeps at most three dirty rectangles, so the
+  four edges merge back into the tile's box).
 - **Rejected:** pushing other tiles out of the way on a drop. The Kotlin
   app didn't, and a push the user didn't ask for is hard to predict on a
   free-form grid.
@@ -429,6 +439,36 @@ Dates are when the work landed (the Rust port ran from 2026-12-07 to
   to three widgets each) on a software renderer to show text too small to
   read; the dashboard behind the strip is the true view, and the cards are
   block diagrams with the widget names.
+
+### One thing has the keyboard
+
+- **Decision:** the settings screen, a task sheet, the layout picker and
+  the grid editor never share the dashboard. Opening the picker or the
+  editor (from the tray, at any moment) closes a settings screen or task
+  sheet; opening settings ends the picker or the editing. The list of keys
+  (`F1`) takes every key but its own.
+- **Why:** each of them owns the keys while it is open, and the dashboard's
+  own keys are off meanwhile. Two at once left one drawn on top of the
+  other with the keyboard in the one underneath, or nowhere.
+- **A covered dashboard stays while the picker or the editor is open**, as
+  it does with settings open: hiding ends them, and with them the undo
+  steps and the way back from a deleted layout. Rejected: hiding anyway
+  and saying so on the next show; nothing is lost by waiting, and the
+  cost (a shown dashboard polls and holds back updates) is the one already
+  accepted for settings.
+
+### Tests drive a dashboard that has no window
+
+- **Decision:** a `test-hooks` build can run with every Slint window as an
+  off-screen buffer (`DWELL_TEST_HEADLESS`, `src/recovery/headless.rs`),
+  and keys, pointer and snapshots are delivered inside the process.
+- **Why:** the machine it is tested on is in use, often with the owner's
+  own dashboard on screen. A test window takes the foreground from it, and
+  synthetic input can land in another program. Off screen, the same UI
+  code and the same partial repaints run, frame times and repainted pixels
+  can be counted exactly, and nothing in Windows changes.
+- **What it can't show:** anything about real windows (foreground, Alt+Tab,
+  topmost, show latency). Those still need a real run.
 
 ## Open questions
 

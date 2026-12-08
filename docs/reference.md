@@ -19,8 +19,8 @@ to the repository root.
   another monitor, a notification) it drops behind that window, and it is
   topmost again when it is activated or shown. It stays in Alt+Tab. Left
   behind an app on its own monitor for 60 s it hides (not while the
-  settings screen is open, not when the app in front is on another
-  monitor); an idle timeout brings a dashboard that is not in front to the
+  settings screen, the layout picker or the grid editor is open, not when
+  the app in front is on another monitor); an idle timeout brings a dashboard that is not in front to the
   front. The `--dev` window is an ordinary window and is left alone.
 - **On top means it has the keyboard.** After every show the host checks at
   120, 300, 600 and 1000 ms that the dashboard is the foreground window and
@@ -86,8 +86,9 @@ to the repository root.
   [docs/updates.md](updates.md).
 - Tray menu: show, a warning item when settings.json has a problem (opens
   the file), the pomodoro's next step (start, pause, resume, skip a break), a
-  Layout submenu (every layout, the one on screen checked, plus "Edit layouts
-  in settings.json…" and "Open widgets folder"), "Settings…" (shows the
+  Layout submenu (every layout, the one on screen checked, plus "Choose with
+  a live view…", "Move and resize tiles…", "Edit layouts in settings.json…"
+  and "Open widgets folder"), "Settings…" (shows the
   dashboard with the settings screen open), "Open settings.json…"
   (writes the defaults first if the file was deleted), start at login (its
   own `DwellRs` Run-key value, separate from the Kotlin build's), check for
@@ -101,8 +102,9 @@ Keys while the dashboard is open: `Esc` hide, `V` next layout (`Shift+V` previou
 `Ctrl+,` settings, `Ctrl+R`
 refresh widgets, `Ctrl+X` / `Ctrl+Q` hide, `F1` or `?` help. Right-click also hides it. While a text field has focus (adding or
 editing a task) keys go to the field. `Esc` closes the innermost thing first:
-the field, then an open task sheet or the settings screen, and only then
-the dashboard.
+the field, then an open task sheet, the settings screen, the layout picker
+or the grid editor, and only then the dashboard. While the list of keys
+(`F1`) is up, only `Esc`, `F1` and `?` do anything.
 
 ## Settings screen
 
@@ -135,8 +137,10 @@ edit.
   widget that declares secrets, with a row for each. A field is text, a
   choice, a secret, a number with a range (`FieldKind::Number`) or a switch
   (`FieldKind::Switch`). Layout: Layout (`activeLayout`, every layout by
-  name), **Choose layout…** (`host::open_layout_picker`) and edit layouts
-  (same as the tray item). Updates: `updates.autoCheck`,
+  name), **Choose layout…** (`host::open_layout_picker`), **Move and resize
+  tiles…** (the grid editor on the layout on screen) and **Edit in
+  settings.json** (same as the tray item). The first two close the settings
+  screen: they draw on the dashboard. Updates: `updates.autoCheck`,
   `updates.autoInstall`. A value in the file that the screen has no choice
   for (a provider written by hand) is shown as it is and kept unless another
   one is picked. A custom widget's free-form options
@@ -490,8 +494,12 @@ BUILT-IN, BUILT-IN · CHANGED or YOURS, and NEEDS A LARGER SCREEN when the
 layout would be replaced on this screen (the same test as
 [Screen sizes](#screen-sizes)).
 
-From the picker: `E` edits the selected layout, `D` duplicates it (id
-`<id>-copy`, name "<Name> copy"), `N` adds an empty one (`my-layout`),
+From the picker: `E` edits the selected layout, `R` (or `F2`, or RENAME)
+turns the hint line into a field for its name (`Enter` saves, `Esc` leaves
+the field; at most 40 characters, an empty name is refused; the `id` never
+changes, and a renamed built-in is stored as a changed copy), `D`
+duplicates it (id `<id>-copy`, name "<Name> copy"), `N` adds an empty one
+(`my-layout`),
 `Delete` removes one of the user's own or resets a changed built-in, and
 `Ctrl+Z` / UNDO puts the last deleted one back until the dashboard hides. A
 layout that a schedule rule or another layout's `fallback` names is not
@@ -508,9 +516,19 @@ to the screen like any layout; it grows again after a drop at its edge, so
 there is always room to drag into. No simpler stand-in is shown while
 editing, whatever the scale.
 
-- Drag a tile to move it; drag its right edge, bottom edge or the corner
-  mark to resize. The tile stays put during the drag; an outline with the
-  size in steps shows where it would land, snapping at half a step.
+- Drag a tile to move it; drag any edge or the corner mark (bottom right)
+  to resize. The left and top edges move that side and keep the opposite
+  one where it is. The tile stays put during the drag; an outline with the
+  size in steps shows where it would land, snapping at half a step, and
+  while a tile is moved its name plate follows the pointer.
+- What a drag costs: nothing is drawn between grid steps except the name
+  plate. From the first step until the drop the widgets and the two
+  background glows are not drawn (`plain` in `ui/app.slint`), because each
+  step repaints an area the size of the tile and they were three quarters
+  of that. Measured off screen at 1920x1200 on the largest built-in tile,
+  eight steps a second: 32 ms and about 1 MP per step before (26% of a
+  core), 7 ms after (9% with the plate following; 2.5% for a slow drag). At
+  rest the editor draws nothing.
 - A resize stops at the widget variant's minimum size. A drop that would
   overlap another tile is refused (the outline is red and a line names the
   tile in the way). The Kotlin app allowed partial overlaps and marked them;
@@ -531,6 +549,10 @@ editing, whatever the scale.
   session; REVERT returns to the layout as editing began.
 - A hand edit of the same layout while it is being edited wins and ends
   the editing.
+- One thing has the keyboard at a time. Opening the picker or the editor
+  (the tray can ask at any moment) closes an open settings screen or task
+  sheet; opening the settings screen ends the picker (back to the chosen
+  layout) or the editing (already saved).
 
 Writing a widget: see [docs/widgets.md](widgets.md).
 
