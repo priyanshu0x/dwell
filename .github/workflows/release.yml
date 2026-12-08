@@ -21,7 +21,9 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Toolchain
-        run: rustup toolchain install stable --profile minimal && rustup default stable
+        # MSVC, named outright: development uses the GNU toolchain, which
+        # needs a MinGW install the runner doesn't promise.
+        run: rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal && rustup default stable-x86_64-pc-windows-msvc
 
       - name: Test
         run: cargo test --locked
@@ -54,6 +56,8 @@ jobs:
           $tag = "v${{ steps.package.outputs.version }}"
           gh release view $tag 2>$null
           if ($LASTEXITCODE -ne 0) {
-            gh release create $tag --draft --title "Dwell $tag" --notes "Unsigned build. Sign locally with scripts/release.ps1 -Exe, upload the .sig, then publish."
+            # --target: a manual run has no tag yet; publishing the draft must
+            # tag the commit that was built, not whatever main is by then.
+            gh release create $tag --draft --target $env:GITHUB_SHA --title "Dwell $tag" --notes "Unsigned build. Sign locally with scripts/release.ps1 -Exe, upload the .sig, then publish."
           }
           gh release upload $tag (Get-ChildItem dist | ForEach-Object FullName) --clobber
