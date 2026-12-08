@@ -718,6 +718,9 @@ these guarantees:
   change that. Dwell marks each widget's cache folder while one of its
   scripts runs; if Dwell stopped during a run, the widget waits for RETRY
   ("paused") the next time instead of running again.
+  When the crash log can name the script, the widget is turned off at once
+  instead: its tile says it crashed Dwell and offers Try again, which also
+  clears the paused mark (see [recovery](recovery.md)).
 
 What the sandbox **does not** guarantee:
 
