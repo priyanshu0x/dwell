@@ -245,6 +245,18 @@ fn main() {
     std::process::exit(run() as i32);
 }
 
+/// Command-line output. `println!` panics when the reader has gone
+/// (`dwell version | more`, then q); a closed pipe is not an error here.
+pub(crate) fn say(text: &str) {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+}
+
+pub(crate) fn complain(text: &str) {
+    let _ = std::io::Write::write_all(&mut std::io::stderr().lock(), text.as_bytes());
+}
+
 fn run() -> u32 {
     // Before anything else, in every role: a crash must end the process
     // quietly, never behind a Windows fault dialog (src/recovery/fault.rs).
@@ -259,14 +271,14 @@ fn run() -> u32 {
         // Without this, `--help` would start the tray daemon in silence.
         Some("help") | Some("--help") | Some("-h") | Some("/?") => {
             custom::cli::attach_console();
-            print!("{USAGE}");
+            say(USAGE);
             return 0;
         }
         _ => {}
     }
     if let Some(option) = unknown_option(&args) {
         custom::cli::attach_console();
-        eprint!("dwell: unknown option {option}\n\n{USAGE}");
+        complain(&format!("dwell: unknown option {option}\n\n{USAGE}"));
         return 2;
     }
     let executable = std::env::current_exe().map(|path| path.display().to_string()).unwrap_or_default();

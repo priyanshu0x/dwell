@@ -197,7 +197,7 @@ pub fn main(args: &[String]) -> i32 {
     let args = match Args::parse(args) {
         Ok(args) => args,
         Err(why) => {
-            eprintln!("dwell widget: {why}\n\n{USAGE}");
+            crate::complain(&format!("dwell widget: {why}\n\n{USAGE}\n"));
             return 2;
         }
     };
@@ -256,7 +256,7 @@ pub(crate) fn attach_console() {
         if !usable(stdout) {
             SetStdHandle(STD_OUTPUT_HANDLE, console);
             // The shell has already printed its next prompt: start below it.
-            println!();
+            crate::say("\n");
         }
         if !usable(stderr) {
             SetStdHandle(STD_ERROR_HANDLE, console);
@@ -1517,7 +1517,7 @@ fn live_preview(dir: &Path, mode: DataMode, data_file: Option<PathBuf>, variant:
             let name = report.manifest_or_read().map(|manifest| manifest.name).unwrap_or_else(|| "widget".into());
             let errors: Vec<String> = report.problems.iter().filter(|problem| problem.is_error()).take(4).map(Problem::render).collect();
             for problem in &report.problems {
-                eprintln!("{}", plain(&problem.render()));
+                crate::complain(&format!("{}\n", plain(&problem.render())));
             }
             shared.set_compiled(report.compiled.clone());
             shared.set_values(report.values.clone().unwrap_or_default());
@@ -1553,7 +1553,7 @@ fn live_preview(dir: &Path, mode: DataMode, data_file: Option<PathBuf>, variant:
         let now = super::signature(&dir);
         if *signature.borrow() != now {
             *signature.borrow_mut() = now;
-            eprintln!("reloading ({:.0} s)", started.elapsed().as_secs_f32());
+            crate::complain(&format!("reloading ({:.0} s)\n", started.elapsed().as_secs_f32()));
             load();
         }
         if let (Some(preview), Some(subtitle)) = (weak.upgrade(), shared_for_title.subtitle()) {

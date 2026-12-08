@@ -78,7 +78,8 @@ pub fn version_main(args: &[String]) -> i32 {
     crate::custom::cli::attach_console();
     let json = args.iter().any(|arg| arg == "--json");
     let text = if json { json!({ "ok": true, "version": version::current() }).to_string() } else { format!("Dwell {}", version::current()) };
-    println!("{text}");
+    crate::say(&text);
+    crate::say("\n");
     0
 }
 
@@ -87,7 +88,7 @@ pub fn main(args: &[String]) -> i32 {
     let args = match parse(args) {
         Ok(args) => args,
         Err(why) => {
-            eprintln!("dwell update: {why}\n\n{USAGE}");
+            crate::complain(&format!("dwell update: {why}\n\n{USAGE}\n"));
             return 2;
         }
     };
