@@ -22,6 +22,7 @@ pub fn load_settings(app: &Rc<App>) {
             let (settings, problem) = first_run(app);
             accept(app, settings);
             app.problems.borrow_mut().extend(problem);
+            app.first_run.set(app.persist && app.settings_path.exists());
         }
         Err(problems) => reject(app, problems),
     }

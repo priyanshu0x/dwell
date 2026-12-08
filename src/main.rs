@@ -192,6 +192,10 @@ pub struct App {
     notice: RefCell<Option<(String, String, bool)>>,
     /// The code `main` exits with; tells the supervisor what to do next.
     exit_code: Cell<u32>,
+    /// This start created settings.json: say once where Dwell went.
+    first_run: Cell<bool>,
+    /// False once another program turned out to hold Ctrl+Alt+Space.
+    hotkey_ok: Cell<bool>,
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code, reason = "only the test crash triggers read it"))]
     started: Instant,
 }
@@ -327,6 +331,8 @@ fn run_app(launch: Launch) -> Result<u32, slint::PlatformError> {
         updater: RefCell::new(updater),
         notice: RefCell::new(None),
         exit_code: Cell::new(recovery::policy::code::QUIT),
+        first_run: Cell::new(false),
+        hotkey_ok: Cell::new(true),
         started: Instant::now(),
     });
     // Whoever was away when the old daemon crashed is still away: that idle
@@ -344,7 +350,7 @@ fn run_app(launch: Launch) -> Result<u32, slint::PlatformError> {
         if app.config.borrow().settings.tray_icon || app.launch.mode == LaunchMode::Show {
             tray::install(&app)?;
         }
-        win::spawn_show_hotkey(|| on_ui_thread(show_dashboard));
+        win::spawn_show_hotkey(|| on_ui_thread(show_dashboard), |registered| on_ui_thread(move |app| hotkey_result(app, registered)));
         win::spawn_show_listener(|| on_ui_thread(show_dashboard));
         win::spawn_update_listener(|| {
             on_ui_thread(|app| {
@@ -404,6 +410,13 @@ fn announce_startup(app: &Rc<App>) {
         win::tray_notification(&notice.title, &notice.body, true);
         *app.notice.borrow_mut() = Some((notice.title, notice.body, true));
     }
+    if app.first_run.get() && app.notice.borrow().is_none() {
+        *app.notice.borrow_mut() = Some((
+            "Welcome to Dwell".into(),
+            "Esc hides the dashboard, V switches layouts, F1 lists the keys. To add your city, tasks or calendar: right-click the tray icon > Open settings.json.".into(),
+            false,
+        ));
+    }
     if let Ok(exe) = std::env::current_exe() {
         update::install::cleanup(&exe);
     }
@@ -422,6 +435,26 @@ fn announce_startup(app: &Rc<App>) {
             record.announced = true;
             let _ = update::install::save(&app.data_dir, &record);
         }
+    }
+}
+
+/// The hotkey thread's answer. A first start says where Dwell went (it has
+/// no window of its own); a taken hotkey is said once, or the shortcut
+/// would just silently do nothing.
+fn hotkey_result(app: &Rc<App>, registered: bool) {
+    app.hotkey_ok.set(registered);
+    tray::sync(app);
+    let way_in = if registered { "Press Ctrl+Alt+Space or click the tray icon" } else { "Click the tray icon" };
+    if app.first_run.get() {
+        let minutes = app.config.borrow().settings.idle.timeout_seconds.div_ceil(60);
+        let body = format!("{way_in} to open the dashboard. It also opens by itself after {minutes} min without mouse or keyboard. Right-click the icon for layouts and settings.");
+        win::tray_notification("Dwell is running in the tray", &body, true);
+    } else if !registered && !app.launch.after_crash {
+        win::tray_notification(
+            "Ctrl+Alt+Space is taken",
+            "Another program (an older Dwell, perhaps) holds this shortcut, so it won't open Dwell. Click the tray icon instead, or quit that program and restart Dwell.",
+            true,
+        );
     }
 }
 

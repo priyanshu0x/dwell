@@ -72,12 +72,15 @@ pub fn foreground_is_fullscreen() -> bool {
 }
 
 /// Registers Ctrl+Alt+Space on a dedicated message-loop thread. `on_press`
-/// runs on that thread, so it must hop to the UI thread itself.
-pub fn spawn_show_hotkey(on_press: impl Fn() + Send + 'static) {
+/// runs on that thread, so it must hop to the UI thread itself, and so must
+/// `on_registered`, which is told once whether the chord was free.
+pub fn spawn_show_hotkey(on_press: impl Fn() + Send + 'static, on_registered: impl FnOnce(bool) + Send + 'static) {
     let spawned = std::thread::Builder::new().name("dwell-hotkey".into()).spawn(move || unsafe {
         // Fails when another instance (or the Kotlin daemon) already owns
         // the chord; the tray stays as the way in.
-        if RegisterHotKey(null_mut(), HOTKEY_ID, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, u32::from(VK_SPACE)) == 0 {
+        let registered = RegisterHotKey(null_mut(), HOTKEY_ID, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, u32::from(VK_SPACE)) != 0;
+        on_registered(registered);
+        if !registered {
             return;
         }
         let mut msg: MSG = std::mem::zeroed();
@@ -551,10 +554,14 @@ fn copy_wide(target: &mut [u16], text: &str) {
     target[units.len()] = 0;
 }
 
-pub fn show_about() {
+/// The About box doubles as "where is everything": the way in and the
+/// settings file, for someone who has lost track of both.
+pub fn show_about(settings_path: &std::path::Path, hotkey: bool) {
+    let way_in = if hotkey { "Ctrl+Alt+Space, or click the tray icon" } else { "click the tray icon (Ctrl+Alt+Space is taken by another program)" };
     let text = wide(&format!(
-        "Dwell — a calm dashboard for the screensaver hour.\n\nVersion: {} (Rust port)\nLicense: MIT",
-        crate::update::version::current()
+        "Dwell — a calm dashboard for the screensaver hour.\n\nVersion: {}\nLicense: MIT\n\nOpen the dashboard: {way_in}.\nKeys on the dashboard: F1.\nSettings: {}",
+        crate::update::version::current(),
+        settings_path.display()
     ));
     let title = wide("About Dwell");
     // Off the UI thread: a modal box there would stall the tray, hotkey and

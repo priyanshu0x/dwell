@@ -332,7 +332,7 @@ export component Dashboard inherits Window {
             TouchArea { clicked => { root.help = false; } }
             Rectangle {
                 width: 420px;
-                height: 310px;
+                height: 350px;
                 border-radius: 16px;
                 border-width: 1px;
                 border-color: T.stroke-soft;
@@ -350,6 +350,7 @@ export component Dashboard inherits Window {
                     HelpRow { keys: "Esc (in a field)"; what: "Leave the field; keys work again"; }
                     HelpRow { keys: "Esc (task sheet)"; what: "Close the sheet; the next Esc hides"; }
                     HelpRow { keys: "Ctrl+Alt+Space"; what: "Show from anywhere"; }
+                    HelpRow { keys: "Tray icon"; what: "Layouts, settings.json, quit"; }
                 }
             }
         }
@@ -429,6 +430,8 @@ export component Tray inherits SystemTrayIcon {
     in property <bool> update-enabled: true;
     in property <bool> safe-mode: false;
     in property <bool> crash-log: false;
+    // Drops the shortcut when another program holds it.
+    in property <string> show-title: "Show now (Ctrl+Alt+Space)";
     callback show();
     callback set-layout(string);
     callback edit-layouts();
@@ -449,7 +452,7 @@ export component Tray inherits SystemTrayIcon {
 
     Menu {
         MenuItem {
-            title: "Show now (Ctrl+Alt+Space)";
+            title: root.show-title;
             activated => { root.show(); }
         }
         if root.safe-mode: MenuItem {
@@ -489,6 +492,12 @@ export component Tray inherits SystemTrayIcon {
                 title: "Open widgets folder";
                 activated => { root.open-widgets-folder(); }
             }
+        }
+        // Settings are a file; without this item only a problem or a tile
+        // button led to it.
+        MenuItem {
+            title: "Open settings.json…";
+            activated => { root.open-settings(); }
         }
         MenuSeparator { }
         MenuItem {
