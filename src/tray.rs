@@ -37,6 +37,23 @@ pub fn install(app: &Rc<App>) -> Result<(), slint::PlatformError> {
             }
         }
     });
+    tray.on_choose_layout({
+        let app = weak();
+        move || {
+            if let Some(app) = app.upgrade() {
+                crate::layout_ui::open_picker(&app);
+            }
+        }
+    });
+    tray.on_arrange_layout({
+        let app = weak();
+        move || {
+            if let Some(app) = app.upgrade() {
+                let shown = app.shown_layout.borrow().clone();
+                crate::layout_ui::edit(&app, &shown);
+            }
+        }
+    });
     tray.on_settings({
         let app = weak();
         move || {

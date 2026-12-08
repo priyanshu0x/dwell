@@ -22,6 +22,7 @@ import { PlaceholderTile } from "widgets/placeholder.slint";
 import { CustomTile, CustomView, CustomTileState, CustomLine, CustomSecretAsk } from "widgets/custom.slint";
 import { RecoveryTile, RecoveryView, RecoveryTileState, NoticeCard, NoticeState } from "widgets/recovery.slint";
 import { SettingsSheet, SettingsCorner, SettingsView, SettingRow } from "settings.slint";
+import { LayoutView, LayoutPicker, LayoutCorner, EditOverlay, EditTile, LayoutCard, LayoutBlock, PaletteItem } from "layouts.slint";
 
 // Re-exported so Rust can reach them.
 export { HostApi, TimeWeatherView, WeatherData, ForecastDay, TodosView, TodoRow, TodoCell, TodoNotice, PomodoroView }
@@ -29,6 +30,7 @@ export { CalendarView, CalHero, CalRow, CalDay, CalNotice }
 export { CustomView, CustomTileState, CustomLine, CustomSecretAsk }
 export { RecoveryView, RecoveryTileState, NoticeState }
 export { SettingsView, SettingRow }
+export { LayoutView, EditTile, LayoutCard, LayoutBlock, PaletteItem }
 
 // One tile of the active layout, already in design pixels.
 export struct TileData {
@@ -70,7 +72,9 @@ export global Host {
 
 // Fades and lifts a freshly shown tile into place (mockup's `rise`).
 component Rise inherits Rectangle {
-    property <float> t: 0;
+    // A layout already on screen is rebuilt after every drop in the editor
+    // and when the stage is refitted; fading it in again would flicker.
+    property <float> t: LayoutView.settled ? 1 : 0;
     animate t { duration: 320ms; easing: ease-out; }
     init => { self.t = 1; }
     opacity: t;
@@ -177,8 +181,9 @@ export component Dashboard inherits Window {
     }
 
     keys := FocusScope {
-        // The settings sheet has its own keys; Tab must not land here.
-        enabled: !SettingsView.open;
+        // The settings sheet has its own keys; Tab must not land here. So do
+        // the layout picker and the grid editor.
+        enabled: !SettingsView.open && !LayoutView.picker-open && !LayoutView.editing;
         key-pressed(e) => {
             if (e.text == Key.Escape) {
                 if (root.help) {
@@ -215,6 +220,20 @@ export component Dashboard inherits Window {
                 SettingsView.request();
                 return accept;
             }
+            // Layouts: L looks through them, E edits the one on screen,
+            // 1-9 jump straight to one.
+            if (e.text == "l" || e.text == "L") {
+                LayoutView.open-picker();
+                return accept;
+            }
+            if (e.text == "e" || e.text == "E") {
+                LayoutView.start-editing();
+                return accept;
+            }
+            if (e.text == "1" || e.text == "2" || e.text == "3" || e.text == "4" || e.text == "5" || e.text == "6" || e.text == "7" || e.text == "8" || e.text == "9") {
+                LayoutView.jump(e.text.to-float());
+                return accept;
+            }
             reject
         }
     }
@@ -239,7 +258,7 @@ export component Dashboard inherits Window {
         // it and each widget draws inside its own rectangle.
         Rectangle {
             x: (root.width - self.width) / 2;
-            y: (root.height - self.height) / 2;
+            y: (root.height - (LayoutView.picker-open ? LayoutView.strip-height : 0px) - self.height) / 2;
             width: Host.canvas-width;
             height: Host.canvas-height;
             for tile[i] in Host.tiles: Rise {
@@ -321,6 +340,30 @@ export component Dashboard inherits Window {
             y: max(2px, (self.margin - self.height) / 2);
         }
 
+        // Opposite SETTINGS, in the same margin.
+        if !SettingsView.open && !LayoutView.picker-open && !LayoutView.editing: LayoutCorner {
+            property <length> margin: (root.height - Host.canvas-height) / 2;
+            height: max(16px, min(22px, self.margin - 6px));
+            x: 14px;
+            y: max(2px, (self.margin - self.height) / 2);
+        }
+
+        if LayoutView.editing: EditOverlay {
+            width: root.width;
+            height: root.height;
+            stage-x: (root.width - Host.canvas-width) / 2;
+            stage-y: (root.height - Host.canvas-height) / 2;
+            stage-width: Host.canvas-width;
+            stage-height: Host.canvas-height;
+            closed => { keys.focus(); }
+        }
+
+        if LayoutView.picker-open: LayoutPicker {
+            width: root.width;
+            height: root.height;
+            closed => { keys.focus(); }
+        }
+
         // Widgets' modal sheets, drawn over the whole stage.
         if TodosView.sheet-open: TodoSheet {
             width: root.width;
@@ -358,7 +401,7 @@ export component Dashboard inherits Window {
             TouchArea { clicked => { root.help = false; } }
             Rectangle {
                 width: 420px;
-                height: 376px;
+                height: 460px;
                 border-radius: 16px;
                 border-width: 1px;
                 border-color: T.stroke-soft;
@@ -370,6 +413,9 @@ export component Dashboard inherits Window {
                     Mono { text: "KEYBOARD"; letter-spacing: 3.96px; }
                     HelpRow { keys: "Esc"; what: "Hide the dashboard"; }
                     HelpRow { keys: "V / ⋮"; what: "Next layout"; }
+                    HelpRow { keys: "L"; what: "Choose a layout, with a live view"; }
+                    HelpRow { keys: "1 - 9"; what: "Jump to a layout"; }
+                    HelpRow { keys: "E"; what: "Move, resize, add or remove tiles"; }
                     HelpRow { keys: "S"; what: "Settings"; }
                     HelpRow { keys: "Ctrl+R"; what: "Refresh widgets"; }
                     HelpRow { keys: "Ctrl+X / Ctrl+Q"; what: "Hide the dashboard"; }
@@ -462,6 +508,8 @@ export component Tray inherits SystemTrayIcon {
     callback show();
     callback set-layout(string);
     callback edit-layouts();
+    callback choose-layout();
+    callback arrange-layout();
     callback settings();
     callback open-settings();
     callback open-widgets-folder();
@@ -512,6 +560,14 @@ export component Tray inherits SystemTrayIcon {
                 activated => { root.set-layout(layout.id); }
             }
             MenuSeparator { }
+            MenuItem {
+                title: "Choose with a live view…";
+                activated => { root.choose-layout(); }
+            }
+            MenuItem {
+                title: "Move and resize tiles…";
+                activated => { root.arrange-layout(); }
+            }
             MenuItem {
                 title: "Edit layouts in settings.json…";
                 activated => { root.edit-layouts(); }

@@ -136,6 +136,7 @@ fn reject(app: &Rc<App>, problems: Vec<String>) {
 }
 
 fn settings_changed(app: &Rc<App>) {
+    crate::layout_ui::settings_reloaded(app);
     refresh_custom(app);
     apply_layout(app, true);
     tray::sync(app);
@@ -189,7 +190,14 @@ fn now() -> NaiveDateTime {
 /// Shows whichever layout the manual choice and schedule call for now.
 /// Cheap when nothing changed, so it runs every tick.
 pub fn apply_layout(app: &Rc<App>, force: bool) {
-    let resolved = app.config.borrow().resolve(now()).to_string();
+    // A layout being edited stays put whatever the schedule says; the
+    // picker's preview stands in for the chosen layout while it is open.
+    let resolved = if app.layouts.editing() {
+        app.shown_layout.borrow().clone()
+    } else {
+        let config = app.config.borrow();
+        app.layouts.preview().filter(|id| config.layout(id).is_some()).unwrap_or_else(|| config.resolve(now()).to_string())
+    };
     if !force && *app.shown_layout.borrow() == resolved {
         return;
     }
@@ -240,6 +248,11 @@ pub fn cycle_layout(app: &Rc<App>) {
     choose_layout(app, &next);
 }
 
+/// The settings screen's "Choose layout…": the picker with live previews.
+pub fn open_layout_picker(app: &Rc<App>) {
+    crate::layout_ui::open_picker(app);
+}
+
 /// The entry the tray "Edit layouts" action copies into settings.json.
 pub fn shown_entry_needs_copy(app: &Rc<App>) -> Option<Layout> {
     let config = app.config.borrow();
@@ -250,7 +263,8 @@ pub fn shown_entry_needs_copy(app: &Rc<App>) -> Option<Layout> {
 /// Picks the stand-in for the chosen layout on the current screen (see
 /// `fallback`). True when that changed what is drawn.
 pub fn refit(app: &Rc<App>) -> bool {
-    let next = app.screen.get().and_then(|screen| {
+    // The layout being edited is shown as it is, however small it gets.
+    let next = app.screen.get().filter(|_| !app.layouts.editing()).and_then(|screen| {
         let config = app.config.borrow();
         let entry = config.layout(&app.shown_layout.borrow())?;
         crate::fallback::substitute(&entry.layout, &config.layouts, screen)
@@ -264,6 +278,9 @@ pub fn refit(app: &Rc<App>) -> bool {
 
 /// The layout drawn now: the chosen one, or its stand-in on a small screen.
 fn on_screen(app: &Rc<App>) -> Option<Layout> {
+    if let Some(layout) = crate::layout_ui::edited(app) {
+        return Some(layout);
+    }
     if let Some(layout) = app.substitute.borrow().as_ref() {
         return Some(layout.clone());
     }
@@ -271,8 +288,13 @@ fn on_screen(app: &Rc<App>) -> Option<Layout> {
 }
 
 pub fn canvas(app: &Rc<App>) -> stage::Canvas {
+    // While editing, the stage is the grid with room to drag into.
+    if let Some((width, height, _)) = crate::layout_ui::edit_canvas(app) {
+        return stage::Canvas { width, height };
+    }
     let rect = on_screen(app).unwrap_or_else(|| Layout { id: String::new(), name: String::new(), tiles: Vec::new(), fallback: None }).canvas();
-    stage::Canvas { width: rect.width, height: rect.height }
+    // The picker's strip takes the bottom of the window: fit above it.
+    stage::Canvas { width: rect.width, height: rect.height + crate::layout_ui::strip(app) }
 }
 
 /// A tile as the dashboard draws it.
@@ -356,8 +378,11 @@ pub fn push_to_dashboard(app: &Rc<App>) {
     let layout = substitute.as_ref().unwrap_or(&entry.layout);
     host.set_fallback_note(substitute.as_ref().map(|shown| crate::fallback::note(&entry.layout, shown)).unwrap_or_default().into());
     let canvas = layout.canvas();
-    host.set_canvas_width(canvas.width);
-    host.set_canvas_height(canvas.height);
+    // While editing: the larger grid, with the tiles inset by its margin.
+    let (canvas_width, canvas_height, inset) = crate::layout_ui::edit_canvas(app).unwrap_or((canvas.width, canvas.height, 0.0));
+    host.set_canvas_width(canvas_width);
+    host.set_canvas_height(canvas_height);
+    crate::layout_ui::sync(app, &ui, &layout.id);
     let (placed, paused) = pause_crashed(placements(layout), &app.recovery.borrow());
     ui.global::<RecoveryView>().set_tiles(ModelRc::new(VecModel::from(paused)));
     host.set_notice(notice(app));
@@ -377,8 +402,8 @@ pub fn push_to_dashboard(app: &Rc<App>) {
             let factory = if tile.custom.is_some() { factories.get(tile.slot).cloned().unwrap_or_default() } else { Default::default() };
             TileData {
                 widget: tile.widget.into(),
-                x: tile.x,
-                y: tile.y,
+                x: tile.x + inset,
+                y: tile.y + inset,
                 width: tile.width,
                 height: tile.height,
                 variant: tile.variant as i32,
