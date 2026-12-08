@@ -309,7 +309,17 @@ export component Dashboard inherits Window {
             }
         }
 
-        if Host.fallback-note != "": Mono {
+        // NEW in the picker makes a layout with nothing in it; kept, it
+        // would be a blank screen with no word about what to do.
+        if Host.tiles.length == 0 && !LayoutView.editing: Text {
+            text: "This layout has no widgets yet. Press E to add some.";
+            font-family: T.sans;
+            font-size: 15px;
+            color: T.muted;
+        }
+
+        // A notice takes the same margin and matters more.
+        if Host.fallback-note != "" && Host.notice.title == "": Mono {
             x: (root.width - self.width) / 2;
             y: root.height - self.height - 10px;
             text: Host.fallback-note;
@@ -328,20 +338,23 @@ export component Dashboard inherits Window {
             act(id) => { Host.notice-action(id); }
         }
 
-        // Kept inside the margin above the stage so it never sits on a tile.
-        if !SettingsView.open: SettingsCorner {
+        // Kept inside the margin above the stage so it never sits on a tile
+        // or its gear: a short screen leaves about 15px there, so the label
+        // shrinks with it. The picker and the editor cover it, so it would
+        // be a label that can't be clicked.
+        if !SettingsView.open && !LayoutView.picker-open && !LayoutView.editing && root.corners-fit: SettingsCorner {
             property <length> margin: (root.height - Host.canvas-height) / 2;
-            height: max(16px, min(22px, self.margin - 6px));
+            height: max(11px, min(22px, self.margin - 4px));
             x: root.width - self.width - 14px;
-            y: max(2px, (self.margin - self.height) / 2);
+            y: max(1px, (self.margin - self.height) / 2);
         }
 
         // Opposite SETTINGS, in the same margin.
-        if !SettingsView.open && !LayoutView.picker-open && !LayoutView.editing: LayoutCorner {
+        if !SettingsView.open && !LayoutView.picker-open && !LayoutView.editing && root.corners-fit: LayoutCorner {
             property <length> margin: (root.height - Host.canvas-height) / 2;
-            height: max(16px, min(22px, self.margin - 6px));
+            height: max(11px, min(22px, self.margin - 4px));
             x: 14px;
-            y: max(2px, (self.margin - self.height) / 2);
+            y: max(1px, (self.margin - self.height) / 2);
         }
 
         if LayoutView.editing: EditOverlay {
@@ -351,6 +364,7 @@ export component Dashboard inherits Window {
             stage-y: (root.height - Host.canvas-height) / 2;
             stage-width: Host.canvas-width;
             stage-height: Host.canvas-height;
+            top: Host.banner != "" ? banner.y + banner.height + 8px : 10px;
             closed => { keys.focus(); }
         }
 
@@ -372,7 +386,8 @@ export component Dashboard inherits Window {
             closed => { keys.focus(); }
         }
 
-        if Host.banner != "": Rectangle {
+        banner := Rectangle {
+            visible: Host.banner != "";
             x: (root.width - self.width) / 2;
             y: 12px;
             width: min(root.width - 24px, 720px);
@@ -396,15 +411,16 @@ export component Dashboard inherits Window {
             background: #050507cc;
             TouchArea { clicked => { root.help = false; } }
             Rectangle {
-                width: 420px;
-                height: 460px;
+                width: min(root.width - 24px, 640px);
+                // As tall as its rows, so a new row never falls off the box.
+                height: help-rows.preferred-height;
                 border-radius: 16px;
                 border-width: 1px;
                 border-color: T.stroke-soft;
                 background: T.panel;
-                VerticalLayout {
+                help-rows := VerticalLayout {
                     padding: 24px;
-                    spacing: 12px;
+                    spacing: 11px;
                     alignment: start;
                     Mono { text: "KEYBOARD"; letter-spacing: 3.96px; }
                     HelpRow { keys: "Esc"; what: "Hide the dashboard"; }
@@ -412,7 +428,9 @@ export component Dashboard inherits Window {
                     HelpRow { keys: "L"; what: "Choose a layout, with a live view"; }
                     HelpRow { keys: "1 - 9"; what: "Jump to a layout"; }
                     HelpRow { keys: "E"; what: "Move, resize, add or remove tiles"; }
-                    HelpRow { keys: "S"; what: "Settings"; }
+                    HelpRow { keys: "  in the picker"; what: "← → look · Enter keep · E edit · D copy · N new · R rename · Del"; }
+                    HelpRow { keys: "  while editing"; what: "Tab pick · arrows move · Shift+arrows resize · A add · Del · Ctrl+Z"; }
+                    HelpRow { keys: "S  /  Ctrl+,"; what: "Settings (Ctrl+Tab changes tab)"; }
                     HelpRow { keys: "Ctrl+R"; what: "Refresh widgets"; }
                     HelpRow { keys: "Ctrl+X / Ctrl+Q"; what: "Hide the dashboard"; }
                     HelpRow { keys: "F1 / ?"; what: "Toggle this help"; }

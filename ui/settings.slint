@@ -644,7 +644,7 @@ export component SettingsCorner inherits Rectangle {
     animate background, border-color { duration: 160ms; }
     label := Mono {
         text: "SETTINGS";
-        font-size: 10px;
+        font-size: min(10px, root.height - 3px);
         letter-spacing: 1.8px;
         color: ta.has-hover ? T.text : T.faint;
     }

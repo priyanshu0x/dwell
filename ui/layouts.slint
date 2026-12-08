@@ -109,7 +109,8 @@ component Chip inherits Rectangle {
     background: ta.has-hover ? #ffffff12 : #ffffff05;
     label := Mono {
         text: root.text;
-        font-size: 10px;
+        // Fits the corner labels when a short screen makes them thin.
+        font-size: min(10px, root.height - 3px);
         letter-spacing: 1.6px;
         color: ta.has-hover ? T.text : root.tint;
     }
@@ -436,6 +437,8 @@ export component EditOverlay inherits Rectangle {
     in property <length> stage-y;
     in property <length> stage-width;
     in property <length> stage-height;
+    // Where the bar starts: under a settings.json warning when there is one.
+    in property <length> top: 10px;
     callback closed();
 
     // The tile being dragged (index into edit-tiles), or -1.
@@ -880,7 +883,7 @@ export component EditOverlay inherits Rectangle {
     // The Kotlin editor's banner, with the actions it left to the keyboard.
     Rectangle {
         x: (root.width - self.width) / 2;
-        y: 10px;
+        y: root.top;
         width: min(root.width - 24px, bar.preferred-width + 28px);
         height: 36px;
         border-radius: 18px;
@@ -942,7 +945,7 @@ export component EditOverlay inherits Rectangle {
 
     if (root.drag >= 0 ? root.why : LayoutView.message) != "": Rectangle {
         x: (root.width - self.width) / 2;
-        y: 52px;
+        y: root.top + 42px;
         width: min(root.width - 24px, why-text.preferred-width + 28px);
         height: 28px;
         border-radius: 14px;
@@ -960,9 +963,9 @@ export component EditOverlay inherits Rectangle {
 
     if root.adding: Rectangle {
         x: (root.width - self.width) / 2;
-        y: 52px;
+        y: root.top + 42px;
         width: 320px;
-        height: min(root.height - 72px, list.preferred-height + 20px);
+        height: min(root.height - root.top - 62px, list.preferred-height + 20px);
         border-radius: 12px;
         border-width: 1px;
         border-color: T.stroke-soft;
