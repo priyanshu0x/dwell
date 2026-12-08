@@ -131,6 +131,9 @@ It opens on the monitor the mouse pointer is on.
 |---|---|
 | `Esc` | Hide the dashboard. In a text field, it leaves the field first; with a task open, it closes the task first. |
 | `V`, or the ⋮ button on any tile | Show the next layout |
+| `L`, or **LAYOUTS** in the top left corner | Look through the layouts and pick one ([Layouts](#layouts)) |
+| `1` to `9` | Go straight to the first, second, ... layout |
+| `E`, or **EDIT** in the top left corner | Move, resize, add or remove tiles ([Changing a layout](#changing-a-layout)) |
 | `S` or `Ctrl+,`, or **SETTINGS** in the top right corner | Open the settings screen |
 | `Ctrl+R` | Refresh every widget now |
 | `Ctrl+X` or `Ctrl+Q` | Hide the dashboard |
@@ -325,9 +328,27 @@ Panel > Credential Manager > Windows Credentials) the entries are named
 
 ## Layouts
 
-A layout is what the dashboard shows: a set of tiles on a grid. Switch with
-`V`, the ⋮ button on any tile, or the tray's **Layout** menu. Dwell remembers
-your choice.
+A layout is what the dashboard shows: a set of tiles on a grid. Dwell
+remembers the one you choose.
+
+**To choose by looking:** press `L` (or click **LAYOUTS** in the top left
+corner, or tray > **Layout** > **Choose with a live view…**). A strip of
+small pictures opens along the bottom, one per layout. Move along it with
+the arrow keys or the mouse: the dashboard above the strip changes to each
+layout as you go, with your real widgets in it. `Enter` (or **KEEP**, or a
+second click on the picture) keeps the one you are looking at; `Esc` goes
+back to the one you had. A layout marked **NEEDS A LARGER SCREEN** is too
+big for this screen, so Dwell would show a simpler one in its place.
+
+Quicker ways when you know the layouts: `1` to `9` jump to a layout by its
+place in the strip, `V` shows the next one,
+and the tray's **Layout** menu lists them by name.
+
+From the strip you can also **EDIT** the layout you are looking at (`E`),
+**DUPLICATE** it (`D`), start a **NEW** empty one (`N`), and **DELETE** one
+of your own (`Delete`). A built-in you changed has **RESET** in that place,
+which brings the original back. Deleting can be undone with **UNDO** (or
+`Ctrl+Z`) until you hide the dashboard. Built-in layouts can't be deleted.
 
 | Layout | Shows |
 |---|---|
@@ -341,11 +362,38 @@ your choice.
 
 ### Changing a layout
 
-Layouts are edited in settings.json. The easy start: show the layout you
-want to change, then right-click the tray icon > **Layout** > **Edit layouts
-in settings.json…**. Dwell copies that layout into the file (as
-`"layouts": [ ... ]`) and opens it. Your copy replaces the built-in one; delete
-it from the file to get the original back.
+Show the layout you want to change and press `E` (or click **EDIT** in the
+top left corner, or tray > **Layout** > **Move and resize tiles…**). The
+dashboard zooms out a little and shows its grid, with room around the tiles.
+
+| To | Do this |
+|---|---|
+| Move a tile | Drag it. An outline shows where it will land; it snaps to the grid. |
+| Resize a tile | Drag its right edge, its bottom edge, or the corner mark in its bottom right. |
+| Add a widget | **+ ADD WIDGET** (or `A`), then pick one. It lands in the first free spot. |
+| Remove a tile | Click it, then the **×** in its corner (or `Delete`). |
+| Use the keyboard | `Tab` picks the next tile; arrow keys move it one step; `Shift` + arrow keys resize it. |
+| Take a step back | **UNDO** (or `Ctrl+Z`). **REVERT** goes back to how the layout was when you started. |
+| Finish | **DONE**, `Enter`, `E` or `Esc`. |
+
+Every change is saved as you make it; there is no Save button. Two things
+are refused, and a red line says why: a tile smaller than its widget needs
+(the outline stops shrinking), and a tile dropped onto another one (the
+outline turns red; move or shrink the other tile first). The widgets
+themselves can't be clicked while you edit.
+
+The first time you change a built-in layout, Dwell keeps your version in
+settings.json under the same name. **RESET** in the layout strip (or
+**REVERT** while editing) brings the original back.
+
+On a small screen a large layout may be shown as a simpler one. While you
+edit, you always see the real layout, however small it has to be drawn.
+
+**By hand.** Everything above writes `"layouts"` in settings.json, and you
+can edit that directly: tray > **Layout** > **Edit layouts in
+settings.json…** copies the layout on screen into the file (if it is a
+built-in) and opens it. This is also where a layout's name and its
+`fallback` are changed.
 
 A layout looks like this:
 
@@ -368,8 +416,9 @@ A layout looks like this:
 - `"fallback": "clock"` on a layout names a simpler layout to show on
   screens too small for it.
 
-To add a layout of your own, add another entry to `"layouts"` with a new
-`id`. It then appears in the tray menu and in the `V` cycle.
+To add a layout by hand, add another entry to `"layouts"` with a new `id`
+(or press `N` in the layout strip). It then appears in the strip, the tray
+menu and the `V` cycle.
 
 ## Schedules
 

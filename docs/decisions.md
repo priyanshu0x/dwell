@@ -309,6 +309,45 @@ Dates are when the work landed (the Rust port ran from 2026-12-07 to
 - **Why:** the shortcut doing nothing, with no explanation, was the most
   likely first-day frustration while the old app ran beside the new one.
 
+## Layouts by hand (2026-12-08)
+
+### The Kotlin grid's editing, on the Rust grid
+
+- **Decision:** tiles can be moved, resized, added and removed on the
+  dashboard (`E`), with the Kotlin editor's behaviour: drag a tile to move
+  it, drag from its bottom right (here also the right and bottom edges) to
+  resize, an outline that snaps to the grid, the size shown in steps, a
+  minimum size per widget, every change saved at once.
+- **Kept from the Rust version:** the grid itself. The Kotlin grid was 12
+  columns by 6 rows stretched over the whole screen, so a tile's shape
+  depended on the monitor. The Rust widgets are drawn in fixed design
+  pixels on 48 px steps and scaled as a whole (what keeps text readable
+  from 10 to 32 inches, and what the small-screen fallback measures), and
+  every existing layout and settings file is written in those steps. The
+  editor adds room instead: two free steps around the tiles, growing after
+  each drop at the edge.
+- **Changed on purpose:** the Kotlin editor allowed tiles to overlap partly
+  and marked them red. Here overlapping tiles make settings.json invalid,
+  so a drop onto another tile is refused with the reason. During a drag
+  only the outline moves, not the widget, so a drag repaints two thin
+  rectangles on the software renderer.
+- **Rejected:** pushing other tiles out of the way on a drop. The Kotlin
+  app didn't, and a push the user didn't ask for is hard to predict on a
+  free-form grid.
+
+### Layouts are chosen by looking, not by name
+
+- **Decision:** `L` opens a strip of layout cards under the dashboard;
+  selecting a card shows that layout live, with the real widgets, and
+  `Enter` keeps it. `1`-`9` jump to a layout; `V` still cycles.
+- **Why:** nobody can tell "Sidecar" from "Console" by the name (owner,
+  2026-12-08).
+- **Rejected:** rendering every layout's real widgets small inside the
+  cards. It would create every widget once per layout (seven layouts, up
+  to three widgets each) on a software renderer to show text too small to
+  read; the dashboard behind the strip is the true view, and the cards are
+  block diagrams with the widget names.
+
 ## Open questions
 
 Defaults in the code that the owner has not confirmed:

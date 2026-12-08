@@ -440,6 +440,63 @@ layouts in settings.json…" copies the layout on screen into the file (if it
 is a built-in) and opens the file in your editor (Notepad when `.json` has no
 association).
 
+### Choosing with a live view
+
+`L`, the LAYOUTS label (top left), or tray > Layout > "Choose with a live
+view…" opens the picker (`ui/layouts.slint`, `src/layout_ui.rs`): a strip
+along the bottom with one card per layout. Each card is a block diagram of
+the layout's tiles (their real proportions and widget names), not a
+rendering: the dashboard above the strip is the live view. Selecting a card
+(arrows, `Tab`, `Home`/`End`, `1`-`9`, a click) shows that layout on the
+dashboard with the real widgets, without writing anything; `Enter`, KEEP or
+a second click chooses it (as a switch by hand, see [Schedule](#schedule));
+`Esc` or a click on the dashboard restores what was there. Cards say
+BUILT-IN, BUILT-IN · CHANGED or YOURS, and NEEDS A LARGER SCREEN when the
+layout would be replaced on this screen (the same test as
+[Screen sizes](#screen-sizes)).
+
+From the picker: `E` edits the selected layout, `D` duplicates it (id
+`<id>-copy`, name "<Name> copy"), `N` adds an empty one (`my-layout`),
+`Delete` removes one of the user's own or resets a changed built-in, and
+`Ctrl+Z` / UNDO puts the last deleted one back until the dashboard hides. A
+layout that a schedule rule or another layout's `fallback` names is not
+deleted; the status line says which. Deleting the chosen layout chooses the
+first built-in. Outside the picker, `1`-`9` switch to the n-th layout.
+
+### Editing on the grid
+
+`E`, the EDIT label, or tray > Layout > "Move and resize tiles…" edits the
+layout on screen (`src/editor.rs` holds the rules). The grid is the one
+layouts are written in: 48 px steps, 20 px gutters. While editing, the
+stage is the tiles' bounding box plus two free steps on every side, scaled
+to the screen like any layout; it grows again after a drop at its edge, so
+there is always room to drag into. No simpler stand-in is shown while
+editing, whatever the scale.
+
+- Drag a tile to move it; drag its right edge, bottom edge or the corner
+  mark to resize. The tile stays put during the drag; an outline with the
+  size in steps shows where it would land, snapping at half a step.
+- A resize stops at the widget variant's minimum size. A drop that would
+  overlap another tile is refused (the outline is red and a line names the
+  tile in the way). The Kotlin app allowed partial overlaps and marked them;
+  here any overlap makes settings.json invalid, so it never gets that far.
+- A tile moved left of or above the others shifts the rest instead: tiles
+  are stored from column 0, row 0, and the stage only draws their bounding
+  box.
+- + ADD WIDGET lists every built-in variant and every installed custom
+  widget at its minimum size; the new tile takes the first gap inside the
+  bounding box, or goes to the right of everything. × or `Delete` removes
+  the selected tile.
+- Keyboard: `Tab` selects, arrows move one step, `Shift` + arrows resize,
+  `Ctrl+Z` undoes, `A` opens the widget list, `Enter` / `E` / `Esc` finish.
+- Every change is written to `"layouts"` in settings.json at once (in
+  memory only in `--dev`, or when the file has a mistake, which the editor
+  says). A built-in is copied into the file on its first change; a copy
+  that equals the built-in again is removed. UNDO keeps 50 steps for the
+  session; REVERT returns to the layout as editing began.
+- A hand edit of the same layout while it is being edited wins and ends
+  the editing.
+
 Writing a widget: see [docs/widgets.md](widgets.md).
 
 ## Schedule
