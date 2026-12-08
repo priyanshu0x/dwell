@@ -69,7 +69,9 @@ pub struct Updates {
 
 impl Default for Updates {
     fn default() -> Self {
-        Updates { auto_check: true, prerelease: false, auto_install: false }
+        // Installing by itself is the default (owner decision 2026-12-08):
+        // a file without the field gets it too.
+        Updates { auto_check: true, prerelease: false, auto_install: true }
     }
 }
 
@@ -345,11 +347,11 @@ mod tests {
     }
 
     #[test]
-    fn updates_are_checked_by_default_and_never_installed_unasked() {
+    fn updates_are_checked_and_installed_by_default_and_can_be_turned_off() {
         let parsed = settings(json!({}));
-        assert!(parsed.updates.auto_check && !parsed.updates.auto_install && !parsed.updates.prerelease);
+        assert!(parsed.updates.auto_check && parsed.updates.auto_install && !parsed.updates.prerelease);
         assert!(!serde_json::to_string(&parsed).unwrap().contains("updates"), "defaults aren't written");
-        assert!(settings(json!({ "updates": { "autoInstall": true } })).updates.auto_install);
+        assert!(!settings(json!({ "updates": { "autoInstall": false } })).updates.auto_install);
     }
 
     #[test]

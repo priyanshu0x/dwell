@@ -26,10 +26,14 @@ use std::time::{Duration, Instant};
 
 const CHECK_FILE: &str = "update-check.json";
 /// First automatic check: this long after start, plus up to `FIRST_JITTER`.
-const FIRST_CHECK: Duration = Duration::from_secs(10 * 60);
-const FIRST_JITTER: u64 = 10 * 60;
-const EVERY: i64 = 24 * 3600;
-const EVERY_JITTER: u64 = 2 * 3600;
+/// Short, because updates install by themselves and a PC that is only on for
+/// an hour should still get one; late enough to stay out of the login rush.
+const FIRST_CHECK: Duration = Duration::from_secs(2 * 60);
+const FIRST_JITTER: u64 = 3 * 60;
+/// Four checks a day: a fix reaches a running PC the same day, and one small
+/// request every six hours is far inside GitHub's unauthenticated limit.
+const EVERY: i64 = 6 * 3600;
+const EVERY_JITTER: u64 = 3600;
 /// After a failed or skipped check (offline, fullscreen app), try again in.
 const RETRY: Duration = Duration::from_secs(60 * 60);
 
@@ -69,6 +73,7 @@ pub enum Status {
 }
 
 /// The moment, as the host sees it, for deciding what may happen now.
+#[derive(Clone)]
 pub struct Moment {
     pub auto_check: bool,
     pub prerelease: bool,
@@ -120,7 +125,7 @@ impl Updater {
         let remembered = if persist { load_remembered(data_dir) } else { Remembered::default() };
         let now = crate::recovery::now_unix();
         let since_last = now - remembered.last_check;
-        // A restart doesn't mean another check: the daily rhythm carries on.
+        // A restart doesn't mean another check: the rhythm carries on.
         let wait = if remembered.last_check > 0 && (0..EVERY).contains(&since_last) {
             Duration::from_secs((EVERY - since_last) as u64 + jitter(EVERY_JITTER))
         } else {
@@ -296,7 +301,11 @@ impl Updater {
                     }
                     Ok(Some(offer)) => {
                         let version = offer.version.to_string();
-                        if self.remembered.notified != version || manual {
+                        // Installing by itself stays quiet until it is done:
+                        // the one note is "Updated to vX" after the trial.
+                        if manual && moment.auto_install {
+                            effects.push(Effect::Notify { title: format!("Dwell {version} is available"), body: "It installs by itself at the next quiet moment.".into() });
+                        } else if !moment.auto_install && (self.remembered.notified != version || manual) {
                             let body = if offer.notes.is_empty() { "Tray > Update to install it.".to_string() } else { offer.notes.clone() };
                             effects.push(Effect::Notify { title: format!("Dwell {version} is available"), body });
                             self.remembered.notified = version;
@@ -467,14 +476,44 @@ mod tests {
     }
 
     #[test]
-    fn nothing_installs_without_the_click_unless_opted_in() {
+    fn with_install_by_itself_off_nothing_installs_without_the_click() {
         let mut updater = updater();
         updater.status = Status::Ready { staged: staged(), notes: String::new() };
         updater.tick(&moment());
         assert!(matches!(updater.status, Status::Ready { .. }));
-        let opted = Moment { auto_install: true, dashboard_visible: true, ..moment() };
-        updater.tick(&opted);
-        assert_eq!(updater.waiting.as_deref(), Some("installs when the dashboard is hidden"));
+        assert_eq!(updater.waiting, None);
+    }
+
+    #[test]
+    fn installing_by_itself_is_quiet_and_still_waits_for_a_good_moment() {
+        let mut updater = updater();
+        let auto = Moment { auto_install: true, ..moment() };
+        let mut effects = Vec::new();
+        updater.finish(Done::Checked(Ok(Some(offer())), false), &auto, &mut effects);
+        assert!(effects.is_empty(), "no note until it is installed");
+        assert!(updater.wanted, "the download starts without a click");
+
+        updater.status = Status::Ready { staged: staged(), notes: String::new() };
+        for (blocked, why) in [
+            (Moment { dashboard_visible: true, ..auto.clone() }, "installs when the dashboard is hidden"),
+            (Moment { fullscreen: true, ..auto.clone() }, "installs when the fullscreen app closes"),
+            (Moment { busy: Some("the focus round".into()), ..auto.clone() }, "installs when the focus round ends"),
+        ] {
+            updater.tick(&blocked);
+            assert_eq!(updater.waiting.as_deref(), Some(why));
+            assert!(matches!(updater.status, Status::Ready { .. }));
+        }
+    }
+
+    #[test]
+    fn a_rolled_back_version_is_not_fetched_again_by_itself() {
+        let mut updater = updater();
+        updater.remembered.failed = "9.0.0".into();
+        let auto = Moment { auto_install: true, ..moment() };
+        let mut effects = Vec::new();
+        updater.finish(Done::Checked(Ok(Some(offer())), false), &auto, &mut effects);
+        assert!(matches!(updater.status, Status::UpToDate));
+        assert!(!updater.wanted && effects.is_empty());
     }
 
     #[test]
