@@ -68,6 +68,8 @@ impl LaunchMode {
 #[derive(Debug, PartialEq)]
 struct Launch {
     mode: LaunchMode,
+    /// Started with no arguments at all: a double-click on dwell.exe.
+    bare: bool,
     /// `--dev <layout>` starts on that layout.
     layout: Option<String>,
     /// Started by the supervisor (src/recovery/supervisor.rs) as the real
@@ -98,8 +100,48 @@ impl Launch {
             LaunchMode::Dev => args.get(1).map(|name| name.to_lowercase()),
             _ => None,
         };
-        Launch { mode, layout, child, after_crash }
+        Launch { mode, bare: args.is_empty(), layout, child, after_crash }
     }
+
+    fn when_already_running(&self) -> WhenAlreadyRunning {
+        match self.mode {
+            // Opening dwell.exe again means "where is it?": answer with the
+            // dashboard. `--daemon` (start at login) stays quiet.
+            LaunchMode::Daemon if self.bare => WhenAlreadyRunning::ShowThenExit,
+            mode => mode.when_already_running(),
+        }
+    }
+}
+
+const USAGE: &str = "\
+Dwell - a calm dashboard for the moments your PC is idle.
+
+  dwell                  Start Dwell in the tray. If it is already running,
+                         open the dashboard instead.
+  dwell --show           Start Dwell (if needed) and open the dashboard now.
+  dwell --daemon         Start Dwell in the tray; do nothing if it already
+                         runs (what Start at login uses).
+  dwell --dev [layout]   Try the dashboard in an ordinary window. Saves
+                         nothing: no settings, secrets or caches.
+  dwell widget ...       Custom widgets: create, check, install, update.
+                         `dwell widget help` lists the commands.
+  dwell update ...       Check for and install a new version.
+                         `dwell update help` lists the commands.
+  dwell version          Print the version.
+  dwell --help           This text.
+  /s /c /p               Screen-saver modes, when installed as a .scr.
+
+Once it runs: Ctrl+Alt+Space or a click on the tray icon opens the
+dashboard, Esc hides it, F1 lists the keys. Settings are in settings.json;
+right-click the tray icon > Open settings.json.
+User guide: docs/guide.md in https://github.com/priyanshu0x/dwell
+";
+
+/// The first `--option` this build doesn't know, if any. Bare words and
+/// `/x` screen-saver arguments are left alone, as the Kotlin launcher did.
+fn unknown_option(args: &[String]) -> Option<&str> {
+    const KNOWN: [&str; 5] = ["--show", "--daemon", "--dev", "--child", "--after-crash"];
+    args.iter().map(String::as_str).find(|arg| arg.starts_with("--") && !KNOWN.iter().any(|known| arg.eq_ignore_ascii_case(known)))
 }
 
 pub struct App {
@@ -194,14 +236,25 @@ fn run() -> u32 {
         Some("widget") => return custom::cli::main(&args[1..]) as u32,
         Some("update") => return update::cli::main(&args[1..]) as u32,
         Some("version") | Some("--version") => return update::cli::version_main(&args[1..]) as u32,
+        // Without this, `--help` would start the tray daemon in silence.
+        Some("help") | Some("--help") | Some("-h") | Some("/?") => {
+            custom::cli::attach_console();
+            print!("{USAGE}");
+            return 0;
+        }
         _ => {}
+    }
+    if let Some(option) = unknown_option(&args) {
+        custom::cli::attach_console();
+        eprint!("dwell: unknown option {option}\n\n{USAGE}");
+        return 2;
     }
     let executable = std::env::current_exe().map(|path| path.display().to_string()).unwrap_or_default();
     let launch = Launch::parse(&args, &executable);
     if launch.mode == LaunchMode::Preview {
         return 0;
     }
-    let single = launch.mode.when_already_running();
+    let single = launch.when_already_running();
     if single != WhenAlreadyRunning::RunAnyway && !launch.child {
         if !win::claim_single_instance() {
             if single == WhenAlreadyRunning::ShowThenExit {
@@ -790,6 +843,24 @@ mod tests {
         assert_eq!(LaunchMode::Show.when_already_running(), WhenAlreadyRunning::ShowThenExit);
         assert_eq!(LaunchMode::Dev.when_already_running(), WhenAlreadyRunning::RunAnyway);
         assert_eq!(LaunchMode::Screensaver.when_already_running(), WhenAlreadyRunning::RunAnyway);
+    }
+
+    #[test]
+    fn opening_dwell_again_shows_the_dashboard_but_login_starts_stay_quiet() {
+        assert_eq!(parse(&[], "dwell.exe").when_already_running(), WhenAlreadyRunning::ShowThenExit);
+        assert_eq!(parse(&["--daemon"], "dwell.exe").when_already_running(), WhenAlreadyRunning::Exit);
+        assert_eq!(parse(&["--show"], "dwell.exe").when_already_running(), WhenAlreadyRunning::ShowThenExit);
+        assert_eq!(parse(&[], "C:\\Windows\\Dwell.scr").when_already_running(), WhenAlreadyRunning::RunAnyway);
+    }
+
+    #[test]
+    fn unknown_options_are_named_but_known_and_legacy_arguments_pass() {
+        let args = |list: &[&str]| list.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+        assert_eq!(unknown_option(&args(&["--sho"])), Some("--sho"));
+        assert_eq!(unknown_option(&args(&["--dev", "everyday", "--verbose"])), Some("--verbose"));
+        for fine in [&["--SHOW"][..], &["--daemon"], &["--dev", "focus"], &["--child", "--after-crash"], &["/s"], &["/p", "1234"], &["daemon"], &[]] {
+            assert_eq!(unknown_option(&args(fine)), None, "{fine:?}");
+        }
     }
 
     #[test]
