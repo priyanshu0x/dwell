@@ -157,6 +157,7 @@ pub fn open(app: &Rc<App>) {
 /// the Widgets tab as it is.
 pub fn open_at(app: &Rc<App>, section: &str) {
     crate::show_dashboard(app);
+    crate::layout_ui::leave(app);
     let Some(ui) = app.dashboard() else {
         return;
     };

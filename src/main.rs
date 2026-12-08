@@ -903,7 +903,13 @@ const COVERED_HIDE_SECS: u32 = 60;
 
 fn hide_covered_dashboard(app: &Rc<App>) {
     // Open settings stay: what was typed would be lost with the dashboard.
-    let covered = app.visible.get() && app.keeps_running() && app.form.borrow().is_none() && win::own_window_covered(WINDOW_TITLE);
+    // So do the layout picker and the grid editor: hiding ends them, and
+    // with them the undo steps and the way back from a delete.
+    let busy = app.form.borrow().is_some() || layout_ui::busy(app);
+    let behind = win::own_window_covered(WINDOW_TITLE);
+    #[cfg(feature = "test-hooks")]
+    let behind = behind || recovery::testhooks::PRETEND_COVERED.load(std::sync::atomic::Ordering::Relaxed);
+    let covered = app.visible.get() && app.keeps_running() && !busy && behind;
     app.covered_secs.set(if covered { app.covered_secs.get() + 1 } else { 0 });
     if app.covered_secs.get() >= COVERED_HIDE_SECS {
         app.covered_secs.set(0);

@@ -87,6 +87,12 @@ pub fn wire(app: &Rc<App>, ui: &crate::Dashboard) {
     });
 }
 
+/// The picker or the grid editor is open: the user is in the middle of
+/// something the dashboard must not be hidden from under.
+pub fn busy(app: &App) -> bool {
+    app.layouts.editing() || view(app).is_some_and(|ui| ui.global::<LayoutView>().get_picker_open())
+}
+
 fn change(col: i32, row: i32, cols: i32, rows: i32) -> Change {
     Change { col: col.into(), row: row.into(), cols: cols.into(), rows: rows.into() }
 }
@@ -107,11 +113,25 @@ pub fn open_picker(app: &Rc<App>) {
     let Some(ui) = view(app) else {
         return;
     };
+    close_sheets(app);
     let shown = app.shown_layout.borrow().clone();
     fill_cards(app, &shown);
     ui.global::<LayoutView>().set_status(Default::default());
     ui.global::<LayoutView>().set_picker_open(true);
     crate::fit_to_window(app);
+}
+
+/// The picker and the editor take the whole dashboard and its keys. A sheet
+/// left open (the tray can ask for them at any time) would sit on top of
+/// them with no way to type in it.
+fn close_sheets(app: &Rc<App>) {
+    crate::settings_ui::close(app);
+    if let Some(ui) = view(app) {
+        let todos = ui.global::<crate::TodosView>();
+        if todos.get_sheet_open() {
+            todos.invoke_close_detail();
+        }
+    }
 }
 
 /// Height the picker's strip covers at the bottom of the window, in design
@@ -254,6 +274,7 @@ pub fn edit(app: &Rc<App>, id: &str) {
     };
     app.layouts.preview.borrow_mut().take();
     close_picker(app);
+    close_sheets(app);
     if *app.shown_layout.borrow() != id || app.config.borrow().settings.active_layout != id {
         host::choose_layout(app, id);
     }
@@ -305,6 +326,9 @@ pub fn sync(app: &App, ui: &crate::Dashboard, drawn: &str) {
         if view.get_editing() {
             view.set_editing(false);
             view.set_edit_tiles(Default::default());
+            // Editing can end from outside (a hand edit of the file, the
+            // tray's Settings): the dashboard's keys take over again.
+            ui.invoke_focus_keys();
         }
         return;
     };
@@ -480,6 +504,17 @@ fn done(app: &Rc<App>) {
     // The stage goes back to the tiles' own size, and a simpler stand-in
     // may be due on this screen again.
     host::apply_layout(app, true);
+}
+
+/// The settings screen is opening over the dashboard: the picker goes back
+/// to the chosen layout and editing ends (every edit is already saved), so
+/// the keyboard has one place to be when settings close.
+pub fn leave(app: &Rc<App>) {
+    if app.layouts.editing() {
+        done(app);
+    } else if strip(app) > 0.0 {
+        cancel(app);
+    }
 }
 
 /// The dashboard was hidden: nothing half-open waits behind it. Edits are
