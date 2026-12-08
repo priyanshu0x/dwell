@@ -3,9 +3,11 @@
 
 mod alerts;
 mod custom;
+mod editor;
 mod fallback;
 mod host;
 mod layout;
+mod layout_ui;
 mod net;
 mod recovery;
 mod schedule;
@@ -208,6 +210,8 @@ pub struct App {
     /// Bumped when the screen opens or closes, so a city lookup that
     /// answers late knows it is no longer wanted.
     form_epoch: Cell<u64>,
+    /// The layout picker and the grid editor (src/layout_ui.rs).
+    layouts: layout_ui::State,
     #[cfg_attr(not(feature = "test-hooks"), allow(dead_code, reason = "only the test crash triggers read it"))]
     started: Instant,
 }
@@ -348,6 +352,7 @@ fn run_app(launch: Launch) -> Result<u32, slint::PlatformError> {
         hotkey_ok: Cell::new(true),
         form: RefCell::new(None),
         form_epoch: Cell::new(0),
+        layouts: layout_ui::State::default(),
         started: Instant::now(),
     });
     // Whoever was away when the old daemon crashed is still away: that idle
@@ -910,6 +915,7 @@ fn wire_dashboard(app: &Rc<App>, ui: &Dashboard) {
         }
     });
     settings_ui::wire(app, ui);
+    layout_ui::wire(app, ui);
     for widget in app.widgets.borrow_mut().iter_mut() {
         let _crumb = recovery::crumb::enter(recovery::crumb::Kind::BuiltIn, widget.spec().id, recovery::crumb::Phase::Show);
         widget.attach(ui, &app.wake);
@@ -967,6 +973,7 @@ fn open_settings_from_dashboard(app: &Rc<App>) {
 fn finish_hide(app: &Rc<App>) {
     // Half-typed settings don't wait behind a hidden dashboard.
     settings_ui::close(app);
+    layout_ui::closed(app);
     app.visible.set(false);
     recovery::crumb::set_visible(false);
     recovery::crumb::custom_on_screen(&[]);

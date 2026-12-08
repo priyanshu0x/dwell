@@ -147,6 +147,10 @@ src/secrets.rs              Credential Manager secret store
 src/net.rs                  the shared HTTPS client setup (Windows cert store)
 src/layout.rs               layouts, grid geometry, built-ins + user catalog
 src/builtin_layouts.json    the built-in layouts, as data
+src/editor.rs               rules for moving, resizing, adding and removing
+                            tiles on the grid; undo
+src/layout_ui.rs            the layout picker and the edit mode: preview,
+                            saving layouts, duplicate / new / delete
 src/schedule.rs             time-based layout rules
 src/stage.rs                how large the stage is drawn on a given screen
 src/fallback.rs             the simpler layout shown on screens too small
@@ -172,6 +176,7 @@ src/win.rs                  Win32: idle time, hotkey, fullscreen check, Run
                             lock state, sleep-aware clocks, sound, tray
                             notifications
 ui/app.slint                the host: window, stage, tray
+ui/layouts.slint            the layout picker strip and the edit overlay
 src/custom/                 custom widgets: manifest, fingerprint, runner (job
                             objects, limits), URL source (http.rs), the
                             manifest's map (extract.rs), widget scripts

@@ -1,0 +1,856 @@
+// Choosing a layout by looking at it, and editing one by hand: the layout
+// picker (a strip of miniatures under the live dashboard) and the grid
+// editor (drag to move, drag an edge to resize). The rules live in
+// src/editor.rs; src/layout_ui.rs connects the two.
+
+import { T, Mono } from "widget_api.slint";
+
+// A tile as the editor draws it, in the editing canvas's design pixels.
+export struct EditTile {
+    name: string,
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    cols: int,
+    rows: int,
+    min-cols: int,
+    min-rows: int,
+}
+
+// A tile of a miniature, as fractions of the layout's bounding box.
+export struct LayoutBlock {
+    x: float,
+    y: float,
+    w: float,
+    h: float,
+    label: string,
+}
+
+export struct LayoutCard {
+    id: string,
+    name: string,
+    // 0 built-in · 1 a built-in you changed · 2 your own
+    kind: int,
+    // False when this screen is too small for it (a simpler one is shown).
+    fits: bool,
+    // Width over height of the bounding box.
+    aspect: float,
+    blocks: [LayoutBlock],
+}
+
+export struct PaletteItem {
+    label: string,
+    size: string,
+}
+
+export global LayoutView {
+    in-out property <bool> picker-open: false;
+    // What the picker covers at the bottom; the stage is fitted above it.
+    out property <length> strip-height: 206px;
+    in property <[LayoutCard]> cards;
+    in-out property <int> selected: 0;
+    // "Deleted Night"; with `can-undo-delete`, UNDO sits beside it.
+    in property <string> status: "";
+    in property <bool> can-undo-delete: false;
+
+    in property <bool> editing: false;
+    // The tiles being built are the layout already on screen: no fade-in.
+    in property <bool> settled: false;
+    in property <string> edit-name: "";
+    in property <[EditTile]> edit-tiles;
+    in property <[PaletteItem]> palette;
+    in-out property <int> picked: -1;
+    // Why the last drop or key press changed nothing.
+    in property <string> message: "";
+    in property <bool> can-undo: false;
+    in property <bool> changed: false;
+    // One grid step in design pixels (src/layout.rs PITCH).
+    out property <length> step: 48px;
+
+    callback open-picker();
+    // Shows that layout on the dashboard without choosing it.
+    callback preview(string);
+    callback keep(string);
+    callback cancel();
+    callback edit(string);
+    callback duplicate(string);
+    callback new-layout();
+    callback delete(string);
+    callback undo-delete();
+    // Number keys: the n-th layout, counted from 1.
+    callback jump(int);
+    callback start-editing();
+
+    // (tile, columns moved, rows moved, columns grown, rows grown): "" when
+    // that is allowed, else the reason.
+    callback probe(int, int, int, int, int) -> string;
+    callback commit(int, int, int, int, int);
+    callback add(int);
+    callback remove(int);
+    callback undo();
+    callback revert();
+    callback done();
+}
+
+component Chip inherits Rectangle {
+    in property <string> text;
+    in property <color> tint: T.muted;
+    callback clicked();
+    width: label.preferred-width + 22px;
+    height: 24px;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: ta.has-hover ? #969dad70 : #969dad30;
+    background: ta.has-hover ? #ffffff12 : #ffffff05;
+    label := Mono {
+        text: root.text;
+        font-size: 10px;
+        letter-spacing: 1.6px;
+        color: ta.has-hover ? T.text : root.tint;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// The two labels in the top left margin, opposite SETTINGS.
+export component LayoutCorner inherits HorizontalLayout {
+    spacing: 8px;
+    Chip {
+        height: root.height;
+        text: "LAYOUTS";
+        tint: T.faint;
+        clicked => { LayoutView.open-picker(); }
+    }
+    Chip {
+        height: root.height;
+        text: "EDIT";
+        tint: T.faint;
+        clicked => { LayoutView.start-editing(); }
+    }
+}
+
+component Miniature inherits Rectangle {
+    in property <LayoutCard> card;
+    property <length> mw: min(self.width, self.height * card.aspect);
+    property <length> mh: self.mw / max(0.05, card.aspect);
+    for block in card.blocks: Rectangle {
+        x: (root.width - root.mw) / 2 + block.x * root.mw;
+        y: (root.height - root.mh) / 2 + block.y * root.mh;
+        width: max(3px, block.w * root.mw - 2px);
+        height: max(3px, block.h * root.mh - 2px);
+        border-radius: 3px;
+        border-width: 1px;
+        border-color: T.stroke-soft;
+        background: #16212a;
+        clip: true;
+        Text {
+            width: parent.width - 4px;
+            text: block.label;
+            font-family: T.mono;
+            font-size: 7px;
+            color: T.muted;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+    if card.blocks.length == 0: Mono {
+        text: "EMPTY";
+        font-size: 9px;
+        color: T.faint;
+    }
+}
+
+export component LayoutPicker inherits Rectangle {
+    callback closed();
+    property <length> card-w: 156px;
+    property <length> card-gap: 10px;
+    property <LayoutCard> current: LayoutView.cards[LayoutView.selected];
+
+    function select(index: int) {
+        if (index >= 0 && index < LayoutView.cards.length) {
+            LayoutView.selected = index;
+            LayoutView.preview(LayoutView.cards[index].id);
+        }
+    }
+    function leave() {
+        LayoutView.cancel();
+        root.closed();
+    }
+    function keep() {
+        LayoutView.keep(root.current.id);
+        root.closed();
+    }
+
+    fs := FocusScope {
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if (e.text == Key.Escape) {
+                root.leave();
+                return accept;
+            }
+            if (e.text == Key.Return || e.text == " ") {
+                root.keep();
+                return accept;
+            }
+            if (e.text == Key.LeftArrow || e.text == Key.UpArrow) {
+                root.select(LayoutView.selected - 1);
+                return accept;
+            }
+            if (e.text == Key.RightArrow || e.text == Key.DownArrow || e.text == Key.Tab) {
+                root.select(LayoutView.selected + 1 >= LayoutView.cards.length && e.text == Key.Tab ? 0 : LayoutView.selected + 1);
+                return accept;
+            }
+            if (e.text == Key.Home) {
+                root.select(0);
+                return accept;
+            }
+            if (e.text == Key.End) {
+                root.select(LayoutView.cards.length - 1);
+                return accept;
+            }
+            if (e.text == "e" || e.text == "E") {
+                LayoutView.edit(root.current.id);
+                root.closed();
+                return accept;
+            }
+            if (e.text == "d" || e.text == "D") {
+                LayoutView.duplicate(root.current.id);
+                return accept;
+            }
+            if (e.text == "n" || e.text == "N") {
+                LayoutView.new-layout();
+                return accept;
+            }
+            if (e.text == Key.Delete || e.text == Key.Backspace) {
+                LayoutView.delete(root.current.id);
+                return accept;
+            }
+            if (e.modifiers.control && (e.text == "z" || e.text == "Z")) {
+                LayoutView.undo-delete();
+                return accept;
+            }
+            if (e.text == "1" || e.text == "2" || e.text == "3" || e.text == "4" || e.text == "5" || e.text == "6" || e.text == "7" || e.text == "8" || e.text == "9") {
+                root.select(e.text.to-float() - 1);
+                return accept;
+            }
+            // Nothing else reaches the dashboard's own keys while this is open.
+            accept
+        }
+    }
+
+    // The dashboard above the strip stays visible: it is the preview.
+    // A click there means "never mind".
+    TouchArea {
+        clicked => { root.leave(); }
+    }
+
+    strip := Rectangle {
+        y: root.height - self.height;
+        height: LayoutView.strip-height;
+        background: #0b0b0ff5;
+        Rectangle {
+            y: 0;
+            height: 1px;
+            background: T.stroke-soft;
+        }
+        // Clicks on the strip itself are not "never mind".
+        TouchArea { }
+
+        HorizontalLayout {
+            x: 20px;
+            y: 12px;
+            width: parent.width - 40px;
+            height: 24px;
+            spacing: 8px;
+            Mono {
+                text: "LAYOUTS";
+                letter-spacing: 3.2px;
+                vertical-alignment: center;
+            }
+            Mono {
+                horizontal-stretch: 1;
+                text: LayoutView.status != "" ? LayoutView.status : "←  →  look   ·   Enter  keep   ·   Esc  back";
+                color: LayoutView.status != "" ? T.amber : T.faint;
+                font-size: 10px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            if LayoutView.can-undo-delete: Chip {
+                text: "UNDO";
+                tint: T.amber;
+                clicked => { LayoutView.undo-delete(); fs.focus(); }
+            }
+            Chip {
+                text: "KEEP";
+                tint: T.mint;
+                clicked => { root.keep(); }
+            }
+            Chip {
+                text: "EDIT";
+                clicked => { LayoutView.edit(root.current.id); root.closed(); }
+            }
+            Chip {
+                text: "DUPLICATE";
+                clicked => { LayoutView.duplicate(root.current.id); fs.focus(); }
+            }
+            Chip {
+                text: "NEW";
+                clicked => { LayoutView.new-layout(); fs.focus(); }
+            }
+            Chip {
+                text: root.current.kind == 1 ? "RESET" : "DELETE";
+                clicked => { LayoutView.delete(root.current.id); fs.focus(); }
+            }
+        }
+
+        cards := Flickable {
+            x: 20px;
+            y: 48px;
+            width: parent.width - 40px;
+            height: 146px;
+            interactive: false;
+            content-width: LayoutView.cards.length * (root.card-w + root.card-gap);
+            // Keeps the selected card in view.
+            content-x: -max(0px, min(self.content-width - self.width, LayoutView.selected * (root.card-w + root.card-gap) - (self.width - root.card-w) / 2));
+            animate content-x { duration: 160ms; easing: ease-out; }
+            for card[i] in LayoutView.cards: Rectangle {
+                x: i * (root.card-w + root.card-gap);
+                width: root.card-w;
+                height: 146px;
+                border-radius: 10px;
+                border-width: i == LayoutView.selected ? 1.5px : 1px;
+                border-color: i == LayoutView.selected ? T.mint : (card-ta.has-hover ? #969dad5c : #969dad24);
+                background: i == LayoutView.selected ? #a9dfad0f : #ffffff04;
+                Miniature {
+                    x: 10px;
+                    y: 10px;
+                    width: parent.width - 20px;
+                    height: 80px;
+                    card: card;
+                }
+                Mono {
+                    x: 10px;
+                    y: 8px;
+                    text: i < 9 ? "" + (i + 1) : "";
+                    font-size: 9px;
+                    color: T.faint;
+                }
+                Text {
+                    x: 10px;
+                    y: 96px;
+                    width: parent.width - 20px;
+                    text: card.name;
+                    font-family: T.sans;
+                    font-size: 13px;
+                    color: i == LayoutView.selected ? T.text-strong : T.text;
+                    overflow: elide;
+                }
+                Mono {
+                    x: 10px;
+                    y: 118px;
+                    width: parent.width - 20px;
+                    text: !card.fits ? "NEEDS A LARGER SCREEN" : (card.kind == 0 ? "BUILT-IN" : (card.kind == 1 ? "BUILT-IN · CHANGED" : "YOURS"));
+                    color: !card.fits ? T.amber : T.faint;
+                    font-size: 8px;
+                    letter-spacing: 1.2px;
+                    overflow: elide;
+                }
+                card-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        // A second click on the chosen card keeps it.
+                        if (i == LayoutView.selected) {
+                            root.keep();
+                        } else {
+                            root.select(i);
+                            fs.focus();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Drawn over the stage while editing. The tiles underneath stay where they
+// are during a drag; an outline shows where the tile would land, so a drag
+// repaints two thin rectangles, not the widgets.
+export component EditOverlay inherits Rectangle {
+    in property <length> stage-x;
+    in property <length> stage-y;
+    in property <length> stage-width;
+    in property <length> stage-height;
+    callback closed();
+
+    // The tile being dragged (index into edit-tiles), or -1.
+    property <int> drag: -1;
+    // 1 move · 2 right edge · 3 bottom edge · 4 corner
+    property <int> mode: 0;
+    property <int> dc: 0;
+    property <int> dr: 0;
+    property <int> dw: 0;
+    property <int> dh: 0;
+    property <string> why: "";
+    // The resize is held at the widget's smallest size.
+    property <bool> stopped: false;
+    property <bool> adding: false;
+    property <length> step: LayoutView.step;
+    property <EditTile> held: LayoutView.edit-tiles[max(0, root.drag)];
+
+    function begin(index: int, mode: int) {
+        LayoutView.picked = index;
+        root.drag = index;
+        root.mode = mode;
+        root.dc = 0;
+        root.dr = 0;
+        root.dw = 0;
+        root.dh = 0;
+        root.why = "";
+        root.stopped = false;
+        root.adding = false;
+        fs.focus();
+    }
+    function track(dx: length, dy: length) {
+        if (root.drag < 0) {
+            return;
+        }
+        // Whole steps only; the outline snaps as the pointer crosses half a step.
+        if (root.mode == 1) {
+            root.update(Math.round(dx / root.step), Math.round(dy / root.step), 0, 0);
+        } else {
+            root.update(0, 0,
+                root.mode == 3 ? 0 : max(root.held.min-cols - root.held.cols, Math.round(dx / root.step)),
+                root.mode == 2 ? 0 : max(root.held.min-rows - root.held.rows, Math.round(dy / root.step)));
+            // The outline stopped following the pointer: say why.
+            if ((root.mode != 3 && Math.round(dx / root.step) < root.held.min-cols - root.held.cols)
+                || (root.mode != 2 && Math.round(dy / root.step) < root.held.min-rows - root.held.rows)) {
+                root.why = root.held.name + " can't be smaller than " + root.held.min-cols + " × " + root.held.min-rows + ".";
+                root.stopped = true;
+            } else if (root.stopped) {
+                root.stopped = false;
+                root.why = root.dw == 0 && root.dh == 0 ? "" : LayoutView.probe(root.drag, 0, 0, root.dw, root.dh);
+            }
+        }
+    }
+    function update(c: int, r: int, w: int, h: int) {
+        if (c != root.dc || r != root.dr || w != root.dw || h != root.dh) {
+            root.dc = c;
+            root.dr = r;
+            root.dw = w;
+            root.dh = h;
+            root.why = LayoutView.probe(root.drag, c, r, w, h);
+        }
+    }
+    function drop() {
+        if (root.drag >= 0 && (root.dc != 0 || root.dr != 0 || root.dw != 0 || root.dh != 0)) {
+            LayoutView.commit(root.drag, root.dc, root.dr, root.dw, root.dh);
+        }
+        root.drag = -1;
+        root.mode = 0;
+    }
+    function finish() {
+        LayoutView.done();
+        root.closed();
+    }
+
+    fs := FocusScope {
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if (e.text == Key.Escape) {
+                if (root.drag >= 0) {
+                    root.drag = -1;
+                    root.mode = 0;
+                } else if (root.adding) {
+                    root.adding = false;
+                } else {
+                    root.finish();
+                }
+                return accept;
+            }
+            if (e.text == Key.Return || e.text == "e" || e.text == "E") {
+                root.finish();
+                return accept;
+            }
+            if (e.modifiers.control && (e.text == "z" || e.text == "Z")) {
+                LayoutView.undo();
+                return accept;
+            }
+            if (e.text == "a" || e.text == "A" || e.text == "+") {
+                root.adding = !root.adding;
+                return accept;
+            }
+            if (e.text == Key.Tab && LayoutView.edit-tiles.length > 0) {
+                LayoutView.picked = LayoutView.picked + 1 >= LayoutView.edit-tiles.length ? 0 : LayoutView.picked + 1;
+                return accept;
+            }
+            if (LayoutView.picked >= 0 && LayoutView.picked < LayoutView.edit-tiles.length) {
+                if (e.text == Key.Delete || e.text == Key.Backspace) {
+                    LayoutView.remove(LayoutView.picked);
+                    return accept;
+                }
+                if (e.text == Key.LeftArrow) {
+                    LayoutView.commit(LayoutView.picked, e.modifiers.shift ? 0 : -1, 0, e.modifiers.shift ? -1 : 0, 0);
+                    return accept;
+                }
+                if (e.text == Key.RightArrow) {
+                    LayoutView.commit(LayoutView.picked, e.modifiers.shift ? 0 : 1, 0, e.modifiers.shift ? 1 : 0, 0);
+                    return accept;
+                }
+                if (e.text == Key.UpArrow) {
+                    LayoutView.commit(LayoutView.picked, 0, e.modifiers.shift ? 0 : -1, 0, e.modifiers.shift ? -1 : 0);
+                    return accept;
+                }
+                if (e.text == Key.DownArrow) {
+                    LayoutView.commit(LayoutView.picked, 0, e.modifiers.shift ? 0 : 1, 0, e.modifiers.shift ? 1 : 0);
+                    return accept;
+                }
+            }
+            // The dashboard's own keys (V, S, L) wait until editing is done.
+            accept
+        }
+    }
+
+    // Keeps clicks off the widgets underneath; a click on nothing deselects.
+    TouchArea {
+        clicked => {
+            LayoutView.picked = -1;
+            root.adding = false;
+            fs.focus();
+        }
+    }
+
+    Rectangle {
+        x: root.stage-x;
+        y: root.stage-y;
+        width: root.stage-width;
+        height: root.stage-height;
+
+        // The grid: one line down the middle of every gutter.
+        for c in Math.floor((root.stage-width + 20px) / root.step) + 1: Rectangle {
+            x: c * root.step - 10px;
+            y: -10px;
+            width: 1px;
+            height: parent.height + 20px;
+            background: #ffffff0b;
+        }
+        for r in Math.floor((root.stage-height + 20px) / root.step) + 1: Rectangle {
+            x: -10px;
+            y: r * root.step - 10px;
+            width: parent.width + 20px;
+            height: 1px;
+            background: #ffffff0b;
+        }
+
+        for t[i] in LayoutView.edit-tiles: Rectangle {
+            x: t.x;
+            y: t.y;
+            width: t.width;
+            height: t.height;
+            border-radius: 14px;
+            border-width: i == LayoutView.picked ? 1.5px : 1px;
+            border-color: i == LayoutView.picked ? T.mint : (move-ta.has-hover ? #a9dfad80 : #a9dfad40);
+            // Dims the widget: it can't be used while editing.
+            background: i == root.drag ? #050507c0 : #05050766;
+
+            move-ta := TouchArea {
+                mouse-cursor: move;
+                pointer-event(e) => {
+                    if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                        root.begin(i, 1);
+                    }
+                    if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                        root.drop();
+                    }
+                }
+                moved => {
+                    if (self.pressed && root.mode == 1) {
+                        root.track(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y);
+                    }
+                }
+            }
+
+            // A plate, so the name reads over whatever the widget shows.
+            Rectangle {
+                width: min(parent.width - 12px, 200px);
+                height: 46px;
+                border-radius: 10px;
+                background: #0b0b0f;
+                border-width: 1px;
+                border-color: T.stroke-soft;
+                clip: true;
+                name-box := VerticalLayout {
+                    alignment: center;
+                    spacing: 4px;
+                    Mono {
+                        horizontal-alignment: center;
+                        text: t.name;
+                        color: T.text;
+                        font-size: 12px;
+                        letter-spacing: 1.4px;
+                    }
+                    Mono {
+                        horizontal-alignment: center;
+                        text: t.cols + " × " + t.rows;
+                        color: T.muted;
+                        font-size: 10px;
+                    }
+                }
+            }
+
+            // Right edge, bottom edge, then the corner on top of both.
+            TouchArea {
+                x: parent.width - 9px;
+                width: 14px;
+                height: parent.height - 18px;
+                mouse-cursor: ew-resize;
+                pointer-event(e) => {
+                    if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                        root.begin(i, 2);
+                    }
+                    if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                        root.drop();
+                    }
+                }
+                moved => {
+                    if (self.pressed && root.mode == 2) {
+                        root.track(self.mouse-x - self.pressed-x, 0px);
+                    }
+                }
+            }
+            TouchArea {
+                y: parent.height - 9px;
+                width: parent.width - 18px;
+                height: 14px;
+                mouse-cursor: ns-resize;
+                pointer-event(e) => {
+                    if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                        root.begin(i, 3);
+                    }
+                    if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                        root.drop();
+                    }
+                }
+                moved => {
+                    if (self.pressed && root.mode == 3) {
+                        root.track(0px, self.mouse-y - self.pressed-y);
+                    }
+                }
+            }
+            Rectangle {
+                x: parent.width - 22px;
+                y: parent.height - 22px;
+                width: 26px;
+                height: 26px;
+                // The Kotlin editor's L-shaped handle, in the bottom right.
+                Rectangle {
+                    x: 14px;
+                    y: 4px;
+                    width: 2px;
+                    height: 12px;
+                    border-radius: 1px;
+                    background: T.mint;
+                    opacity: corner-ta.has-hover || (i == root.drag && root.mode == 4) ? 1 : 0.55;
+                }
+                Rectangle {
+                    x: 4px;
+                    y: 14px;
+                    width: 12px;
+                    height: 2px;
+                    border-radius: 1px;
+                    background: T.mint;
+                    opacity: corner-ta.has-hover || (i == root.drag && root.mode == 4) ? 1 : 0.55;
+                }
+                corner-ta := TouchArea {
+                    mouse-cursor: nwse-resize;
+                    pointer-event(e) => {
+                        if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                            root.begin(i, 4);
+                        }
+                        if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
+                            root.drop();
+                        }
+                    }
+                    moved => {
+                        if (self.pressed && root.mode == 4) {
+                            root.track(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y);
+                        }
+                    }
+                }
+            }
+
+            if i == LayoutView.picked && root.drag < 0: Rectangle {
+                x: parent.width - 30px;
+                y: 8px;
+                width: 22px;
+                height: 22px;
+                border-radius: 11px;
+                border-width: 1px;
+                border-color: remove-ta.has-hover ? T.rose : #969dad40;
+                background: #101014;
+                Mono {
+                    text: "×";
+                    font-size: 13px;
+                    color: remove-ta.has-hover ? T.rose : T.muted;
+                }
+                remove-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { LayoutView.remove(i); fs.focus(); }
+                }
+            }
+        }
+
+        // Where the held tile would land.
+        if root.drag >= 0 && root.drag < LayoutView.edit-tiles.length: Rectangle {
+            x: root.held.x + root.dc * root.step;
+            y: root.held.y + root.dr * root.step;
+            width: root.held.width + root.dw * root.step;
+            height: root.held.height + root.dh * root.step;
+            border-radius: 14px;
+            border-width: 2px;
+            border-color: root.why == "" ? T.mint : T.rose;
+            background: root.why == "" ? #a9dfad14 : #f08a8014;
+            Mono {
+                x: 10px;
+                y: 8px;
+                text: (root.held.cols + root.dw) + " × " + (root.held.rows + root.dh);
+                color: root.why == "" ? T.mint : T.rose;
+                font-size: 11px;
+            }
+        }
+    }
+
+    // The Kotlin editor's banner, with the actions it left to the keyboard.
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: 10px;
+        width: min(root.width - 24px, bar.preferred-width + 28px);
+        height: 36px;
+        border-radius: 18px;
+        border-width: 1px;
+        border-color: #a9dfad66;
+        background: #0d1410f5;
+        // A click on the bar is not a click on nothing.
+        TouchArea { }
+        bar := HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 8px;
+            spacing: 8px;
+            alignment: center;
+            Mono {
+                text: "EDITING " + LayoutView.edit-name;
+                color: T.mint;
+                letter-spacing: 1.8px;
+                vertical-alignment: center;
+            }
+            Mono {
+                text: "drag to move  ·  drag an edge to resize";
+                color: T.faint;
+                font-size: 10px;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                Chip {
+                    text: "+ ADD WIDGET";
+                    clicked => { root.adding = !root.adding; fs.focus(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Chip {
+                    text: "UNDO";
+                    tint: LayoutView.can-undo ? T.muted : T.faint;
+                    clicked => { LayoutView.undo(); fs.focus(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Chip {
+                    text: "REVERT";
+                    tint: LayoutView.changed ? T.muted : T.faint;
+                    clicked => { LayoutView.revert(); fs.focus(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Chip {
+                    text: "DONE";
+                    tint: T.mint;
+                    clicked => { root.finish(); }
+                }
+            }
+        }
+    }
+
+    if (root.drag >= 0 ? root.why : LayoutView.message) != "": Rectangle {
+        x: (root.width - self.width) / 2;
+        y: 52px;
+        width: min(root.width - 24px, why-text.preferred-width + 28px);
+        height: 28px;
+        border-radius: 14px;
+        border-width: 1px;
+        border-color: #f08a8066;
+        background: #1a0f0ef5;
+        why-text := Text {
+            text: root.drag >= 0 ? root.why : LayoutView.message;
+            font-family: T.sans;
+            font-size: 12px;
+            color: T.rose;
+            overflow: elide;
+        }
+    }
+
+    if root.adding: Rectangle {
+        x: (root.width - self.width) / 2;
+        y: 52px;
+        width: 320px;
+        height: min(root.height - 72px, list.preferred-height + 20px);
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: T.stroke-soft;
+        background: #101014fa;
+        clip: true;
+        TouchArea { }
+        list := VerticalLayout {
+            padding: 10px;
+            spacing: 2px;
+            alignment: start;
+            Mono {
+                text: "ADD A WIDGET";
+                letter-spacing: 2.4px;
+                font-size: 10px;
+                height: 22px;
+            }
+            for item[k] in LayoutView.palette: Rectangle {
+                height: 28px;
+                border-radius: 6px;
+                background: item-ta.has-hover ? #ffffff12 : transparent;
+                Text {
+                    x: 8px;
+                    text: item.label;
+                    font-family: T.sans;
+                    font-size: 13px;
+                    color: T.text;
+                    horizontal-alignment: left;
+                }
+                Mono {
+                    x: parent.width - self.width - 8px;
+                    text: item.size;
+                    font-size: 10px;
+                    color: T.faint;
+                }
+                item-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        LayoutView.add(k);
+                        root.adding = false;
+                        fs.focus();
+                    }
+                }
+            }
+        }
+    }
+}
