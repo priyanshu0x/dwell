@@ -1303,8 +1303,11 @@ fn report_text(report: &Report, out: &mut Output) {
             out.line(format!("    in {:<16} {}  ({set})", prop.name, prop.ty.describe()));
         }
     }
+    // No data line for a command that isn't for this system: nothing ran.
+    let unsupported = manifest.as_ref().is_some_and(|manifest| manifest.unsupported_here());
     match report.data.from {
         "none" => {}
+        _ if unsupported => {}
         from => {
             let mut line = format!("  data from  {from}");
             if let Some(status) = report.data.status {
@@ -1358,7 +1361,9 @@ fn report_text(report: &Report, out: &mut Output) {
     let (errors, warnings) = (report.errors(), report.warnings());
     out.line(format!("{}: {errors} error{}, {warnings} warning{}.", if errors == 0 { "OK" } else { "FAILED" }, if errors == 1 { "" } else { "s" }, if warnings == 1 { "" } else { "s" }));
     if let (Some(manifest), Some(fingerprint)) = (&manifest, &report.fingerprint) {
-        if manifest.needs_approval() {
+        if manifest.unsupported_here() {
+            out.line("Dwell runs nothing from this widget on this system; where its command is supported, the user presses ALLOW on its tile first.");
+        } else if manifest.needs_approval() {
             let allowed = approvals().get(&manifest.id) == Some(fingerprint);
             out.line(if allowed {
                 "This exact version is allowed in Dwell.".to_string()
