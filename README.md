@@ -21,7 +21,9 @@ Press `Esc` and it gets out of the way.
 4. Right-click the tray icon > **Start at login** to have it start with
    Windows.
 
-Windows only for now. Coming from the old (Java-based) Dwell app? Stop it
+On Linux Dwell is the same program, built from source for now: see
+[Dwell on Linux](docs/guide.md#dwell-on-linux) for the install steps and
+what differs (the hotkey and the tray, mostly). Coming from the old (Java-based) Dwell app? Stop it
 first; the new one imports its settings once. See
 [Moving from the old Dwell app](docs/guide.md#moving-from-the-old-dwell-app).
 
@@ -76,7 +78,7 @@ This repository holds two implementations:
 
 | Path | What | Status |
 |---|---|---|
-| `/` (this directory) | Rust + [Slint](https://slint.dev) | Active. Four widgets so far (time + weather, todos, pomodoro, calendar), layouts ready for more; Windows only. |
+| `/` (this directory) | Rust + [Slint](https://slint.dev) | Active. Four widgets so far (time + weather, todos, pomodoro, calendar), layouts ready for more; Windows and Linux. |
 | [`dwell-kt/`](dwell-kt/) | Kotlin / Compose Multiplatform (JVM) | The original app. Kept as the behaviour reference; its other widgets are deliberately not ported (see [decisions](docs/decisions.md)). |
 
 Behaviour of every feature, in detail: [docs/reference.md](docs/reference.md). Design decisions and what was rejected: [docs/decisions.md](docs/decisions.md).
@@ -117,6 +119,25 @@ first keeps it. Stop the Kotlin daemon before testing the Rust one.
 The README screenshot comes from a `--dev everyday` run on a throwaway
 `DWELL_DATA_DIR` holding a made-up todo list, a generic city and a public
 holiday calendar; never take one from real settings.
+
+### Linux
+
+```sh
+cargo build --release         # target/release/dwell
+cargo test
+```
+
+Rust and a C compiler (`build-essential`) are all a build needs: no `-dev`
+packages and no pkg-config. fontconfig is loaded at run time, TLS is rustls,
+and X11, Wayland and D-Bus are spoken by Rust crates that Slint already
+brings. At run time Dwell uses what the desktop has (docs/reference.md,
+*Platforms*): a tray host, a keyring, `xdg-open`, and for message boxes
+and the chime whichever of `zenity`/`kdialog`/`xmessage` and
+`pw-play`/`paplay`/`aplay` is installed.
+
+The system code is `src/unix/` (window, idle, hotkey, autostart, signals:
+`mod.rs`; `idle.rs`; `x11.rs`; `dbus.rs`; the keyring: `secret_service.rs`),
+with the same function names as `src/win.rs`.
 
 ### Toolchain notes (Windows)
 

@@ -80,16 +80,19 @@ not need porting when that happens:
 |---|---|
 | `widget.json`, `widget.slint`, `sample.json` | Yes: Dwell reads them the same everywhere. |
 | URL source and `map` | Yes. |
-| Scripts (`.rhai`) and the host API | Yes: the same language and functions everywhere. A fact a system can't report (for example drives before Dwell reads them on that system) is `()`, never an error, so a script can say "not available" itself. |
+| Scripts (`.rhai`) and the host API | Yes: the same language and functions everywhere. A fact a system can't report (for example a battery on a desktop PC, or anything on macOS so far) is `()`, never an error, so a script can say "not available" itself. |
 | File source | Yes, with a relative path. An absolute path (`C:\...`) is tied to one PC. |
 | Commands | No. A command runs a program that exists on some systems only (`powershell` is Windows-only). The manifest can give one per system (`windows`, `linux`, `macos`); on a system it has none for, the tile says "doesn't support this system" instead of failing. `dwell widget check` warns about every command. |
 
-What is still Windows-only in Dwell itself, for custom widgets: commands
-run in Windows job objects; secrets live in Windows Credential Manager;
-the approval fingerprint uses Windows' SHA-256; the system facts are read
-with Win32 calls (Linux memory, CPU, battery and uptime are implemented but
-untested; Linux drives and macOS are not yet); and paths in settings use
-`%VARIABLES%`. None of that changes what a widget contains.
+What differs between systems in Dwell itself, for custom widgets: on
+Windows a command runs in a job object with a 1 GB cap, on Linux in a
+process group with no memory cap (both are killed as a whole tree at the
+timeout); secrets live in Windows Credential Manager or the Linux keyring;
+the system facts come from Win32 calls or from `/proc` and `/sys` (on
+Linux `system_disks()` lists real disks outside the home directory, and a
+removable drive's `mount` is its name alone); paths in settings use
+`%VARIABLES%` on both, and `~/` on Linux as well. macOS is not built yet.
+None of that changes what a widget contains.
 
 ## Where widgets live
 

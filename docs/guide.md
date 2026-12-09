@@ -8,6 +8,7 @@ type is given. For writing your own widgets, see
 - [What Dwell is](#what-dwell-is)
 - [Getting started](#getting-started)
 - [Moving from the old Dwell app](#moving-from-the-old-dwell-app)
+- [Dwell on Linux](#dwell-on-linux)
 - [The dashboard](#the-dashboard)
 - [The tray icon](#the-tray-icon)
 - [Settings](#settings)
@@ -32,8 +33,9 @@ icons by the clock in the taskbar) and opens the dashboard by itself when
 you have not touched the mouse or keyboard for a while. Press `Esc` and it
 gets out of the way.
 
-Dwell runs on Windows (it is developed and tested on Windows 11). It is one
-file, `dwell.exe`; there is no installer.
+Dwell runs on Windows (it is developed and tested on Windows 11) and on
+Linux ([Dwell on Linux](#dwell-on-linux) lists what is different there). It
+is one file, `dwell.exe`; there is no installer.
 
 ## Getting started
 
@@ -111,6 +113,53 @@ carried over.
 runs only once; after that the old app's files are never read again, and
 the old app's files are not changed or deleted. Once you are happy with the
 new Dwell you can uninstall the old one.
+
+## Dwell on Linux
+
+Dwell on Linux is the same program: the same dashboard, widgets, layouts,
+settings file and widgets made by others. This guide is written with
+Windows names; this section says what is different. Everything else in the
+guide applies as written, with `dwell` for `dwell.exe`.
+
+**Installing.** There is no signed Linux download yet, so for now Dwell is
+built from its source (the README's *Build and run*; it needs only Rust
+and a C compiler, no development packages). Then:
+
+1. Put the `dwell` file in a folder of your own, for example
+   `~/.local/bin`. A folder you own matters: Dwell replaces its own file
+   when it updates.
+2. Start it: run `dwell` from your launcher or a terminal. It goes to the
+   tray; the first time, a notification says so.
+3. Open the dashboard: click the tray icon, or run `dwell --show`. `Esc`
+   hides it.
+4. To start Dwell when you log in: right-click the tray icon and tick
+   **Start at login**. (It writes `~/.config/autostart/dwell.desktop`; you
+   can also make that file yourself, or delete it to undo.)
+
+**What is different from Windows**
+
+| | On Linux |
+|---|---|
+| The key that opens the dashboard from any app | `Ctrl+Alt+Space` on X11. On Wayland no program may listen for a key from other apps, so there is none: open your desktop's keyboard settings, add a custom shortcut and give it the command `dwell --show`. |
+| The tray icon | Shown by KDE Plasma, Xfce, Cinnamon, MATE, Budgie, LXQt and bars such as Waybar. GNOME has no tray of its own: install the "AppIndicator and KStatusNotifierItem Support" extension (Ubuntu comes with it). Without a tray Dwell still works: `dwell --show` opens the dashboard, and `S` on the dashboard opens the settings. |
+| Opening by itself when you are away | Works on X11, and on Wayland with KDE Plasma, GNOME, Sway, Hyprland, COSMIC and other desktops that report idle time. On a desktop that doesn't, Dwell says so once ("Dwell can't see idle time here") and opens only when you ask. **About Dwell** in the tray menu shows which it is. |
+| Staying away while a video or game is fullscreen | On X11, as on Windows. On Wayland Dwell can't see other apps' windows; it relies on the player asking the desktop not to go idle, which browsers and video players do while they play. On GNOME before version 48 that doesn't reach Dwell, so it may open over a video you are watching without touching anything; press `Esc`, or set a longer idle time in the settings. |
+| Which screen the dashboard covers | The desktop decides (usually the screen you are using). On Windows it is the screen the mouse is on. |
+| Other apps in front | An app you switch to comes in front, as on Windows. The dashboard hides itself after a minute behind another app only when there is one screen. |
+| Secrets (Todoist token, calendar link) | In your desktop's keyring (GNOME Keyring, KWallet, KeePassXC: anything that offers the "Secret Service"), under names like `Dwell:todos.apiToken`. If no keyring is running, Dwell says so and does not save the secret; it never writes one into a file by itself. |
+| Where your data lives | `~/.config/dwell` (or `$XDG_CONFIG_HOME/dwell`), with the same files as in [Where your data lives](#where-your-data-lives). |
+| Message boxes | Dwell uses `zenity`, `kdialog` or `xmessage`, whichever is installed; with none of them the message becomes a notification, and is always printed to the terminal too. |
+| The chime | Played with `pw-play`, `paplay` or `aplay`, whichever is installed. |
+| Paths in settings | `%NAME%` works as on Windows (`%HOME%/widgets`), and so does a leading `~/`. |
+| Calendar time zones | A feed that names a time zone without describing it is shown in your own time, and the widget says so. Google and Outlook feeds describe theirs, so this is rare. |
+| Fonts | The clock's heavy digits use the Impact font where it is installed (the `ttf-mscorefonts` package has it); otherwise your system's bold sans-serif font. |
+| Updates | The same checks, signature and rollback. Until a signed Linux build is published there is nothing to offer, and **Check for updates** says Dwell is up to date. |
+| The old Dwell app | Its settings and secrets are imported on the first start, as on Windows. |
+
+**Removing Dwell completely:** untick **Start at login**, **Quit Dwell**,
+delete the `dwell` file (and `dwell.previous` next to it, if there), delete
+`~/.config/dwell`, and in your keyring app (Passwords and Keys, KWallet
+Manager) remove the entries whose names start with `Dwell:`.
 
 ## The dashboard
 
@@ -853,7 +902,8 @@ prompt.** `dwell.exe` is a tray program, so a terminal doesn't wait for it.
 In PowerShell add `| Out-String` (`.\dwell --help | Out-String`); in Command
 Prompt the text appears after the next prompt.
 
-**Does Dwell work on Mac or Linux?** Not yet; Windows only.
+**Does Dwell work on Mac or Linux?** On Linux, yes: see
+[Dwell on Linux](#dwell-on-linux). Not on a Mac yet.
 
 **Is there a light theme or a settings window?** Not yet. Settings are the
 file described above.

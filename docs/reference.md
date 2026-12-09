@@ -374,13 +374,55 @@ limits): [docs/custom-widgets.md](custom-widgets.md).
 ## Not ported yet
 
 Settings UI, expenses and the idle counter (not planned), the
-WeatherAPI.com provider, light theme, Linux and macOS.
+WeatherAPI.com provider, light theme, macOS. Linux: see
+[Platforms](#platforms) for what differs and what is missing.
+
+## Platforms
+
+Dwell is one program on Windows and Linux. What differs is how it asks the
+system for things; that code is `src/win.rs` on Windows and `src/unix/` on
+Linux, behind the same function names (docs/decisions.md, *Linux*, has the
+reasons). For users: [guide, Dwell on Linux](guide.md#dwell-on-linux).
+
+| | Windows | Linux |
+|---|---|---|
+| Data directory | `%APPDATA%\Dwell` | `$XDG_CONFIG_HOME/dwell`, else `~/.config/dwell` |
+| Run-time files (lock, socket, breadcrumb page) | named kernel objects, nothing on disk | `$XDG_RUNTIME_DIR/dwell/` (mode 0700): `instance.lock`, `control.sock`, `crumbs.<pid>`, `chime.wav`; `/tmp/dwell-<uid>` without a runtime directory |
+| Secrets | Credential Manager, `Dwell:<id>` | Secret Service (`org.freedesktop.secrets`), default collection, label `Dwell:<id>`, attributes `application=dwell`, `namespace=Dwell`, `id=<id>`. No service or a locked keyring is an error that says so; never a file. |
+| Window | sized to the monitor under the pointer, hidden natively, topmost while in front | compositor fullscreen (Wayland when offered, else X11), closed on hide, never topmost |
+| Idle time | `GetLastInputInfo` | ext-idle-notify-v1, else `org.gnome.Mutter.IdleMonitor`, else XScreenSaver (X11 session); none: never idle |
+| Fullscreen app in front | foreground window covers its monitor | X11: `_NET_WM_STATE_FULLSCREEN` on the active window. Wayland: not known; idle inhibitors hold idle back instead |
+| Presentation mode, quiet hours | `SHQueryUserNotificationState` | not asked; the notification service applies its own do-not-disturb |
+| Hotkey | `RegisterHotKey` Ctrl+Alt+Space | X11: key grab on the root window. Wayland: none (`dwell --show` bound in the desktop) |
+| Tray | notification area | StatusNotifierItem; runs without one |
+| Notifications | from the tray icon | `org.freedesktop.Notifications` |
+| Message boxes | `MessageBoxW` | `zenity`, `kdialog`, `xmessage`, else a notification; always also on stderr |
+| Chime | `PlaySound` from memory | `pw-play`, `paplay` or `aplay` on a file in the runtime directory |
+| Single instance | named mutex | `flock` on `instance.lock` |
+| Show / update signals | named events | datagrams `show` / `update` to `control.sock` |
+| Start at login | `HKCU\...\Run`, value `DwellRs` | `~/.config/autostart/dwell.desktop` |
+| Screen locked | WTS session flags | logind's `LockedHint` |
+| Session end | `WM_ENDSESSION` | SIGTERM, SIGHUP, SIGINT |
+| Crash exit codes | exception codes, `0xD3E10001` panic, `0xD3E10002` stuck | 128 + signal, 101 panic, 102 stuck |
+| A widget's command | job object: 1 GB, killed as a tree | process group, killed as a tree; no memory cap |
+| Opening links and files | `ShellExecute` | `xdg-open` (links: http, https and mailto only) |
+| HTTPS | SChannel (native-tls), Windows certificate store | rustls + ring, system certificate store |
+| Network reachable (before an update check) | Windows' connectivity hint | not asked; always tried |
+| Update asset | `dwell-<v>-windows-x64.exe` | `dwell-<v>-linux-x64`, `dwell-<v>-linux-arm64` |
+| ICS zones without a `VTIMEZONE` | Windows zone rules from the registry | the PC's own zone only; others are shown as local time, and the widget says so |
+| Clock digits | Impact | Impact when installed, else the system's sans-serif |
+| System facts for scripts | Win32 | `/proc`, `/sys`, `statvfs` (drives: real disks outside the home directory) |
+
+Not on Linux yet: a memory cap for widget commands; a signed release (the
+updater is built and tested against a local server only); Windows zone
+names in calendar feeds.
 
 ## Settings
 
 Dwell keeps its files in `%APPDATA%\Dwell` (roaming AppData: the Windows home
 for per-user settings, not guarded by Controlled Folder Access, and apart
-from `%LOCALAPPDATA%\Dwell`, where the Kotlin installer puts its program).
+from `%LOCALAPPDATA%\Dwell`, where the Kotlin installer puts its program);
+on Linux in `~/.config/dwell` ([Platforms](#platforms)).
 `DWELL_DATA_DIR` points it elsewhere (tests, portable installs);
 `DWELL_SECRET_NAMESPACE` renames the Credential Manager prefix (default
 `Dwell`).

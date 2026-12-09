@@ -49,12 +49,12 @@ Dates are when the work landed (the Rust port ran from 2026-12-07 to
 - **Rejected:** rustls with `ring` (needs a C compiler for `ring`, ships its
   own TLS and root list).
 
-### Windows only, one exe, no installer
+### One exe, no installer; Windows first
 
 - **Decision:** one `dwell.exe`; data in a per-user folder; no installer.
-  Linux and macOS are planned, not built (docs/reference.md, *Not ported
-  yet*). Custom widget scripts are already portable so widgets won't need
-  porting (see below).
+  Linux followed on 2026-12-09 (see *Linux* below); macOS is planned, not
+  built (docs/reference.md, *Not ported yet*). Custom widget scripts are
+  portable so widgets don't need porting (see below).
 
 ## The product
 
@@ -481,6 +481,211 @@ Dates are when the work landed (the Rust port ran from 2026-12-07 to
   can be counted exactly, and nothing in Windows changes.
 - **What it can't show:** anything about real windows (foreground, Alt+Tab,
   topmost, show latency). Those still need a real run.
+
+## Linux (2026-12-09)
+
+What works where, for users: docs/guide.md, *Dwell on Linux*. The table of
+mechanisms: docs/reference.md, *Platforms*.
+
+### One platform file per system behind the same names
+
+- **Decision:** everything that asks the operating system for something
+  lives in `src/win.rs` (Windows) or `src/unix/` (Linux), which export the
+  same functions; `main.rs` loads one of them as `platform` and the call
+  sites keep saying `win::`. The handful of other places with their own
+  system code (the breadcrumb page, the fault handlers, the supervisor's
+  wait, the command jail, SHA-256, random bytes, TLS) have an `os` module
+  per system inside the file. A capability Linux can't offer returns the
+  harmless answer (`foreground_is_fullscreen` false, `raise_own_window`
+  nothing), so no caller asks which system it is on.
+- **Why:** the daemon's logic (when to show, what covered means, what an
+  exit code means) is the product and must not fork. macOS can be a third
+  file; the names say what is wanted, not how Windows does it.
+- **Rejected:** `cfg` at each call site; a trait object (nothing is chosen
+  at run time).
+
+### Linux adds no crates of its own except the TLS stack
+
+- **Decision:** D-Bus through `zbus`, X11 through `x11rb`, Wayland through
+  `wayland-client`: all three are already in the binary, through Slint's
+  tray (`ksni`) and winit. New to the tree are `rustls` with `ring` (and
+  `sha2`, `libc`, which were already there indirectly). `fontique`'s
+  `fontconfig-dlopen` feature is turned on so a build needs no fontconfig
+  headers or pkg-config: Dwell builds on a stock Linux with Rust and a C
+  compiler only.
+- **Why:** the Windows build's rule (no bundled TLS, no C toolchain) can't
+  hold here: there is no system TLS that is the same everywhere, and
+  native-tls would need OpenSSL's headers at build time and its exact
+  version at run time. The system's certificate store is still the only
+  trust decision (`rustls-platform-verifier`).
+- **Rejected:** `keyring`, `notify-rust`, `global-hotkey`, `auto-launch`,
+  `single-instance`, `user-idle` (each is a thin layer over zbus/x11rb
+  calls that are a page of code here, and several pull GTK or a second
+  D-Bus library); aws-lc-rs (needs CMake).
+
+### The window: the compositor's fullscreen, closed when hidden, never on top
+
+- **Decision:** on Linux the dashboard asks the window manager for
+  fullscreen (`set_fullscreen`) instead of sizing itself to the monitor, is
+  closed through Slint when hidden and opened again on the next show, and
+  never asks to be above other windows. X11 or Wayland is winit's choice
+  (Wayland when the session offers it). Software renderer only, as on
+  Windows.
+- **Why:** a window sized by hand sits under panels and docks, and Wayland
+  gives a program no position to set. Wayland has no hidden state for a
+  window, and a newly opened window is what compositors give the keyboard
+  to, which a re-shown one can't ask for. "Always on top" doesn't exist for
+  Wayland programs; a fullscreen window is stacked above the rest anyway.
+- **Cost:** each show builds the native window again (on Windows that cost
+  a quarter second of blank screen with the GPU renderer; not measured on
+  Linux hardware). The dashboard opens on the screen the compositor picks,
+  not the one under the pointer.
+- **Rejected:** layer-shell (not in GNOME, and winit doesn't offer it);
+  XWayland forced by default (blurry on fractional scaling, and the session
+  can lack it).
+
+### "Covered" on Linux: lost the keyboard on a single screen
+
+- **Decision:** nothing tells a Linux program which window is above which.
+  The dashboard counts as behind another app when it had the keyboard, lost
+  it, and there is only one monitor; then the same 60 seconds apply. A
+  dashboard that never got the keyboard is left alone.
+- **Why:** hiding a dashboard that is in plain view on a second screen is
+  worse than leaving a covered one polling; a compositor may refuse the
+  keyboard to a window that opened by itself, and that window is on top,
+  not covered.
+
+### Idle time: ext-idle-notify, then GNOME, then XScreenSaver; none means never
+
+- **Decision:** the first that answers, for the whole run: Wayland's
+  ext-idle-notify-v1 (its own connection, a one-second notice turned into
+  a running count); `org.gnome.Mutter.IdleMonitor` over D-Bus;
+  the XScreenSaver extension, in an X11 session only. With none, idle time
+  reads as zero: the dashboard never opens by itself, a note says so on
+  the first start and the About box keeps saying it.
+- **Why:** there is no one call. XWayland's XScreenSaver counts input to
+  X11 apps only, so under Wayland it would call someone typing in a native
+  app idle; a wrong "idle" covers the screen of a person at work, a missing
+  one only loses a convenience.
+- **Rejected:** reading `/dev/input` (needs the `input` group, and is a
+  keylogger's access); the KDE-only `GetSessionIdleTime` (KDE has
+  ext-idle-notify).
+
+### Fullscreen apps: detected on X11, left to idle inhibitors on Wayland
+
+- **Decision:** on X11 the active window's `_NET_WM_STATE_FULLSCREEN` is
+  read, as the foreground window's size is on Windows. On Wayland the
+  answer is always "no": Dwell relies on ext-idle-notify not reporting
+  idle while a player holds an idle inhibitor.
+- **Why:** Wayland shows no program another program's windows. With the
+  GNOME D-Bus fallback (GNOME before 48) inhibitors don't apply, and the
+  guide says so.
+
+### The hotkey: X11 only; Wayland users bind `dwell --show`
+
+- **Decision:** `Ctrl+Alt+Space` is grabbed on the X11 root window (with
+  the Caps Lock and Num Lock variants). Under Wayland there is no hotkey,
+  nothing is said about it at each start, and the documented way is a
+  desktop shortcut that runs `dwell --show`.
+- **Why:** Wayland has no global keys for ordinary programs. The
+  GlobalShortcuts portal exists on KDE and GNOME 48+, but needs a session
+  per start, a consent dialog and an app id from an installed .desktop
+  file, which a single file in `~/.local/bin` doesn't have. Every desktop
+  can bind a command to a key, and `dwell --show` already asks the running
+  Dwell to show.
+- **Rejected:** grabbing through XWayland (works only while an X11 app has
+  the keyboard).
+
+### The tray is the desktop's StatusNotifierItem; Dwell is usable without one
+
+- **Decision:** the tray icon is Slint's (`ksni`, StatusNotifierItem).
+  Where no tray host runs (GNOME without the AppIndicator extension), Dwell
+  starts and runs without an icon; `dwell --show` opens the dashboard and
+  `S` there opens the settings.
+- **Why:** it is the one tray protocol all current desktops but stock
+  GNOME implement. The old XEmbed tray is X11-only and gone from most
+  panels.
+
+### Secrets in the Secret Service; no keyring means no secret, never a file
+
+- **Decision:** `CredentialStore` on Linux talks to
+  `org.freedesktop.secrets` (GNOME Keyring, KWallet, KeePassXC) with zbus:
+  items in the default collection, found by attributes (`application`,
+  `namespace`, `id`), labelled `Dwell:<id>` as in Credential Manager. The
+  Kotlin app's entries (`secret-tool`'s `application ScreenSaverApp`) are
+  read for migration. When no service owns the name, or the keyring is
+  locked, `set` and `get` fail with a sentence that says which, and what to
+  do; a locked keyring is asked to show its own unlock prompt, and Dwell
+  does not wait for it.
+- **Why:** it is the Credential Manager of the Linux desktop. Falling back
+  to a file would put a token in plain text in exactly the place
+  `{"secret": ...}` exists to keep clean, and the user would never know.
+- **Plain session:** values cross the session bus unencrypted. The bus is
+  a socket only the user's processes can open, and any of those can ask
+  the keyring for the value anyway; the encrypted session would add
+  big-number and AES crates to hide it from nobody.
+- **Rejected:** the `keyring` crate (a second D-Bus stack or libsecret);
+  `secret-tool` (not installed everywhere, and the value would pass
+  through a pipe to another program); an encrypted file with a key in the
+  same folder (theatre).
+
+### One instance by a file lock; launches talk over a socket
+
+- **Decision:** `$XDG_RUNTIME_DIR/dwell/` (mode 0700; `/tmp/dwell-<uid>`,
+  checked to be ours, when there is no runtime directory) holds
+  `instance.lock`, held with `flock` by the supervisor, the datagram
+  socket `control.sock` the daemon listens on for `show` and `update`,
+  and the breadcrumb page `crumbs.<pid>` (a file mapped by supervisor and
+  daemon). A sender retries for four seconds, because the supervisor holds
+  the lock before its child listens.
+- **Why:** the kernel drops a lock when its process ends, however it ends,
+  as Windows does a mutex; a PID file doesn't. The runtime directory is
+  per user, private, and emptied at logout.
+- **Rejected:** a D-Bus name (no session bus, no single instance); abstract
+  sockets (no file permissions, shared across the network namespace).
+
+### Session end and crashes: signals instead of window messages and SEH
+
+- **Decision:** SIGTERM, SIGHUP and SIGINT mean "quit as from the tray":
+  the daemon saves and exits 0 (or is ended with code 1 after the grace
+  period), and the supervisor, which gets the same signal from the session,
+  passes it on and never restarts. SIGSEGV, SIGBUS, SIGILL, SIGFPE and
+  SIGABRT are caught on an alternate stack, recorded in the breadcrumb
+  page and end the process with 128 + the signal number; the supervisor
+  reads a child killed by a signal the same way. A panic exits with 101
+  and a daemon ended as stuck with 102, because Unix exit codes are 8 bits.
+  129, 130, 137 and 143 (HUP, INT, KILL, TERM) count as "someone meant it".
+  A widget's command runs in its own process group, which is killed as a
+  whole; there is no memory cap on it (Windows uses a job object).
+- **Why:** these are what a Linux session sends and what a shell reports.
+  There is no crash dialog to suppress and no fault reporter to wait out.
+- **Not done:** a memory limit for commands (cgroups need systemd's
+  cooperation; `setrlimit` limits address space, which breaks runtimes that
+  reserve a lot of it).
+
+### Start at login: an XDG autostart file
+
+- **Decision:** **Start at login** writes or removes
+  `~/.config/autostart/dwell.desktop` (`Exec="<path>" --daemon`), rewritten
+  at each start like the Run key in case the file moved.
+- **Why:** every desktop environment reads it. Dwell needs the graphical
+  session, which a systemd user unit only gets with per-desktop wiring.
+
+### Updates on Linux: same signature, assets named per system
+
+- **Decision:** a build looks for `dwell-<version>-linux-x64` (or
+  `-linux-arm64`) plus `.sig`, as Windows looks for
+  `-windows-x64.exe`; a system with no asset is never offered an update.
+  The signature scheme, key, trial and rollback are unchanged. The swap is
+  the same renames (`dwell.previous`, `dwell.new`, no `.exe`), which Linux
+  allows on a running program. The release workflow builds a Linux binary
+  into the same unsigned draft; nothing signs it yet, so no Linux user is
+  offered anything until the owner signs one.
+- **Why:** one release, one key, one page; an asset a system can't run
+  must not be offered to it.
+- **Owner's step, not done:** `scripts/release.ps1` signs the Windows exe
+  only. Signing the Linux file needs the same `dwell update sign` run on
+  it with the private key, and the `.sig` uploaded beside it.
 
 ## Open questions
 
