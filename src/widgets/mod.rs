@@ -5,6 +5,7 @@
 
 pub mod pomodoro;
 pub mod calendar;
+pub mod media;
 pub mod time_weather;
 pub mod todos;
 
@@ -100,7 +101,7 @@ impl WidgetSpec {
 }
 
 /// Every built-in widget, in the order they are listed to the user.
-pub const SPECS: [&WidgetSpec; 4] = [&time_weather::SPEC, &todos::SPEC, &pomodoro::SPEC, &calendar::SPEC];
+pub const SPECS: [&WidgetSpec; 5] = [&time_weather::SPEC, &todos::SPEC, &pomodoro::SPEC, &calendar::SPEC, &media::SPEC];
 
 pub fn spec(id: &str) -> Option<&'static WidgetSpec> {
     SPECS.iter().copied().find(|spec| spec.id == id)
@@ -115,6 +116,7 @@ pub fn create_all() -> Vec<Box<dyn Widget>> {
         Box::new(todos::Todos::new()),
         Box::new(pomodoro::Pomodoro::new()),
         Box::new(calendar::Calendar::new()),
+        Box::new(media::Media::new()),
     ]
 }
 

@@ -3,7 +3,7 @@
 //! docs/decisions.md why) returns the harmless answer here, so no caller
 //! needs to know the platform.
 
-mod dbus;
+pub(crate) mod dbus;
 mod idle;
 pub(crate) mod secret_service;
 mod x11;
