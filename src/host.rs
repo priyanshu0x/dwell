@@ -806,6 +806,32 @@ fn custom_effect(app: &Rc<App>, effect: crate::custom::runtime::Effect) {
 
 /// The fullscreen dashboard is always on top: anything opened for the user
 /// would appear behind it. The `--dev` window is ordinary and stays.
+/// A link clicked in a widget's text. The address comes from task text,
+/// which anyone who can add a task to the user's list controls, so only
+/// web and mail links are opened: ShellExecute would run anything else.
+pub fn open_link(app: &Rc<App>, url: &str) {
+    let Some(url) = crate::widgets::todos::markup::allowed_link(url) else {
+        return;
+    };
+    // A test must never put a browser on the screen of whoever is at the
+    // machine; it reads what would have opened from this file.
+    #[cfg(feature = "test-hooks")]
+    {
+        use std::io::Write;
+        if let Some(log) = std::env::var_os("DWELL_TEST_LINK_LOG") {
+            if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
+                let _ = writeln!(file, "{url}");
+            }
+        }
+        let _ = app;
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    {
+        leave_dashboard_for(app);
+        win::open_url(url);
+    }
+}
+
 pub fn leave_dashboard_for(app: &Rc<App>) {
     if app.launch.mode != crate::LaunchMode::Dev {
         if let Some(ui) = app.dashboard() {

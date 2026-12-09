@@ -198,6 +198,17 @@ on demand, in a sheet over the dashboard; the resting tile only lists.
   SAVE sends only what changed. A wrong date or time is explained under the
   form after SAVE; the typing stays. A repeating Todoist task keeps its date
   (rewriting it would end the repetition): change its schedule in Todoist.
+- **Markdown** in titles and notes (`src/widgets/todos/markup.rs`): the
+  Kotlin app's subset, `[text](url)`, `**bold**`, `__bold__`, `*italic*`,
+  `` `code` ``, `~~strike~~`; everything else is literal ("1. call Ann" is
+  not a list). Rows, sub-task rows and the focus title draw it with links
+  inert (a click opens the task); a row with nothing to draw keeps its
+  plain `Text`. In the sheet the fields hold the raw text, and under each
+  the stored text is drawn (`d-title-styled`, `d-notes-styled`) while the
+  field still equals what is stored; there links open, bare `http(s)://`
+  addresses included. `HostApi.open-link` > `host::open_link`: http, https
+  and mailto only, the dashboard hides first. Places with room for words
+  only (tray, alerts, the drag ghost) use `model::plain_title`.
 - **Delete** from the sheet. The row stays struck through with UNDO DELETE for
   eight seconds. The local list writes the task out of its file at once (Undo
   writes it back). Todoist can't undelete, so the delete is only sent when the

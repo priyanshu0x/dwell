@@ -32,6 +32,7 @@
 //! Quitting Dwell inside the window cancels the delete: the task stays.
 
 pub mod local;
+pub mod markup;
 mod model;
 mod todoist;
 mod view;
@@ -1575,6 +1576,16 @@ impl Todos {
         out.set_d_saving(detail.saving);
         out.set_d_error(detail.error.as_str().into());
         out.set_d_hint(detail.hint.as_str().into());
+        // The fields edit the Markdown as stored; under them it is drawn,
+        // with links that open (bare addresses included).
+        let title = markup::title(&task.title, true);
+        out.set_d_title_saved(task.title.as_str().into());
+        out.set_d_title_rich(title.rich);
+        out.set_d_title_styled(title.styled);
+        let notes = markup::notes(&task.description);
+        out.set_d_notes_saved(task.description.as_str().into());
+        out.set_d_notes_rich(notes.is_some());
+        out.set_d_notes_styled(notes.unwrap_or_default());
         let subtasks = self.tasks.iter().filter(|other| other.parent_id.as_deref() == Some(task.id.as_str()) && !other.done).count();
         out.set_d_delete_note(
             match (local, subtasks) {
@@ -1686,6 +1697,8 @@ fn slint_row(row: view::Row) -> TodoRow {
         kind: row.kind as i32,
         id: row.id.into(),
         title: row.title.into(),
+        rich: row.rich,
+        styled: row.styled,
         meta: row.meta.into(),
         tone: row.tone as i32,
         priority: row.priority as i32,

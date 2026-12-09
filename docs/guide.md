@@ -537,6 +537,14 @@ The same in settings.json:
   and time, notes; complete it or delete it. **SAVE** keeps the changes. A
   delete can be undone for eight seconds (for Todoist, the delete is only
   sent once those seconds are over).
+- **Formatting and links.** Titles and notes may hold a little Markdown,
+  as Todoist's do: `**bold**`, `*italic*`, `~~struck~~`, `` `code` `` and
+  `[a link](https://example.com)`. The tile draws it. Links open from the
+  opened task: under the title and under the notes the text is shown as it
+  reads, and a click on a link there (or on a web address typed as it is)
+  opens your browser. The fields themselves always show what is stored, so
+  you edit the Markdown. Only web (`http`, `https`) and `mailto` links
+  open.
 - In the `matrix` look, drag a task to another square to change how urgent
   or important it is, or use the buttons in the opened task.
 

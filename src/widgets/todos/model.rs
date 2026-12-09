@@ -346,43 +346,12 @@ pub fn due_label(due: Due, today: NaiveDate, hour24: bool, in_today_section: boo
     }
 }
 
-/// Todoist titles are Markdown; the dashboard shows plain text. Links keep
-/// their label, emphasis marks go, bare URLs lose their scheme.
+/// A title without its Markdown, for the places that only have room for
+/// words (the tray, alerts, the drag ghost). Links keep their label,
+/// emphasis marks go, bare addresses lose their scheme.
 pub fn plain_title(raw: &str) -> String {
-    let mut text = String::with_capacity(raw.len());
-    let mut rest = raw;
-    while let Some(open) = rest.find('[') {
-        let after = &rest[open + 1..];
-        let link = after.find("](").and_then(|close| {
-            let target = &after[close + 2..];
-            target.find(')').map(|end| (close, close + 2 + end + 1))
-        });
-        match link {
-            Some((close, consumed)) => {
-                text.push_str(&rest[..open]);
-                text.push_str(&after[..close]);
-                rest = &after[consumed..];
-            }
-            None => {
-                text.push_str(&rest[..=open]);
-                rest = after;
-            }
-        }
-    }
-    text.push_str(rest);
-    for mark in ["**", "__", "~~", "`"] {
-        text = text.replace(mark, "");
-    }
-    text.split_whitespace()
-        .map(|word| {
-            let bare = word.strip_prefix("https://").or_else(|| word.strip_prefix("http://"));
-            match bare {
-                Some(rest) => rest.strip_prefix("www.").unwrap_or(rest).trim_end_matches('/').to_string(),
-                None => word.to_string(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+    let line = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    super::markup::plain(&super::markup::parse(&line, false))
 }
 
 /// A local task typed into the add field: `p1`..`p4` anywhere sets the

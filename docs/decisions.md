@@ -131,6 +131,25 @@ Dates are when the work landed (the Rust port ran from 2026-12-07 to
   and an OAuth app, and the `websocket_url` in its user object has no
   documented protocol (docs/reference.md, *Todos*).
 
+### Todos: Markdown is drawn; links open the browser
+
+- **Decision (2026-12-09, owner request):** task titles and notes show the
+  Kotlin app's Markdown subset styled (bold, italic, strike, code, links).
+  Links are inert in the tile and open from the task's sheet, in the
+  default browser, after the dashboard hides. Only http, https and mailto.
+- **How:** Slint's `StyledText` draws it. It parses full CommonMark, so
+  Dwell parses the subset itself and hands Slint Markdown in which
+  everything else is escaped (`markup.rs`); what Slint still refuses falls
+  back to plain text. A row without markup stays a plain `Text`:
+  `StyledText` can't elide and costs more.
+- **Why not a web view for the link:** the Kotlin app never had one (it
+  called the system's link handler), and embedded web views were rejected
+  for their memory and CPU (see "Web-view (HTML/JS) widgets: rejected").
+  The user's browser has their sessions, passwords and blockers.
+- **Why the scheme list:** the text comes from Todoist, where a shared
+  project lets other people write it; `file:` or a custom scheme handed to
+  the shell would run things.
+
 ### Calendar: one feed, https only
 
 - **Decision:** one ICS feed (`widgets.calendar.icsUrl`); `https://` or
