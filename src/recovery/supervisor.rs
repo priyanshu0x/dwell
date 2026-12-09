@@ -8,7 +8,9 @@
 //! has little that can break.
 //!
 //! A hidden top-level window hears Windows' end-of-session messages, so a
-//! daemon killed by logoff or shutdown is never restarted.
+//! daemon killed by logoff or shutdown is never restarted. On Unix the end
+//! of the session is SIGTERM (or SIGHUP, SIGINT) to both processes; the
+//! supervisor passes it on to its daemon in case only it was told.
 
 use super::crumb::{self, Owner, Snapshot};
 use super::policy::{self, Decision, Exit};
@@ -42,7 +44,7 @@ pub fn run(show: bool) -> u32 {
     };
     let data_dir = crate::settings::store::data_dir();
     let owner = Owner::create();
-    listen_for_session_end();
+    os::listen_for_session_end();
     let mut launch = Launch { show, after_crash: false };
     let mut trial = install::load(&data_dir).filter(|record| record.phase == Phase::Trial);
     loop {
@@ -57,7 +59,7 @@ pub fn run(show: bool) -> u32 {
                 return 3;
             }
         };
-        trim_working_set();
+        os::trim_working_set();
         let (code, timed_out) = wait(&mut child, owner.as_ref(), trial.as_mut(), &data_dir);
         let snapshot = owner.as_ref().map(Owner::read).unwrap_or_default();
         let uptime = started.elapsed();
@@ -158,26 +160,33 @@ fn spawn(exe: &Path, launch: &Launch) -> std::io::Result<Child> {
 /// trial, confirms the new version once it reports healthy, and stops it if
 /// it never gets there. Returns (exit code, stopped for taking too long).
 fn wait(child: &mut Child, owner: Option<&Owner>, mut trial: Option<&mut Record>, data_dir: &Path) -> (u32, bool) {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MsgWaitForMultipleObjects, QS_ALLINPUT};
-    let handle = child.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
     let started = Instant::now();
     let mut timed_out = false;
-    loop {
-        let result = unsafe { MsgWaitForMultipleObjects(1, &handle, 0, 500, QS_ALLINPUT) };
-        if result == WAIT_OBJECT_0 {
-            break;
-        }
-        pump_messages();
+    let mut told_to_end: Option<Instant> = None;
+    while !os::wait_a_while(child) {
         if stuck_in_fault_reporting(owner, child.id()) {
             // The fault dialog's owner goes too, or its window stays up.
             for (pid, parent) in super::fault::fault_reporters() {
                 if parent == child.id() {
-                    kill(pid);
+                    os::kill(pid);
                 }
             }
-            kill_with(child, super::fault::STUCK_EXIT);
+            os::kill_with(child, super::fault::STUCK_EXIT);
+        }
+        // Windows tells the daemon about the session ending itself. A Unix
+        // signal may have reached only the supervisor: pass it on, and
+        // don't wait for ever for a daemon that doesn't act on it.
+        if cfg!(unix) && ending() {
+            match told_to_end {
+                None => {
+                    os::ask_to_end(child);
+                    told_to_end = Some(Instant::now());
+                }
+                Some(at) if at.elapsed() > Duration::from_secs(5) => {
+                    let _ = child.kill();
+                }
+                Some(_) => {}
+            }
         }
         if let Some(record) = trial.as_deref_mut() {
             if record.phase == Phase::Trial {
@@ -192,7 +201,7 @@ fn wait(child: &mut Child, owner: Option<&Owner>, mut trial: Option<&mut Record>
             }
         }
     }
-    let code = child.wait().ok().and_then(|status| status.code()).unwrap_or(-1) as u32;
+    let code = child.wait().map(os::exit_code).unwrap_or(u32::MAX);
     (code, timed_out)
 }
 
@@ -205,24 +214,6 @@ fn stuck_in_fault_reporting(owner: Option<&Owner>, child: u32) -> bool {
     // Its own reporter (an unhandled exception), or, after longer, any: a
     // fail-fast is reported by the WER service, not by a child of the daemon.
     reporters.iter().any(|(_, parent)| *parent == child) || (!reporters.is_empty() && age >= STUCK_ANY_AFTER_MS)
-}
-
-fn kill(pid: u32) {
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
-    unsafe {
-        let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
-        if !handle.is_null() {
-            TerminateProcess(handle, 1);
-            CloseHandle(handle);
-        }
-    }
-}
-
-fn kill_with(child: &Child, code: u32) {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::System::Threading::TerminateProcess;
-    unsafe { TerminateProcess(child.as_raw_handle() as _, code) };
 }
 
 fn roll_back(data_dir: &Path, mut record: Record, reason: &str) -> Result<Record, String> {
@@ -268,75 +259,201 @@ fn human(duration: Duration) -> String {
     }
 }
 
-/// The supervisor only waits; its pages (mostly the shared exe image)
-/// needn't stay resident.
-fn trim_working_set() {
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
-    unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
-}
-
-/// Sleeps while still answering window messages.
+/// Sleeps, still answering whatever the system asks of the process.
 fn pause(duration: Duration) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MsgWaitForMultipleObjects, QS_ALLINPUT};
     let until = Instant::now() + duration;
     while !ending() {
         let left = until.saturating_duration_since(Instant::now());
         if left.is_zero() {
             break;
         }
-        unsafe { MsgWaitForMultipleObjects(0, std::ptr::null(), 0, left.as_millis().min(500) as u32, QS_ALLINPUT) };
-        pump_messages();
-    }
-}
-
-fn pump_messages() {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE};
-    unsafe {
-        let mut msg: MSG = std::mem::zeroed();
-        while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
+        os::idle(left.min(Duration::from_millis(500)));
     }
 }
 
 fn ending() -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
-    ENDING.load(Ordering::Acquire) || unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) } != 0
+    ENDING.load(Ordering::Acquire) || os::shutting_down()
 }
 
-/// A hidden top-level window: message-only windows don't get
-/// WM_QUERYENDSESSION, which is how logoff and shutdown are told apart
-/// from a crash.
-fn listen_for_session_end() {
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DefWindowProcW, RegisterClassW, WM_ENDSESSION, WM_QUERYENDSESSION, WNDCLASSW, WS_OVERLAPPED};
+#[cfg(windows)]
+mod os {
+    use super::ENDING;
+    use std::os::windows::io::AsRawHandle;
+    use std::process::Child;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MsgWaitForMultipleObjects, QS_ALLINPUT};
 
-    unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-        match msg {
-            WM_QUERYENDSESSION => {
-                ENDING.store(true, Ordering::Release);
-                1
+    /// True once the child has exited; otherwise returns after half a
+    /// second or a window message, with the messages answered.
+    pub fn wait_a_while(child: &mut Child) -> bool {
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        let handle = child.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE;
+        let result = unsafe { MsgWaitForMultipleObjects(1, &handle, 0, 500, QS_ALLINPUT) };
+        if result == WAIT_OBJECT_0 {
+            return true;
+        }
+        pump_messages();
+        false
+    }
+
+    pub fn exit_code(status: std::process::ExitStatus) -> u32 {
+        status.code().unwrap_or(-1) as u32
+    }
+
+    pub fn kill(pid: u32) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+        unsafe {
+            let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+            if !handle.is_null() {
+                TerminateProcess(handle, 1);
+                CloseHandle(handle);
             }
-            WM_ENDSESSION => {
-                // wparam 0: the session end was cancelled.
-                ENDING.store(wparam != 0, Ordering::Release);
-                0
-            }
-            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
     }
 
-    let class: Vec<u16> = "DwellSupervisor".encode_utf16().chain(std::iter::once(0)).collect();
-    unsafe {
-        let instance = GetModuleHandleW(std::ptr::null());
-        let mut wc: WNDCLASSW = std::mem::zeroed();
-        wc.lpfnWndProc = Some(proc);
-        wc.hInstance = instance;
-        wc.lpszClassName = class.as_ptr();
-        RegisterClassW(&wc);
-        CreateWindowExW(0, class.as_ptr(), class.as_ptr(), WS_OVERLAPPED, 0, 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut(), instance, std::ptr::null());
+    pub fn kill_with(child: &Child, code: u32) {
+        use windows_sys::Win32::System::Threading::TerminateProcess;
+        unsafe { TerminateProcess(child.as_raw_handle() as _, code) };
+    }
+
+    /// Windows tells every process itself.
+    pub fn ask_to_end(_child: &Child) {}
+
+    /// The supervisor only waits; its pages (mostly the shared exe image)
+    /// needn't stay resident.
+    pub fn trim_working_set() {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+        unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
+    }
+
+    pub fn idle(duration: Duration) {
+        unsafe { MsgWaitForMultipleObjects(0, std::ptr::null(), 0, duration.as_millis() as u32, QS_ALLINPUT) };
+        pump_messages();
+    }
+
+    fn pump_messages() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE};
+        unsafe {
+            let mut msg: MSG = std::mem::zeroed();
+            while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+
+    pub fn shutting_down() -> bool {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
+        unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
+    }
+
+    /// A hidden top-level window: message-only windows don't get
+    /// WM_QUERYENDSESSION, which is how logoff and shutdown are told apart
+    /// from a crash.
+    pub fn listen_for_session_end() {
+        use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DefWindowProcW, RegisterClassW, WM_ENDSESSION, WM_QUERYENDSESSION, WNDCLASSW, WS_OVERLAPPED};
+
+        unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+            match msg {
+                WM_QUERYENDSESSION => {
+                    ENDING.store(true, Ordering::Release);
+                    1
+                }
+                WM_ENDSESSION => {
+                    // wparam 0: the session end was cancelled.
+                    ENDING.store(wparam != 0, Ordering::Release);
+                    0
+                }
+                _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+            }
+        }
+
+        let class: Vec<u16> = "DwellSupervisor".encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            let instance = GetModuleHandleW(std::ptr::null());
+            let mut wc: WNDCLASSW = std::mem::zeroed();
+            wc.lpfnWndProc = Some(proc);
+            wc.hInstance = instance;
+            wc.lpszClassName = class.as_ptr();
+            RegisterClassW(&wc);
+            CreateWindowExW(0, class.as_ptr(), class.as_ptr(), WS_OVERLAPPED, 0, 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut(), instance, std::ptr::null());
+        }
+    }
+}
+
+#[cfg(unix)]
+mod os {
+    use super::ENDING;
+    use std::process::Child;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    /// True once the child has exited; otherwise returns after half a second.
+    pub fn wait_a_while(child: &mut Child) -> bool {
+        for _ in 0..10 {
+            if !matches!(child.try_wait(), Ok(None)) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
+    /// One number for both ways a process ends: its exit code, or 128 plus
+    /// the signal that ended it (what the daemon's own fault handler exits
+    /// with too, see `fault`).
+    pub fn exit_code(status: std::process::ExitStatus) -> u32 {
+        use std::os::unix::process::ExitStatusExt;
+        match (status.code(), status.signal()) {
+            (Some(code), _) => code as u32,
+            (None, Some(signal)) => super::super::fault::SIGNAL_BASE + signal as u32,
+            (None, None) => u32::MAX,
+        }
+    }
+
+    pub fn kill(pid: u32) {
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+    }
+
+    /// A killed process can't be given an exit code here; the caller's
+    /// "stuck" case doesn't arise without fault dialogs anyway.
+    pub fn kill_with(child: &Child, _code: u32) {
+        kill(child.id());
+    }
+
+    pub fn ask_to_end(child: &Child) {
+        unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+    }
+
+    pub fn trim_working_set() {}
+
+    pub fn idle(duration: Duration) {
+        std::thread::sleep(duration);
+    }
+
+    pub fn shutting_down() -> bool {
+        false
+    }
+
+    extern "C" fn on_signal(_signal: libc::c_int) {
+        ENDING.store(true, Ordering::Release);
+    }
+
+    /// Logout, shutdown, `kill`, Ctrl+C in a terminal, the terminal closing:
+    /// all mean "stop Dwell", none is a crash to restart from.
+    pub fn listen_for_session_end() {
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as usize;
+            libc::sigemptyset(&mut action.sa_mask);
+            for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+                libc::sigaction(signal, &action, std::ptr::null_mut());
+            }
+        }
     }
 }
 

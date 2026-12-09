@@ -51,9 +51,8 @@ const REQUEST_TIMEOUT: u64 = 15;
 /// limits each value's size, not how many values a script keeps). Each
 /// running script claims a slot keyed by its OS thread id, and only that
 /// thread's allocations count against it, so five widgets refreshing at
-/// once don't stop each other. Without a thread id (systems other than
-/// Windows, for now) the whole process's growth counts. Thread-locals
-/// can't be used here: they may allocate on first use.
+/// once don't stop each other. Thread-locals can't be used here: they may
+/// allocate on first use.
 struct Counting;
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);
@@ -63,12 +62,7 @@ static SLOT_THREADS: [AtomicU32; SLOTS] = [const { AtomicU32::new(0) }; SLOTS];
 static SLOT_BYTES: [AtomicIsize; SLOTS] = [const { AtomicIsize::new(0) }; SLOTS];
 
 fn thread_id() -> u32 {
-    #[cfg(windows)]
-    unsafe {
-        windows_sys::Win32::System::Threading::GetCurrentThreadId()
-    }
-    #[cfg(not(windows))]
-    0
+    crate::win::thread_id()
 }
 
 fn account(delta: isize) {

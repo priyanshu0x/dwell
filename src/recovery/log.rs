@@ -62,7 +62,7 @@ pub fn scrub(text: &str) -> String {
             out.push(if c.is_control() { ' ' } else { c });
         }
     }
-    let profile = std::env::var("USERPROFILE").unwrap_or_default();
+    let profile = std::env::var(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default();
     let words: Vec<String> = out
         .split(' ')
         .map(|word| {
