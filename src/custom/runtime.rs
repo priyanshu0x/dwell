@@ -578,7 +578,8 @@ impl CustomHost {
                 _ => String::new(),
             };
             state.body = format!(
-                "Saved in Windows Credential Manager (as Dwell:widget.{}.NAME), never in the widget folder or settings.json, and used only by this widget{}.{}{}",
+                "Saved in {} (as Dwell:widget.{}.NAME), never in the widget folder or settings.json, and used only by this widget{}.{}{}",
+                crate::secrets::KEPT_IN,
                 widget.id(),
                 only_to,
                 if context.persist { "" } else { " This --dev window keeps it in memory only." },
@@ -1107,7 +1108,7 @@ fn approval_state(widget: &WidgetRt, manifest: &Manifest, context: &Context) -> 
                 lines.push(CustomLine { label: "SENDS".into(), value: format!("{name}, in requests its script makes, only to {}", manifest.network.join(", ")).into() });
             }
         }
-        lines.push(CustomLine { label: "SECRETS".into(), value: format!("{} (you enter them next; kept in Credential Manager)", names.join(", ")).into() });
+        lines.push(CustomLine { label: "SECRETS".into(), value: format!("{} (you enter them next; kept in {})", names.join(", "), crate::secrets::KEPT_IN.trim_start_matches("Windows ")).into() });
     }
     let network = match (&manifest.source, runs) {
         (Source::Url { request, .. }, false) => format!("{} only (enforced: Dwell refuses any other host, and plain http)", request.allowed_hosts(&manifest.network).join(", ")),

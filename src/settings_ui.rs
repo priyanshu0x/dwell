@@ -453,7 +453,7 @@ fn commit(app: &Rc<App>, plan: Plan) {
             SecretOp::Delete { id } => app.secrets.delete(id),
         };
         if let Err(error) = stored {
-            show_row_errors(app, &[(*row, format!("Windows Credential Manager didn't take it: {error}. Nothing else was saved; press Save to try again."))]);
+            show_row_errors(app, &[(*row, format!("{} didn't take it: {error}. Nothing else was saved; press Save to try again.", crate::secrets::STORE))]);
             return;
         }
     }
@@ -485,7 +485,8 @@ fn commit(app: &Rc<App>, plan: Plan) {
         if !done {
             // Show the screen as it now is, with what didn't work.
             open(app);
-            set_error(app, "Everything else was saved, but Windows didn't let Dwell change Start at login. Try the tray menu's Start at login, or check that a policy isn't blocking it.");
+            let system = if cfg!(windows) { "Windows" } else { "the system" };
+            set_error(app, &format!("Everything else was saved, but {system} didn't let Dwell change Start at login. Try the tray menu's Start at login, or check that a policy isn't blocking it."));
             return;
         }
     }

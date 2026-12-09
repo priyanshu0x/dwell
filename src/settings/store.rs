@@ -23,11 +23,27 @@ pub fn data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("DWELL_DATA_DIR").filter(|dir| !dir.is_empty()) {
         return PathBuf::from(dir);
     }
+    default_data_dir()
+}
+
+#[cfg(windows)]
+fn default_data_dir() -> PathBuf {
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join("AppData").join("Roaming")))
         .unwrap_or_default();
     base.join("Dwell")
+}
+
+/// `$XDG_CONFIG_HOME/dwell` (`~/.config/dwell`): settings.json is meant to
+/// be read and edited, and config is where people look for such a file. The
+/// caches and logs live beside it, as on Windows, so "everything Dwell
+/// keeps" stays one folder to back up, move or delete.
+#[cfg(not(windows))]
+fn default_data_dir() -> PathBuf {
+    let absolute = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|path| path.is_absolute());
+    let base = absolute("XDG_CONFIG_HOME").or_else(|| absolute("HOME").map(|home| home.join(".config"))).unwrap_or_default();
+    base.join("dwell")
 }
 
 pub fn modified(path: &Path) -> Option<SystemTime> {

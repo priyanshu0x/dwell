@@ -558,8 +558,7 @@ fn notice(blocker: &Blocker) -> CalNotice {
     let (title, body, action, action_id, second, second_id) = match blocker {
         Blocker::NoUrl { dev: true, .. } => (
             "Connect a calendar",
-            "--dev runs don't read Windows Credential Manager, so the calendar link isn't available here. Run Dwell normally to see your events."
-                .to_string(),
+            format!("--dev runs don't read {}, so the calendar link isn't available here. Run Dwell normally to see your events.", crate::secrets::KEPT_IN),
             "",
             0,
             "",
@@ -576,7 +575,8 @@ fn notice(blocker: &Blocker) -> CalNotice {
         Blocker::NoUrl { .. } => (
             "Connect a calendar",
             format!(
-                "Paste your calendar's ICS link into {where_} (Google Calendar › Settings › your calendar › \"Secret address in iCal format\"). Dwell keeps it in Windows Credential Manager, not in settings.json."
+                "Paste your calendar's ICS link into {where_} (Google Calendar › Settings › your calendar › \"Secret address in iCal format\"). Dwell keeps it in {}, not in settings.json.",
+                crate::secrets::KEPT_IN
             ),
             settings,
             ACTION_SETTINGS,
@@ -585,7 +585,7 @@ fn notice(blocker: &Blocker) -> CalNotice {
         ),
         Blocker::UrlUnreadable(error) => (
             "Can't read the calendar link",
-            format!("Windows Credential Manager said: {error}. Paste the link into Settings again."),
+            format!("{} said: {error}. Paste the link into Settings again.", crate::secrets::STORE),
             settings,
             ACTION_SETTINGS,
             "Retry",
