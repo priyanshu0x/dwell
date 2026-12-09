@@ -477,18 +477,20 @@ fn announce_startup(app: &Rc<App>) {
         win::tray_notification(&notice.title, &notice.body, true);
         *app.notice.borrow_mut() = Some((notice.title, notice.body, true));
     }
+    // A desktop that can't tell idle time (Linux only) says so once, on the
+    // first start: it is how that desktop is, not news on every login. The
+    // About box keeps saying it.
+    let no_idle = win::idle_unavailable_notice().filter(|_| app.first_run.get());
     if app.first_run.get() && app.notice.borrow().is_none() {
-        *app.notice.borrow_mut() = Some((
-            "Welcome to Dwell".into(),
-            "Esc hides the dashboard, V switches layouts, F1 lists the keys. To add your city, tasks or calendar: press S, or right-click the tray icon > Settings.".into(),
-            false,
-        ));
+        let mut body = String::from("Esc hides the dashboard, V switches layouts, F1 lists the keys. To add your city, tasks or calendar: press S, or right-click the tray icon > Settings.");
+        if let Some((_, missing)) = no_idle {
+            body.push(' ');
+            body.push_str(missing);
+        }
+        *app.notice.borrow_mut() = Some(("Welcome to Dwell".into(), body, false));
     }
-    // Once: it is how this desktop is, not news on every login. The About
-    // box keeps saying it.
-    if let Some((title, body)) = win::idle_unavailable_notice().filter(|_| app.first_run.get()) {
+    if let Some((title, body)) = no_idle {
         win::tray_notification(title, body, true);
-        *app.notice.borrow_mut() = Some((title.into(), body.into(), true));
     }
     if let Ok(exe) = std::env::current_exe() {
         update::install::cleanup(&exe);

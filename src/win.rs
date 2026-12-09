@@ -145,6 +145,12 @@ pub fn set_start_at_login(enabled: bool) -> bool {
     status == 0
 }
 
+/// The face for the big clock digits: `(family, weight, width factor)`.
+/// Impact is part of every Windows.
+pub fn clock_digits() -> (&'static str, i32, f32) {
+    ("Impact", 400, 1.0)
+}
+
 /// The first start's notification: where Dwell went and how to open it.
 pub fn first_run_notice(hotkey: bool, minutes: u64) -> (&'static str, String) {
     let way_in = if hotkey { "Press Ctrl+Alt+Space or click the tray icon" } else { "Click the tray icon" };

@@ -78,6 +78,39 @@ pub fn spawn_show_hotkey(on_press: impl Fn() + Send + 'static, on_registered: im
     drop(spawned);
 }
 
+/// The face for the big clock digits: `(family, weight, width factor)`.
+/// Impact where someone installed it (it can't be bundled: it isn't free);
+/// otherwise the bundled JetBrains Mono at its heaviest, drawn smaller by
+/// as much as its digits are wider, so the clock keeps to its room instead
+/// of running into the weather beside it, as the system's default font did.
+pub fn clock_digits() -> (&'static str, i32, f32) {
+    static IMPACT: OnceLock<bool> = OnceLock::new();
+    fn holds_impact(folder: &Path, depth: u8) -> bool {
+        let Ok(entries) = std::fs::read_dir(folder) else {
+            return false;
+        };
+        entries.flatten().any(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                depth > 0 && holds_impact(&path, depth - 1)
+            } else {
+                entry.file_name().to_string_lossy().eq_ignore_ascii_case("impact.ttf")
+            }
+        })
+    }
+    let installed = *IMPACT.get_or_init(|| {
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        [PathBuf::from("/usr/share/fonts"), PathBuf::from("/usr/local/share/fonts"), home.join(".local/share/fonts"), home.join(".fonts")]
+            .iter()
+            .any(|folder| holds_impact(folder, 4))
+    });
+    if installed {
+        ("Impact", 400, 1.0)
+    } else {
+        ("JetBrains Mono", 800, 0.77)
+    }
+}
+
 /// Whether anything shows tray icons here: stock GNOME doesn't.
 fn tray_host_present() -> bool {
     let ask = || {
