@@ -410,7 +410,7 @@ reasons). For users: [guide, Dwell on Linux](guide.md#dwell-on-linux).
 | Network reachable (before an update check) | Windows' connectivity hint | not asked; always tried |
 | Update asset | `dwell-<v>-windows-x64.exe` | `dwell-<v>-linux-x64`, `dwell-<v>-linux-arm64` |
 | ICS zones without a `VTIMEZONE` | Windows zone rules from the registry | the PC's own zone only; others are shown as local time, and the widget says so |
-| Clock digits | Impact | Impact when installed, else the system's sans-serif |
+| Clock digits | Impact | Impact when an `impact.ttf` is in the font folders, else the bundled JetBrains Mono ExtraBold at 0.77 of the size |
 | System facts for scripts | Win32 | `/proc`, `/sys`, `statvfs` (drives: real disks outside the home directory) |
 
 Not on Linux yet: a memory cap for widget commands; a signed release (the

@@ -152,7 +152,7 @@ and a C compiler, no development packages). Then:
 | The chime | Played with `pw-play`, `paplay` or `aplay`, whichever is installed. |
 | Paths in settings | `%NAME%` works as on Windows (`%HOME%/widgets`), and so does a leading `~/`. |
 | Calendar time zones | A feed that names a time zone without describing it is shown in your own time, and the widget says so. Google and Outlook feeds describe theirs, so this is rare. |
-| Fonts | The clock's heavy digits use the Impact font where it is installed (the `ttf-mscorefonts` package has it); otherwise your system's bold sans-serif font. |
+| Fonts | The clock's heavy digits use the Impact font where it is installed (the `ttf-mscorefonts-installer` package has it); otherwise Dwell's own JetBrains Mono, a little smaller. |
 | Updates | The same checks, signature and rollback. Until a signed Linux build is published there is nothing to offer, and **Check for updates** says Dwell is up to date. |
 | The old Dwell app | Its settings and secrets are imported on the first start, as on Windows. |
 

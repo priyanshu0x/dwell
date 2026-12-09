@@ -241,7 +241,8 @@ Each release:
 **Linux.** `scripts/release.ps1` builds and signs the Windows exe only.
 The workflow below also builds `dwell-<v>-linux-x64` into the draft,
 unsigned. To publish it: download it, run
-`dwell update sign --key <key file> <the file>` on your machine (any
+`dwell update sign --key <key file> --version <v> <the file>` on your
+machine (any
 system's Dwell can sign any file), and upload the file with its `.sig`.
 Until a release has that pair, Linux installs are told they are up to
 date.
