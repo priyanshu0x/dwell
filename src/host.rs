@@ -804,8 +804,6 @@ fn custom_effect(app: &Rc<App>, effect: crate::custom::runtime::Effect) {
     }
 }
 
-/// The fullscreen dashboard is always on top: anything opened for the user
-/// would appear behind it. The `--dev` window is ordinary and stays.
 /// A link clicked in a widget's text. The address comes from task text,
 /// which anyone who can add a task to the user's list controls, so only
 /// web and mail links are opened: ShellExecute would run anything else.
@@ -832,6 +830,8 @@ pub fn open_link(app: &Rc<App>, url: &str) {
     }
 }
 
+/// The fullscreen dashboard is always on top: anything opened for the user
+/// would appear behind it. The `--dev` window is ordinary and stays.
 pub fn leave_dashboard_for(app: &Rc<App>) {
     if app.launch.mode != crate::LaunchMode::Dev {
         if let Some(ui) = app.dashboard() {
