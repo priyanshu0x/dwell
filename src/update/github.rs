@@ -8,8 +8,18 @@ use serde_json::Value;
 /// owner/repo of the project's GitHub repository: the one place it is named.
 pub const REPOSITORY: &str = "priyanshu0x/dwell";
 pub const API: &str = "https://api.github.com";
-/// The release's exe ends with this; its signature is the same name + `.sig`.
-pub const EXE_SUFFIX: &str = "-windows-x64.exe";
+/// The release's program for this system ends with this; its signature is
+/// the same name + `.sig`. A system with no entry here is never offered
+/// anything (the suffix matches no asset).
+pub const EXE_SUFFIX: &str = if cfg!(all(windows, target_arch = "x86_64")) {
+    "-windows-x64.exe"
+} else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    "-linux-x64"
+} else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+    "-linux-arm64"
+} else {
+    "-no-release-for-this-system"
+};
 const NOTES_MAX: usize = 280;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -133,8 +143,8 @@ mod tests {
         let list = json!([release("v0.3.0-rc.1", true), release("v0.2.0", false), release("v0.1.5", false)]);
         let offer = pick(&list, &current(), false).unwrap().unwrap();
         assert_eq!(offer.version.to_string(), "0.2.0");
-        assert_eq!(offer.exe_name, "dwell-0.2.0-windows-x64.exe");
-        assert!(offer.sig_url.ends_with(".exe.sig"));
+        assert_eq!(offer.exe_name, format!("dwell-0.2.0{EXE_SUFFIX}"));
+        assert!(offer.sig_url.ends_with(&format!("{EXE_SUFFIX}.sig")));
         assert_eq!(offer.notes, "What's new · Faster start · See the docs");
         let with_pre = pick(&list, &current(), true).unwrap().unwrap();
         assert_eq!(with_pre.version.to_string(), "0.3.0-rc.1");

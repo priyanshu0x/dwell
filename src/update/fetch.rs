@@ -60,7 +60,7 @@ fn describe(error: ureq::Error) -> String {
         ureq::Error::HostNotFound => "couldn't reach GitHub (offline?)".into(),
         ureq::Error::BodyExceedsLimit(_) => "the download is larger than allowed".into(),
         ureq::Error::RequireHttpsOnly(_) => "the server tried to send the download over plain HTTP; refused".into(),
-        ureq::Error::Tls(_) | ureq::Error::TlsRequired | ureq::Error::NativeTls(_) => "a secure connection couldn't be made".into(),
+        ref error if crate::net::tls_failed(error) => "a secure connection couldn't be made".into(),
         _ => "couldn't reach the update server".into(),
     }
 }
@@ -170,6 +170,12 @@ pub fn download(offer: &Offer, data_dir: &Path, progress: &dyn Fn(u64, u64)) -> 
     if let Err(why) = result {
         let _ = std::fs::remove_file(&part);
         return Err(why);
+    }
+    // The smoke test runs it from here before it replaces anything.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755));
     }
     std::fs::write(&sig, &sig_text).map_err(|error| format!("couldn't write {}: {error}", sig.display()))?;
     let _ = std::fs::remove_file(&exe);

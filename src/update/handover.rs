@@ -13,9 +13,10 @@ use std::process::{Command, Stdio};
 
 /// The older copy's answer, when it has a newer release to install.
 fn ask(exe: &Path, args: &[&str]) -> Option<Json> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let output = Command::new(exe).args(args).stdin(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW).output().ok()?;
+    let mut command = Command::new(exe);
+    command.args(args).stdin(Stdio::null()).stderr(Stdio::null());
+    crate::win::no_console_window(&mut command);
+    let output = command.output().ok()?;
     serde_json::from_slice(&output.stdout).ok()
 }
 
