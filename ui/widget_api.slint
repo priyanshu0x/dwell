@@ -61,6 +61,9 @@ export global HostApi {
     // ("todos") or a custom widget's layout id ("custom:<id>"). The gear
     // in a tile's header and a tile's own "Open settings" buttons call it.
     callback widget-settings(string);
+    // Opens a link from a widget's text in the default browser (the
+    // dashboard hides first). Only http, https and mailto links open.
+    callback open-link(string);
 }
 
 export component Mono inherits Text {

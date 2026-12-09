@@ -1080,6 +1080,14 @@ fn wire_dashboard(app: &Rc<App>, ui: &Dashboard) {
             }
         }
     });
+    ui.global::<HostApi>().on_open_link({
+        let app = Rc::downgrade(app);
+        move |url| {
+            if let Some(app) = app.upgrade() {
+                host::open_link(&app, &url);
+            }
+        }
+    });
     ui.global::<HostApi>().on_return_focus({
         let ui = ui.as_weak();
         move || {
