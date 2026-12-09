@@ -18,6 +18,7 @@ type is given. For writing your own widgets, see
 - [Todos](#todos)
 - [Pomodoro](#pomodoro)
 - [Calendar](#calendar)
+- [Now playing](#now-playing)
 - [Widgets made by others](#widgets-made-by-others)
 - [Where your data lives](#where-your-data-lives)
 - [Updates](#updates)
@@ -478,7 +479,7 @@ A layout looks like this:
 
 - `id` is a short name for the layout, `name` what the menu shows.
 - Each tile names a `widget` (`time-weather`, `todos`, `pomodoro`,
-  `calendar`, or `custom:<name>` for a widget made by others), where it sits
+  `calendar`, `media`, or `custom:<name>` for a widget made by others), where it sits
   (`col`, `row`, counted from 0) and how big it is (`cols` wide, `rows` tall).
   The three-tile built-ins are 24 steps wide and 16 tall; copy one to see
   sizes that work.
@@ -703,9 +704,50 @@ Events up to 60 days ahead are listed. The last copy is kept, so events show
 straight away and stay up while you are offline, with a note saying how old
 they are.
 
+## Now playing
+
+The music or video that is playing on this PC, in any app or browser tab,
+with its controls: the cover, the title and artist, where the track is,
+previous / play or pause / next, and the volume.
+
+**Add it to a layout:** it is not in the layouts Dwell comes with. Open the
+dashboard, press `E` to edit the layout on screen, then `A` (or **+ ADD
+WIDGET**) and pick **Now playing · card** or **Now playing · strip**. Drag it where
+you want it and press `Enter`. The card needs 11 x 6 grid steps; the strip
+(cover, title and the three buttons on one line) 9 x 4. Both grow with the
+tile.
+
+- **What it shows** is whatever Windows shows in its own media box (the one
+  above the volume slider): Spotify, a YouTube or Netflix tab, VLC, the
+  Media Player and so on. A player that doesn't report to Windows doesn't
+  appear here either.
+- **Press a button and it happens at once.** The tile changes straight away
+  and the player follows. If the player says no, the tile says so in plain
+  words for a few seconds ("Chrome has no next track to skip to.") and goes
+  back to what is true. A greyed button means the player doesn't offer that
+  right now; you can still press it.
+- **Drag the bar** to move within the track; the time on the left shows
+  where you would land. Live streams have no bar.
+- **The volume is the PC's volume**, the same one as the speaker icon in the
+  taskbar, for whatever device is playing sound now. The speaker button
+  mutes and unmutes it; dragging the slider also unmutes. A change made
+  elsewhere (the keyboard's volume keys) shows on the tile within a second.
+- **More than one player:** a **PLAYER 1/2** button appears at the top
+  right. Press it to move to the next player; the tile and all its buttons
+  then belong to that one. The header says which app it is.
+- **Nothing playing:** the tile says so and waits.
+
+There is nothing to set. While the dashboard is hidden the tile does no
+work at all.
+
+**On Linux** the tile shows players that speak MPRIS, which is nearly all
+of them (Spotify, VLC, mpv with its MPRIS plugin, Rhythmbox, Firefox,
+Chromium). The volume slider there is the *player's* own volume, not the
+PC's, and it is missing for players that don't offer one (most browsers).
+
 ## Widgets made by others
 
-Besides the four built-in widgets, Dwell can show widgets that other people
+Besides the five built-in widgets, Dwell can show widgets that other people
 (or an AI assistant, for you) have written: for example the Hacker News
 front page, your GitHub pull requests, or free disk space. A widget is a
 small folder of text files.

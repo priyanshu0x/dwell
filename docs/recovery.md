@@ -205,6 +205,16 @@ Environment variables read only by a `test-hooks` build:
   name the supervisor then treats as a fault reporter, so the watchdog for a
   daemon stuck in Windows' fault reporting can be tested with no crash
   dialog on screen. `DWELL_TEST_FAULT_REPORTER_ARGS` holds its arguments.
+- `DWELL_TEST_MEDIA=<file.json>`: the now playing widget reads this file
+  instead of asking the system (`src/widgets/media/fake.rs`), so no real
+  player or volume is touched. Fields: `players` (each `key`, `app`,
+  `title`, `artist`, `album`, `playing`, `position` and `length` in
+  seconds, `can_seek`, `no_next`, `no_previous`, `cover`: an image file),
+  `current` (index), `volume` (0..1, absent for none), `muted`,
+  `unavailable` (the message of a system with no source), `refuse` (every
+  command fails with this message) and `ignore` (commands are accepted and
+  change nothing). The file is read again when it changes. Commands are
+  appended to `<file>.log`, one per line (`<key> Seek(123.4)`).
 - `DWELL_TEST_LINK_LOG`: a file that gets each link a click would have
   opened. A `test-hooks` build never opens a browser, with or without it.
 - `DWELL_TEST_RUNNING_EXE` (with `DWELL_TEST_INSTANCE`): the exe a launch
