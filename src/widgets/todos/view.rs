@@ -17,6 +17,10 @@ pub struct Row {
     pub kind: Kind,
     pub id: String,
     pub title: String,
+    /// The title with its Markdown drawn (bold, links...), when it has any;
+    /// rows without stay plain text, which elides.
+    pub rich: bool,
+    pub styled: slint::StyledText,
     /// Due label for tasks; the count for headers.
     pub meta: String,
     pub tone: Tone,
@@ -74,10 +78,13 @@ fn row(item: &model::Item, cx: &Context, in_today: bool) -> Row {
     };
     let deleted = cx.deleting.contains(&task.id);
     let undoable = deleted || cx.recent.contains(&task.id);
+    let title = super::markup::title(&task.title, false);
     Row {
         kind: Kind::Task,
         id: task.id.clone(),
-        title: model::plain_title(&task.title),
+        title: title.plain,
+        rich: title.rich,
+        styled: title.styled,
         meta,
         tone,
         priority: task.priority,
@@ -95,6 +102,8 @@ fn header(section: Section, count: usize) -> Row {
         kind: Kind::Header,
         id: String::new(),
         title: section.label().to_string(),
+        rich: false,
+        styled: Default::default(),
         meta: count.to_string(),
         tone: match section {
             Section::Overdue => Tone::Late,

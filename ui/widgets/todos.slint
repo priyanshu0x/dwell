@@ -10,6 +10,11 @@ export struct TodoRow {
     kind: int,
     id: string,
     title: string,
+    // The title with its Markdown drawn, for titles that have any. `title`
+    // is always the plain words: it measures, and it is what rows without
+    // markup draw (a Text elides, a StyledText can't).
+    rich: bool,
+    styled: styled-text,
     // Due label for tasks; the count for headers.
     meta: string,
     // 0 calm · 1 today · 2 late
@@ -82,6 +87,15 @@ export global TodosView {
     in-out property <string> d-date;
     in-out property <string> d-time;
     in-out property <string> d-notes;
+    // The stored title and notes with their Markdown drawn and their links
+    // clickable, shown under the fields while those still hold what is
+    // stored (`-saved`); "-rich" is false when there is nothing to draw.
+    in property <string> d-title-saved;
+    in property <bool> d-title-rich;
+    in property <styled-text> d-title-styled;
+    in property <string> d-notes-saved;
+    in property <bool> d-notes-rich;
+    in property <styled-text> d-notes-styled;
     // Repeating tasks keep their date; this says how they repeat.
     in property <string> d-repeat;
     in property <bool> d-matrix;
@@ -213,6 +227,30 @@ component TaskLine inherits Rectangle {
         animate background { duration: 140ms; }
     }
     hover := TouchArea { }
+    // Under the row's touch areas: a click on a link here opens the task
+    // like a click anywhere else on the title; links open from the sheet.
+    if item.rich: StyledText {
+        property <bool> cut: title.preferred-width > title.width;
+        x: title.x;
+        // One line, cut at a word; room is kept for the "…" a Text would draw.
+        width: max(0px, title.width - (self.cut ? root.text-size : 0px));
+        height: parent.height;
+        text: item.styled;
+        default-font-family: T.sans;
+        default-font-size: root.text-size;
+        default-color: item.done ? T.faint : (item.note ? T.muted : T.text);
+        link-color: item.done ? T.faint : T.mint;
+        max-lines: 1;
+        vertical-alignment: center;
+    }
+    if item.rich && title.preferred-width > title.width: Text {
+        x: title.x + title.width - root.text-size + 2px;
+        text: "…";
+        font-family: T.sans;
+        font-size: root.text-size;
+        color: T.faint;
+        vertical-alignment: center;
+    }
     Rectangle {
         x: 0px;
         width: 3px;
@@ -266,6 +304,9 @@ component TaskLine inherits Rectangle {
         x: 12px + root.check-size + 12px;
         width: parent.width - self.x - root.right-width - (root.right-width > 0 ? 12px : 0px);
         text: item.title;
+        // Still measures for the strike and the sub-task count when the
+        // styled title is drawn instead.
+        opacity: item.rich ? 0 : 1;
         font-family: T.sans;
         font-size: root.text-size;
         color: item.done ? T.faint : (item.note ? T.muted : T.text);
@@ -422,12 +463,27 @@ component FocusBody inherits Rectangle {
             width: parent.width - self.x - 18px;
             height: parent.height - 34px - 50px;
             text: next.title;
+            opacity: next.rich ? 0 : 1;
             font-family: T.sans;
             font-size: root.hero-height > 200px ? 30px : 24px;
             font-weight: 500;
             color: next.done ? T.faint : T.text-strong;
             wrap: word-wrap;
             overflow: elide;
+        }
+        if next.rich: StyledText {
+            x: hero-title.x;
+            y: hero-title.y;
+            width: hero-title.width;
+            height: hero-title.height;
+            text: next.styled;
+            default-font-family: T.sans;
+            default-font-size: hero-title.font-size;
+            default-color: next.done ? T.faint : T.text-strong;
+            link-color: next.done ? T.faint : T.mint;
+            // Whole lines only, as many as the slot holds.
+            max-lines: max(1, floor(self.height / (hero-title.font-size * 1.25)));
+            vertical-alignment: top;
         }
         if next.done: Strike {
             x: hero-title.x;
@@ -1058,6 +1114,14 @@ export component TodoSheet inherits Rectangle {
                             accepted => { root.save(); }
                             cancelled => { scope.focus(); }
                         }
+                        if TodosView.d-title-rich && TodosView.d-title == TodosView.d-title-saved: StyledText {
+                            text: TodosView.d-title-styled;
+                            default-font-family: T.sans;
+                            default-font-size: 14px;
+                            default-color: T.muted;
+                            link-color: T.mint;
+                            link-clicked(url) => { HostApi.open-link(url); }
+                        }
                         if TodosView.d-hint != "": Text {
                             text: TodosView.d-hint;
                             font-family: T.sans;
@@ -1162,6 +1226,14 @@ export component TodoSheet inherits Rectangle {
                         NotesField {
                             text <=> TodosView.d-notes;
                             cancelled => { scope.focus(); }
+                        }
+                        if TodosView.d-notes-rich && TodosView.d-notes == TodosView.d-notes-saved: StyledText {
+                            text: TodosView.d-notes-styled;
+                            default-font-family: T.sans;
+                            default-font-size: 14px;
+                            default-color: T.muted;
+                            link-color: T.mint;
+                            link-clicked(url) => { HostApi.open-link(url); }
                         }
                         if TodosView.d-subtasks.length > 0: SheetLabel {
                             text: "SUBTASKS  " + TodosView.d-subtasks.length;
