@@ -1,21 +1,46 @@
 //! The one place HTTP clients are built, so every widget trusts the same
 //! certificates.
 
-/// An agent configuration on Windows' TLS stack (SChannel) that trusts the
-/// Windows certificate store. Add timeouts and the like, then `.build()`.
+/// An agent configuration that trusts the system's certificate store. Add
+/// timeouts and the like, then `.build()`.
 ///
-/// ureq's default root list (`RootCerts::WebPki`) reaches SChannel as the
-/// *only* trusted roots and fails some major hosts' chains (Google Calendar:
-/// "unable to find any user-specified roots in the final cert chain").
+/// Windows: its own TLS stack (SChannel). ureq's default root list
+/// (`RootCerts::WebPki`) reaches SChannel as the *only* trusted roots and
+/// fails some major hosts' chains (Google Calendar: "unable to find any
+/// user-specified roots in the final cert chain").
+///
+/// Elsewhere: rustls on ring, with the platform verifier, so a root the
+/// administrator added to the system store is trusted here too.
 pub fn agent_config() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
-    let tls = ureq::tls::TlsConfig::builder()
-        .provider(ureq::tls::TlsProvider::NativeTls)
-        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-        .build();
+    #[cfg(windows)]
+    let provider = ureq::tls::TlsProvider::NativeTls;
+    #[cfg(not(windows))]
+    let provider = {
+        // Once per process; a second call finds it installed and is ignored.
+        // ring is marked deprecated for lacking post-quantum key exchange;
+        // the alternative (aws-lc-rs) needs a C compiler and CMake to build.
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        ureq::tls::TlsProvider::Rustls
+    };
+    let tls = ureq::tls::TlsConfig::builder().provider(provider).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
     ureq::Agent::config_builder().tls_config(tls)
 }
 
-#[cfg(test)]
+/// The secure connection itself failed (certificate, protocol), whichever
+/// TLS stack this build uses.
+pub fn tls_failed(error: &ureq::Error) -> bool {
+    match error {
+        ureq::Error::Tls(_) | ureq::Error::TlsRequired => true,
+        #[cfg(windows)]
+        ureq::Error::NativeTls(_) => true,
+        #[cfg(not(windows))]
+        ureq::Error::Rustls(_) => true,
+        _ => false,
+    }
+}
+
+#[cfg(all(test, windows))]
 mod tests {
     use std::time::Duration;
 

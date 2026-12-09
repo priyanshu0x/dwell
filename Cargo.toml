@@ -46,10 +46,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 iana-time-zone = "0.1"
-# native-tls (SChannel) instead of the default rustls/ring: no C toolchain
-# needed and no bundled TLS stack in the binary.
-ureq = { version = "3", default-features = false, features = ["native-tls"] }
-native-tls = "0.2"
+# The TLS stack is chosen per platform below (src/net.rs).
+ureq = { version = "3", default-features = false }
 # Verifies self-update signatures (and signs them in `dwell update sign`).
 # Pure Rust with no dependencies of its own, so it builds with the GNU
 # toolchain; randomness for keygen comes from Windows (BCryptGenRandom).
@@ -66,6 +64,10 @@ tar = { version = "0.4", default-features = false }
 rhai = { version = "=1.27.0", default-features = false, features = ["std", "only_i64", "no_time", "no_module", "no_custom_syntax"] }
 
 [target.'cfg(windows)'.dependencies]
+# native-tls (SChannel) instead of rustls/ring: no C toolchain needed with
+# the GNU toolchain and no bundled TLS stack in the binary.
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+native-tls = "0.2"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
@@ -95,6 +97,36 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(not(windows))'.dependencies]
+# No system TLS library to lean on that is the same everywhere (OpenSSL 1.1
+# vs 3, and its headers at build time): rustls with ring, trusting the
+# system's certificate store through the platform verifier.
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# SHA-256 (Windows uses BCrypt) and the few libc calls std has no safe
+# wrapper for: flock, kill, setsid, signals, shm.
+sha2 = { version = "0.10", default-features = false }
+libc = "0.2"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+# Already in the tree through Slint's text layout; named here only to turn
+# on loading libfontconfig at run time, so a build needs neither its headers
+# nor pkg-config (every desktop has the library itself).
+fontique = { version = "0.12", features = ["fontconfig-dlopen"] }
+# The rest are in the tree already, through Slint's winit backend and its
+# tray (ksni): named to use them directly, so Linux adds no new crates
+# beyond rustls/ring above.
+# The winit window itself: focus, scale, and whether it has the keyboard.
+slint = { version = "=1.19.1", default-features = false, features = ["unstable-winit-030"] }
+# Session bus: notifications, the keyring (Secret Service), GNOME's idle
+# time, logind's lock state.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+# X11 sessions: idle time (XScreenSaver), fullscreen detection, the hotkey.
+x11rb = { version = "0.13", features = ["screensaver"] }
+# Wayland sessions: idle time (ext-idle-notify-v1).
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 
 [features]
 # Test hooks for the crash-recovery and self-update end-to-end tests: a crash
