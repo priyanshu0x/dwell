@@ -23,7 +23,8 @@ pub enum Source {
     None,
 }
 
-/// `boot_millis` at which the current idle stretch began.
+/// `boot_millis` at which the current idle stretch began; 0 while there
+/// is none (the Wayland source knows that outright).
 static IDLE_SINCE: AtomicU64 = AtomicU64::new(0);
 
 fn now() -> u64 {
@@ -31,7 +32,8 @@ fn now() -> u64 {
 }
 
 fn record(idle_ms: u64) {
-    IDLE_SINCE.store(now().saturating_sub(idle_ms), Ordering::Relaxed);
+    // Never 0, which reads as "not idle".
+    IDLE_SINCE.store(now().saturating_sub(idle_ms).max(1), Ordering::Relaxed);
 }
 
 pub fn source() -> Source {
