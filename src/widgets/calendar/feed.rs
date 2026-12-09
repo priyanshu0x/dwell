@@ -137,7 +137,7 @@ impl Http for Ureq {
             ureq::Error::Timeout(_) => Transport::Timeout,
             ureq::Error::BodyExceedsLimit(_) => Transport::TooLarge,
             ureq::Error::HostNotFound => Transport::NoHost,
-            ureq::Error::Tls(_) | ureq::Error::TlsRequired | ureq::Error::NativeTls(_) => Transport::Tls,
+            ref error if crate::net::tls_failed(error) => Transport::Tls,
             ureq::Error::BadUri(_) | ureq::Error::Http(_) => Transport::BadAddress,
             ureq::Error::RequireHttpsOnly(_) => Transport::Insecure,
             _ => Transport::Unreachable,
@@ -271,6 +271,7 @@ pub mod tests {
                     Err(error) => format!("HTTP {status}, body error {}", variant(&error)),
                 }
             }
+            #[cfg(windows)]
             Err(ureq::Error::NativeTls(tls)) => format!("request error NativeTls: {tls}"),
             Err(error) => format!("request error {}", variant(&error)),
         };

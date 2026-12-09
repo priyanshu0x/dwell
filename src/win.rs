@@ -30,6 +30,25 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// The calling thread's id as the system knows it; never 0.
+pub fn thread_id() -> u32 {
+    unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }
+}
+
+/// Milliseconds since boot, sleep included: one clock for the supervisor
+/// and its daemon to compare beats on.
+pub fn boot_millis() -> u64 {
+    unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() }
+}
+
+/// Keeps a console program started from this windowless one from flashing
+/// a console window.
+pub fn no_console_window(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
 /// Milliseconds since the last keyboard or mouse input, system-wide.
 pub fn idle_millis() -> u64 {
     let mut info = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
@@ -126,12 +145,47 @@ pub fn set_start_at_login(enabled: bool) -> bool {
     status == 0
 }
 
-/// Brings this process's visible window titled `title` to the foreground so
-/// it receives keys. Windows may refuse when the user is active elsewhere;
-/// the dashboard is still on top, it just won't have focus.
+/// The face for the big clock digits: `(family, weight, width factor)`.
+/// Impact is part of every Windows.
+pub fn clock_digits() -> (&'static str, i32, f32) {
+    ("Impact", 400, 1.0)
+}
+
+/// The first start's notification: where Dwell went and how to open it.
+pub fn first_run_notice(hotkey: bool, minutes: u64) -> (&'static str, String) {
+    let way_in = if hotkey { "Press Ctrl+Alt+Space or click the tray icon" } else { "Click the tray icon" };
+    (
+        "Dwell is running in the tray",
+        format!("{way_in} to open the dashboard. It also opens by itself after {minutes} min without mouse or keyboard. Right-click the icon for layouts and settings."),
+    )
+}
+
+/// What to say when the hotkey isn't there.
+pub fn hotkey_refused_notice() -> Option<(&'static str, &'static str)> {
+    Some((
+        "Ctrl+Alt+Space is taken",
+        "Another program (an older Dwell, perhaps) holds this shortcut, so it won't open Dwell. Click the tray icon instead, or quit that program and restart Dwell.",
+    ))
+}
+
+/// Windows always reports idle time.
+pub fn idle_unavailable_notice() -> Option<(&'static str, &'static str)> {
+    None
+}
+
+/// Covers the monitor under the pointer by hand: Slint's set_fullscreen()
+/// left the frameless window unpainted (see-through) on Windows when tested
+/// with the OpenGL renderer.
+pub fn cover_screen(window: &slint::Window) {
+    if let Some((x, y, width, height)) = pointer_monitor_bounds() {
+        window.set_position(slint::PhysicalPosition::new(x, y));
+        window.set_size(slint::PhysicalSize::new(width, height));
+    }
+}
+
 /// Physical bounds `(x, y, width, height)` of the monitor under the pointer,
 /// which is where the user is looking when the dashboard is summoned.
-pub fn pointer_monitor_bounds() -> Option<(i32, i32, u32, u32)> {
+fn pointer_monitor_bounds() -> Option<(i32, i32, u32, u32)> {
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::Graphics::Gdi::MonitorFromPoint;
     use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;

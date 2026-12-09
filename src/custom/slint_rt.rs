@@ -488,10 +488,12 @@ mod tests {
 
     #[test]
     fn only_the_widget_folder_and_the_api_are_served() {
-        let folder = normalize(Path::new("C:\\w\\demo"));
-        assert_eq!(serve(Path::new("C:\\w\\demo\\.dwell-api\\dwell.slint"), &folder).unwrap().unwrap(), KIT);
-        assert!(serve(Path::new("C:\\w\\demo\\.dwell-api\\widget_api.slint"), &folder).unwrap().is_ok());
-        assert!(serve(Path::new("C:\\w\\demo\\parts\\row.slint"), &folder).is_none());
-        assert!(serve(Path::new("C:\\elsewhere\\x.slint"), &folder).unwrap().is_err());
+        let root = Path::new(if cfg!(windows) { "C:\\" } else { "/" });
+        let demo = root.join("w").join("demo");
+        let folder = normalize(&demo);
+        assert_eq!(serve(&demo.join(".dwell-api").join("dwell.slint"), &folder).unwrap().unwrap(), KIT);
+        assert!(serve(&demo.join(".dwell-api").join("widget_api.slint"), &folder).unwrap().is_ok());
+        assert!(serve(&demo.join("parts").join("row.slint"), &folder).is_none());
+        assert!(serve(&root.join("elsewhere").join("x.slint"), &folder).unwrap().is_err());
     }
 }

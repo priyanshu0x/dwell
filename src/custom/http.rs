@@ -571,7 +571,7 @@ fn transport(error: &ureq::Error, host: &str, timeout: Duration) -> (String, Str
         ureq::Error::Timeout(_) => (format!("{host} didn't answer within {} s", timeout.as_secs()), "Raise \"timeoutSeconds\" (at most 60), or check that the service is up.".into()),
         ureq::Error::BodyExceedsLimit(_) => (format!("the response from {host} is larger than {} MB", MAX_RESPONSE / 1024 / 1024), "Ask the API for less (a page size or limit parameter in \"query\").".into()),
         ureq::Error::HostNotFound => (format!("{host} wasn't found"), "Check the host name in \"url\" and the network connection.".into()),
-        ureq::Error::Tls(_) | ureq::Error::TlsRequired | ureq::Error::NativeTls(_) => (format!("the secure connection to {host} failed"), "Check the date and time of the PC, and that the host serves a valid certificate.".into()),
+        error if crate::net::tls_failed(error) => (format!("the secure connection to {host} failed"), "Check the date and time of the PC, and that the host serves a valid certificate.".into()),
         ureq::Error::RequireHttpsOnly(_) => (format!("{host} sent Dwell to a plain http:// address; refused"), "Use an https:// API address.".into()),
         ureq::Error::BadUri(_) | ureq::Error::Http(_) => ("the request isn't a valid HTTP request".into(), "Check \"url\", \"query\" and \"headers\" (and the options they use) for unusual characters.".into()),
         _ => (format!("couldn't reach {host}"), "Check the network connection; Dwell tries again later.".into()),

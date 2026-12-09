@@ -18,7 +18,16 @@ mod stage;
 mod tray;
 mod update;
 mod widgets;
-mod win;
+// Everything that asks the operating system for something the standard
+// library doesn't cover. One file per platform, the same functions in each;
+// the call sites say `win::` because Windows came first.
+#[cfg(windows)]
+#[path = "win.rs"]
+mod platform;
+#[cfg(all(unix, not(target_os = "macos")))]
+#[path = "unix/mod.rs"]
+mod platform;
+pub(crate) use platform as win;
 
 slint::include_modules!();
 
@@ -468,12 +477,20 @@ fn announce_startup(app: &Rc<App>) {
         win::tray_notification(&notice.title, &notice.body, true);
         *app.notice.borrow_mut() = Some((notice.title, notice.body, true));
     }
+    // A desktop that can't tell idle time (Linux only) says so once, on the
+    // first start: it is how that desktop is, not news on every login. The
+    // About box keeps saying it.
+    let no_idle = win::idle_unavailable_notice().filter(|_| app.first_run.get());
     if app.first_run.get() && app.notice.borrow().is_none() {
-        *app.notice.borrow_mut() = Some((
-            "Welcome to Dwell".into(),
-            "Esc hides the dashboard, V switches layouts, F1 lists the keys. To add your city, tasks or calendar: press S, or right-click the tray icon > Settings.".into(),
-            false,
-        ));
+        let mut body = String::from("Esc hides the dashboard, V switches layouts, F1 lists the keys. To add your city, tasks or calendar: press S, or right-click the tray icon > Settings.");
+        if let Some((_, missing)) = no_idle {
+            body.push(' ');
+            body.push_str(missing);
+        }
+        *app.notice.borrow_mut() = Some(("Welcome to Dwell".into(), body, false));
+    }
+    if let Some((title, body)) = no_idle {
+        win::tray_notification(title, body, true);
     }
     if let Ok(exe) = std::env::current_exe() {
         update::install::cleanup(&exe);
@@ -502,17 +519,12 @@ fn announce_startup(app: &Rc<App>) {
 fn hotkey_result(app: &Rc<App>, registered: bool) {
     app.hotkey_ok.set(registered);
     tray::sync(app);
-    let way_in = if registered { "Press Ctrl+Alt+Space or click the tray icon" } else { "Click the tray icon" };
     if app.first_run.get() {
         let minutes = app.config.borrow().settings.idle.timeout_seconds.div_ceil(60);
-        let body = format!("{way_in} to open the dashboard. It also opens by itself after {minutes} min without mouse or keyboard. Right-click the icon for layouts and settings.");
-        win::tray_notification("Dwell is running in the tray", &body, true);
-    } else if !registered && !app.launch.after_crash {
-        win::tray_notification(
-            "Ctrl+Alt+Space is taken",
-            "Another program (an older Dwell, perhaps) holds this shortcut, so it won't open Dwell. Click the tray icon instead, or quit that program and restart Dwell.",
-            true,
-        );
+        let (title, body) = win::first_run_notice(registered, u64::from(minutes));
+        win::tray_notification(title, &body, true);
+    } else if let Some((title, body)) = win::hotkey_refused_notice().filter(|_| !registered && !app.launch.after_crash) {
+        win::tray_notification(title, body, true);
     }
 }
 
@@ -984,6 +996,18 @@ fn show_dashboard(app: &Rc<App>) {
             }
         }
     });
+    // A compositor sizes a fullscreen window in its own time, after the
+    // window opened at some other size: fit again rather than leave the
+    // wrong scale on screen until the next tick.
+    #[cfg(not(windows))]
+    for after in [120, 300, 600] {
+        let app = Rc::downgrade(app);
+        Timer::single_shot(Duration::from_millis(after), move || {
+            if let Some(app) = app.upgrade().filter(|app| app.visible.get()) {
+                fit_to_window(&app);
+            }
+        });
+    }
 }
 
 /// Checks after a show that the dashboard really got the keyboard, and asks
@@ -1045,19 +1069,13 @@ fn fit_to_window(app: &Rc<App>) {
     }
 }
 
-/// Covers the monitor by hand: Slint's set_fullscreen() left the frameless
-/// window unpainted (see-through) on Windows when tested with the OpenGL
-/// renderer.
 fn cover_pointer_monitor(ui: &Dashboard) {
     // An off-screen test dashboard keeps the size the test gave it.
     #[cfg(feature = "test-hooks")]
     if std::env::var_os(recovery::headless::ENV).is_some() {
         return;
     }
-    if let Some((x, y, width, height)) = win::pointer_monitor_bounds() {
-        ui.window().set_position(slint::PhysicalPosition::new(x, y));
-        ui.window().set_size(slint::PhysicalSize::new(width, height));
-    }
+    win::cover_screen(ui.window());
 }
 
 fn wire_dashboard(app: &Rc<App>, ui: &Dashboard) {

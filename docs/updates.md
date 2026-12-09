@@ -100,7 +100,10 @@ belong to a download in another process. Before 0.1.2 both wrote one
 Installing an update is running code from the internet, so it has to be
 the owner's code.
 
-Each release carries `dwell-<v>-windows-x64.exe.sig`, a signed statement:
+Each release carries `dwell-<v>-windows-x64.exe.sig`, a signed statement
+(and the same for each other system's file: `dwell-<v>-linux-x64.sig`,
+`dwell-<v>-linux-arm64.sig`; a build only ever looks for its own system's
+pair, and a system with no pair in a release is not offered that release):
 
 ```text
 dwell-update-v1
@@ -152,6 +155,11 @@ installed. Until the first release is published, a check says "no published
 release found (HTTP 404)".
 
 ## Installing, restarting, rolling back
+
+(On Linux the steps are the same without the `.exe`: `dwell.new`,
+`dwell.previous`, `dwell.failed`, whatever the file itself is called, and
+the new file is made executable. The folder must be yours to write:
+`~/.local/bin`, not `/usr/bin`.)
 
 Windows won't overwrite a running exe but will rename one. Install:
 
@@ -229,6 +237,15 @@ Each release:
    `RELEASE_NOTES.md` template to `%LOCALAPPDATA%\dwell-rs\release\v<v>`.
 3. Create the GitHub release for the tag, upload the exe, the `.sig` and
    `SHA256SUMS.txt`, paste the notes (main change first), publish.
+
+**Linux.** `scripts/release.ps1` builds and signs the Windows exe only.
+The workflow below also builds `dwell-<v>-linux-x64` into the draft,
+unsigned. To publish it: download it, run
+`dwell update sign --key <key file> --version <v> <the file>` on your
+machine (any
+system's Dwell can sign any file), and upload the file with its `.sig`.
+Until a release has that pair, Linux installs are told they are up to
+date.
 
 `.github/workflows/release.yml` builds the exe on a tag push and
 attaches it, unsigned, to a draft release. To use it: download that exe,

@@ -29,6 +29,13 @@ Guidance for AI agents working in this repository.
 - Crash and update end-to-end tests use `cargo build --profile testhooks --features test-hooks` (output in `target/testhooks`, never `target/release`) and a throwaway COPY of that exe: an update renames and replaces the exe it runs from. Never toggle start at login in a test: the Run key is the real one whatever `DWELL_DATA_DIR` says. Triggers and the fake-release setup: docs/recovery.md, docs/updates.md.
 - `TRUSTED_KEYS` in `src/update/sign.rs` holds only the owner's real public key. Never commit a test key; tests inject one at build time with `DWELL_TEST_UPDATE_PUBKEY` under `test-hooks`.
 
+## Linux
+
+- The system code is `src/unix/` (Linux) and `src/win.rs` (Windows), with the same function names; call sites say `win::` on both. A new system call goes into both files (the harmless answer where a system can't do it), never behind a `cfg` at the call site. docs/reference.md, *Platforms*, lists what each side does: keep it in step.
+- Check a change on both systems: `cargo test` on Windows, and in WSL (`Ubuntu-24.04`) on a copy of the tree inside the distro's own home (`rsync` it there; building on `/mnt/c` is slow and trips over Windows file locks). A build needs Rust and `build-essential` only.
+- The same rules as on Windows apply to a Linux test: `DWELL_DATA_DIR` and `DWELL_SECRET_NAMESPACE` set to throwaway values, `DWELL_TEST_INSTANCE=<name>` on a `test-hooks` build so its lock and socket (`$XDG_RUNTIME_DIR/dwell.<name>/`) are apart from a real Dwell's, `DWELL_TEST_HEADLESS` unless window behaviour is the subject, and every process the test started killed by PID. Start at login is safe to test there only with `XDG_CONFIG_HOME` pointing at a throwaway folder.
+- WSL has no session bus, keyring, tray host or idle source. Tests that need D-Bus run under `dbus-run-session` with stand-in services; the keyring test (`cargo test -- --ignored the_keyring`, `DWELL_TEST_KEYRING=open|locked|none`) must never run against a developer's real keyring without them knowing. What WSL can't show (a real tray, the X11 hotkey, Wayland idle, focus) needs a real desktop: say "written, not run" rather than guessing.
+
 ## Comments
 
 Explain **why**, not what; skip the obvious; keep them short. If removing a comment wouldn't confuse a future reader, don't write it.

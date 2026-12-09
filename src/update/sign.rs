@@ -90,9 +90,8 @@ pub fn verify(text: &str, keys: &[PublicKey]) -> Result<Statement, String> {
     }
 }
 
-/// A new key pair from Windows' RNG: (private key file text, public key).
-pub fn keygen() -> Result<(String, String), String> {
-    let mut seed = [0u8; 32];
+#[cfg(windows)]
+fn random_seed(seed: &mut [u8; 32]) -> Result<(), String> {
     let status = unsafe {
         use windows_sys::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
         BCryptGenRandom(std::ptr::null_mut(), seed.as_mut_ptr(), seed.len() as u32, BCRYPT_USE_SYSTEM_PREFERRED_RNG)
@@ -100,6 +99,20 @@ pub fn keygen() -> Result<(String, String), String> {
     if status < 0 {
         return Err(format!("no random numbers from Windows (0x{status:08x})"));
     }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn random_seed(seed: &mut [u8; 32]) -> Result<(), String> {
+    use std::io::Read;
+    // The kernel's generator; it never blocks once the system has booted.
+    std::fs::File::open("/dev/urandom").and_then(|mut file| file.read_exact(seed)).map_err(|error| format!("no random numbers from /dev/urandom: {error}"))
+}
+
+/// A new key pair from the system's RNG: (private key file text, public key).
+pub fn keygen() -> Result<(String, String), String> {
+    let mut seed = [0u8; 32];
+    random_seed(&mut seed)?;
     let pair = KeyPair::from_seed(Seed::new(seed));
     let private = format!("{KEY_HEADER}\n{}\n", encode_base64(&seed));
     seed.fill(0);

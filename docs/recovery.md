@@ -69,6 +69,24 @@ note the next time it opens.
 the pomodoro timer (saved every 30 s and on every change). As after any
 restart, a running focus round comes back paused; breaks carry on.
 
+**On Linux** the supervisor and the rules are the same; the signals differ.
+
+| Daemon exit | Supervisor does |
+|---|---|
+| 0 | stops. |
+| 1; 129, 130, 137, 143 (ended by SIGHUP, SIGINT, SIGKILL, SIGTERM: `kill`, a system monitor, the session ending) | stops: someone meant it. |
+| 10, 11 | as on Windows. |
+| logout / shutdown | the session sends SIGTERM to both processes. The daemon quits as from the tray (saving first); the supervisor passes the signal on, waits five seconds, and never restarts. |
+| anything else (101: a panic; 139: SIGSEGV; 134: SIGABRT; 135, 132, 136; 3) | a crash: log it, apply the rules, restart. |
+
+There are no crash dialogs to suppress. Fatal signals are caught on a
+stack of their own (so a stack overflow is caught too), recorded in the
+breadcrumb page, and end the process with 128 + the signal number. A
+daemon whose beat stops for 30 seconds is ended as stuck (code 102). The
+breadcrumb page is a file in `$XDG_RUNTIME_DIR/dwell/` mapped by both
+processes. A widget's command runs in its own process group and is killed
+as a group; it has no memory cap on Linux.
+
 ## The rules
 
 | | |

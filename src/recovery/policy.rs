@@ -60,6 +60,9 @@ pub fn classify(exit_code: u32, quitting: bool) -> Exit {
     match exit_code {
         code::QUIT => Exit::Quit,
         code::KILLED | code::KILLED_DOTNET | code::DBG_TERMINATE_PROCESS | code::CONTROL_C_EXIT => Exit::Killed,
+        // Unix: ended by a signal someone sent on purpose (128 + its number).
+        #[cfg(unix)]
+        129 | 130 | 137 | 143 => Exit::Killed,
         code::RESTART => Exit::Restart,
         code::UPDATE_INSTALLED => Exit::UpdateInstalled,
         code::ALREADY_RUNNING => Exit::AlreadyRunning,
@@ -73,9 +76,20 @@ pub fn describe_exit(exit_code: u32) -> String {
         0xC000_0005 => "access violation",
         0xC000_00FD => "stack overflow",
         0xC000_0017 | 0xC000_009A => "out of memory",
+        #[cfg(windows)]
         101 => "panic",
         super::fault::PANIC_EXIT => "panic",
         super::fault::STUCK_EXIT => "stuck in Windows' crash reporting; ended by the supervisor",
+        #[cfg(unix)]
+        139 => "segmentation fault",
+        #[cfg(unix)]
+        134 => "aborted (a stack overflow ends this way too)",
+        #[cfg(unix)]
+        135 => "bus error",
+        #[cfg(unix)]
+        132 => "illegal instruction",
+        #[cfg(unix)]
+        136 => "arithmetic fault",
         code::STARTUP_FAILED => "couldn't start its window or tray",
         _ => "unexpected exit",
     };
@@ -394,7 +408,15 @@ mod tests {
         assert_eq!(describe_exit(0xC000_0409), "0xC0000409 (stopped after a panic (fail-fast abort))");
         assert_eq!(classify(super::super::fault::PANIC_EXIT, false), Exit::Crash);
         assert_eq!(classify(super::super::fault::STUCK_EXIT, false), Exit::Crash);
+        #[cfg(windows)]
         assert_eq!(describe_exit(super::super::fault::PANIC_EXIT), "0xD3E10001 (panic)");
+        #[cfg(unix)]
+        {
+            assert_eq!(describe_exit(super::super::fault::PANIC_EXIT), "101 (panic)");
+            assert_eq!(classify(128 + 15, false), Exit::Killed, "SIGTERM is a request, not a crash");
+            assert_eq!(classify(128 + 11, false), Exit::Crash);
+            assert_eq!(describe_exit(128 + 11), "139 (segmentation fault)");
+        }
     }
 
     #[test]

@@ -36,6 +36,13 @@ export global TimeWeatherView {
     in property <string> time: "00:00";
     // 1.0 for a five-glyph "HH:MM"; smaller when seconds / AM-PM widen the text.
     in property <float> time-fit: 1.0;
+    // The heavy clock digits are Impact, which Windows ships and Linux
+    // usually doesn't. Without it the host names a bundled face, its
+    // weight, and how much narrower to draw it so "HH:MM" takes the same
+    // room.
+    in property <string> digits-font: "Impact";
+    in property <int> digits-weight: 400;
+    in property <float> digits-fit: 1.0;
     in property <string> weekday: "";
     in property <string> date: "";
     in property <string> date-pretty: "";
@@ -447,9 +454,10 @@ component Sidecar inherits Shell {
                     x: 0px;
                     y: (parent.height - 24px - 20px - self.font-size * 0.84) / 2 + (self.font-size * 0.84 - self.height) / 2;
                     text: TimeWeatherView.time;
-                    font-family: "Impact";
-                    font-size: 158px * TimeWeatherView.time-fit;
-                    letter-spacing: 1.58px * TimeWeatherView.time-fit;
+                    font-family: TimeWeatherView.digits-font;
+                    font-weight: TimeWeatherView.digits-weight;
+                    font-size: 158px * TimeWeatherView.time-fit * TimeWeatherView.digits-fit;
+                    letter-spacing: 1.58px * TimeWeatherView.time-fit * TimeWeatherView.digits-fit;
                     color: #f1f1f1;
                 }
                 DateRow {
@@ -778,7 +786,7 @@ component ClockOnly inherits Shell {
             vertical-stretch: 1;
             // The digits grow with the tile: as tall as the slot allows, as
             // long as "HH:MM" (about 2.3 x the font size wide) still fits.
-            property <length> digits: max(60px, min(self.height * 1.05, self.width / 2.45 * TimeWeatherView.time-fit));
+            property <length> digits: max(60px, min(self.height * 1.05, self.width / 2.45 * TimeWeatherView.time-fit) * TimeWeatherView.digits-fit);
             Text {
                 // Placed by hand: otherwise the slot would size itself from
                 // the text, whose size comes from the slot.
@@ -787,7 +795,8 @@ component ClockOnly inherits Shell {
                 width: parent.width;
                 height: parent.height;
                 text: TimeWeatherView.time;
-                font-family: "Impact";
+                font-family: TimeWeatherView.digits-font;
+                font-weight: TimeWeatherView.digits-weight;
                 font-size: face.digits;
                 letter-spacing: face.digits / 100;
                 color: #f1f1f1;

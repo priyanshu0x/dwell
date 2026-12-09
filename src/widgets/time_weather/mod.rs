@@ -183,6 +183,12 @@ impl Widget for TimeWeather {
         let clock = view::clock(now.naive_local(), settings.clock.hour24, settings.clock.seconds);
         data.set_time(clock.time.into());
         data.set_time_fit(clock.fit);
+        let (font, weight, fit) = crate::win::clock_digits();
+        if data.get_digits_font() != font {
+            data.set_digits_font(font.into());
+            data.set_digits_weight(weight);
+            data.set_digits_fit(fit);
+        }
         data.set_weekday(clock.weekday.into());
         data.set_date(clock.date.into());
         data.set_date_pretty(clock.date_pretty.into());

@@ -6,13 +6,15 @@
 //! Every function answers `None` where this system can't tell (or isn't
 //! implemented yet), and scripts get `()`; a widget never fails because a
 //! fact is unavailable. Windows is implemented with plain Win32 calls (no
-//! crate); Linux reads /proc and /sys with the standard library, through
-//! parsers that are tested on every OS. macOS, and Linux drives (which need
-//! statvfs), are not implemented yet.
+//! crate); Linux reads /proc and /sys with the standard library (and
+//! statvfs for drives), through parsers that are tested on every OS. macOS
+//! is not implemented yet.
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Disk {
-    /// "C:" on Windows; a mount point elsewhere (never one under the home directory).
+    /// "C:" on Windows; a mount point elsewhere (never one under the home
+    /// directory; a removable drive's is its name alone, because the
+    /// folder it is mounted in is named after the user).
     pub mount: String,
     pub label: String,
     pub total: u64,
@@ -178,10 +180,25 @@ mod imp {
 mod imp {
     use super::{Battery, Disk, Memory};
 
-    /// Not yet: free space needs statvfs, which the standard library
-    /// doesn't offer. Mounts under the home directory must stay out.
     pub fn disks() -> Option<Vec<Disk>> {
-        None
+        let mounts = std::fs::read_to_string("/proc/self/mounts").ok()?;
+        let home = std::env::var("HOME").unwrap_or_default();
+        let mut found = Vec::new();
+        for mount in super::parse_mounts(&mounts, &home) {
+            let Ok(path) = std::ffi::CString::new(mount.path.as_str()) else {
+                continue;
+            };
+            let mut space: libc::statvfs = unsafe { std::mem::zeroed() };
+            if unsafe { libc::statvfs(path.as_ptr(), &mut space) } != 0 {
+                continue;
+            }
+            let block = space.f_frsize as u64;
+            let total = space.f_blocks as u64 * block;
+            if total > 0 {
+                found.push(Disk { mount: mount.shown, label: mount.label, total, free: space.f_bavail as u64 * block, removable: mount.removable });
+            }
+        }
+        Some(found)
     }
 
     pub fn memory() -> Option<Memory> {
@@ -237,6 +254,73 @@ mod imp {
     }
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Debug, PartialEq)]
+struct Mount {
+    /// Where to ask for the free space.
+    path: String,
+    /// What a script sees.
+    shown: String,
+    label: String,
+    removable: bool,
+}
+
+/// The drives in /proc/self/mounts: each real block device once, at its
+/// first mount point. Left out: network and virtual filesystems (a dead
+/// share can block the question for minutes), read-only images (snaps,
+/// ISO files), system corners nobody thinks of as a drive, and anything
+/// under the home directory, whose path would name the user.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn parse_mounts(text: &str, home: &str) -> Vec<Mount> {
+    // Spaces and the like are written as octal escapes (`\040`).
+    fn unescape(field: &str) -> String {
+        let mut bytes = Vec::with_capacity(field.len());
+        let raw = field.as_bytes();
+        let mut at = 0;
+        while at < raw.len() {
+            let octal = raw.get(at + 1..at + 4).and_then(|digits| std::str::from_utf8(digits).ok()).and_then(|digits| u8::from_str_radix(digits, 8).ok());
+            match (raw[at], octal) {
+                (b'\\', Some(byte)) => {
+                    bytes.push(byte);
+                    at += 4;
+                }
+                (byte, _) => {
+                    bytes.push(byte);
+                    at += 1;
+                }
+            }
+        }
+        String::from_utf8_lossy(&bytes).to_string()
+    }
+    let under = |path: &str, folder: &str| path == folder || path.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'));
+    let mut devices: Vec<String> = Vec::new();
+    let mut found = Vec::new();
+    for line in text.lines() {
+        let mut fields = line.split_whitespace();
+        let (Some(device), Some(path), Some(kind)) = (fields.next(), fields.next(), fields.next()) else {
+            continue;
+        };
+        let path = unescape(path);
+        if !device.starts_with("/dev/") || device.starts_with("/dev/loop") || matches!(kind, "squashfs" | "iso9660" | "udf" | "erofs") {
+            continue;
+        }
+        if ["/boot", "/snap", "/var/snap", "/var/lib", "/nix", "/efi", "/recovery"].iter().any(|system| under(&path, system)) {
+            continue;
+        }
+        if !home.is_empty() && home != "/" && under(&path, home) {
+            continue;
+        }
+        if devices.iter().any(|seen| seen == device) {
+            continue;
+        }
+        devices.push(device.to_string());
+        let name = path.rsplit('/').next().unwrap_or_default().to_string();
+        let removable = under(&path, "/media") || under(&path, "/run/media");
+        found.push(Mount { shown: if removable { name.clone() } else { path.clone() }, path, label: name, removable });
+    }
+    found
+}
+
 /// `MemTotal` and `MemAvailable` of /proc/meminfo (in kB there).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn parse_meminfo(text: &str) -> Option<Memory> {
@@ -280,9 +364,29 @@ mod tests {
     }
 
     #[test]
+    fn linux_drives_are_real_disks_outside_the_home_folder() {
+        let mounts = "/dev/nvme0n1p2 / ext4 rw,relatime 0 0\n\
+            proc /proc proc rw 0 0\n\
+            tmpfs /run tmpfs rw 0 0\n\
+            /dev/nvme0n1p1 /boot/efi vfat rw 0 0\n\
+            /dev/loop3 /snap/core/1 squashfs ro 0 0\n\
+            /dev/nvme0n1p2 /var/lib/docker/btrfs btrfs rw 0 0\n\
+            /dev/sda1 /home ext4 rw 0 0\n\
+            /dev/sdb1 /home/someone/mnt ext4 rw 0 0\n\
+            //nas/share /mnt/nas cifs rw 0 0\n\
+            /dev/sdc1 /run/media/someone/USB\\040STICK vfat rw 0 0\n\
+            /dev/sdd1 /data xfs rw 0 0\n";
+        let found = parse_mounts(mounts, "/home/someone");
+        let shown: Vec<(&str, &str, bool)> = found.iter().map(|mount| (mount.shown.as_str(), mount.label.as_str(), mount.removable)).collect();
+        assert_eq!(shown, [("/", "", false), ("/home", "home", false), ("USB STICK", "USB STICK", true), ("/data", "data", false)]);
+        assert_eq!(found[2].path, "/run/media/someone/USB STICK");
+        assert!(!found.iter().any(|mount| mount.shown.contains("someone")));
+    }
+
+    #[test]
     fn this_machine_answers() {
         assert!(cores() >= 1);
-        if cfg!(windows) {
+        if cfg!(any(windows, target_os = "linux")) {
             let disks = disks().unwrap();
             assert!(disks.iter().any(|disk| disk.total > 0 && disk.free <= disk.total), "{disks:?}");
             let memory = memory().unwrap();

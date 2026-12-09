@@ -258,10 +258,18 @@ pub fn resolve_data_path(dir: &Path, path: &str) -> PathBuf {
     }
 }
 
-/// `%NAME%` expansion, for paths in settings and manifests.
+/// `%NAME%` expansion, for paths in settings and manifests: the same
+/// spelling on every system, so one settings file reads the same on all.
+/// Off Windows a leading `~/` is the home folder too, as people write it.
 pub fn expand_env(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
+    #[cfg(not(windows))]
+    if let (Some(below), Ok(home)) = (text.strip_prefix("~/"), std::env::var("HOME")) {
+        out.push_str(home.trim_end_matches('/'));
+        out.push('/');
+        rest = below;
+    }
     while let Some(start) = rest.find('%') {
         let Some(len) = rest[start + 1..].find('%') else {
             break;
@@ -819,7 +827,11 @@ impl Reader<'_> {
             };
             self.unknown_keys(object, &["name", "description", "required"], &["secrets"]);
             if object.contains_key("value") || object.contains_key("default") {
-                self.error("manifest.secret-value", &["secrets"], format!("secrets[{index}] contains a value"), "Delete it: secret values live in Windows Credential Manager, entered on the widget's tile. The folder must stay safe to publish.");
+                self.error("manifest.secret-value", &["secrets"], format!("secrets[{index}] contains a value"), if cfg!(windows) {
+                    "Delete it: secret values live in Windows Credential Manager, entered on the widget's tile. The folder must stay safe to publish."
+                } else {
+                    "Delete it: secret values live in the keyring, entered on the widget's tile. The folder must stay safe to publish."
+                });
             }
             let name = object.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
             if !valid_secret_name(&name) {
@@ -917,11 +929,14 @@ fn kind(value: &Value) -> &'static str {
 }
 
 /// A relative path that stays inside the folder (no `..`, no drive, no root).
+/// The same answer on every system: a widget written on Linux must not
+/// carry a path that Windows reads as a drive.
 pub fn is_inside_relative(path: &str) -> bool {
     let candidate = Path::new(path);
     !path.trim().is_empty()
         && candidate.is_relative()
         && !path.starts_with(['/', '\\'])
+        && !path.contains(':')
         && candidate.components().all(|part| matches!(part, std::path::Component::Normal(_) | std::path::Component::CurDir))
 }
 
@@ -1171,5 +1186,10 @@ mod tests {
         assert_eq!(expand_env("%DWELL_TEST_EXPAND%\\x.json"), "C:\\data\\x.json");
         assert_eq!(expand_env("%NO_SUCH_VAR_HOPEFULLY%\\x"), "%NO_SUCH_VAR_HOPEFULLY%\\x");
         assert_eq!(expand_env("100%"), "100%");
+        #[cfg(not(windows))]
+        if let Ok(home) = std::env::var("HOME") {
+            assert_eq!(expand_env("~/widgets"), format!("{}/widgets", home.trim_end_matches('/')));
+            assert_eq!(expand_env("a/~/b"), "a/~/b");
+        }
     }
 }

@@ -133,10 +133,11 @@ pub fn reporter_name() -> Option<String> {
 /// reporter as its own child, as WER does for an unhandled exception.
 fn hang(reporter: bool) -> ! {
     if let Some(program) = std::env::var_os(REPORTER_ENV).filter(|_| reporter) {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let args = std::env::var(format!("{REPORTER_ENV}_ARGS")).unwrap_or_default();
-        let _ = std::process::Command::new(program).args(args.split_whitespace()).creation_flags(CREATE_NO_WINDOW).spawn();
+        let mut command = std::process::Command::new(program);
+        command.args(args.split_whitespace());
+        crate::win::no_console_window(&mut command);
+        let _ = command.spawn();
     }
     loop {
         std::thread::sleep(Duration::from_secs(3600));

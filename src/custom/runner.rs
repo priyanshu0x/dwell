@@ -1,7 +1,7 @@
 //! Runs a custom widget's command: never through a shell, without a console
-//! window, in a job object (its children die with it), with a timeout, a
-//! cap on output and a minimal environment. Blocking: call it off the UI
-//! thread.
+//! window, in a job object (Windows) or a process group of its own (Unix) so
+//! its children die with it, with a timeout, a cap on output and a minimal
+//! environment. Blocking: call it off the UI thread.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 pub const MAX_OUTPUT: usize = 1024 * 1024;
 const STDERR_TAIL: usize = 4 * 1024;
+#[cfg(windows)]
 const JOB_MEMORY_LIMIT: usize = 1024 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
@@ -110,11 +111,20 @@ pub fn resolve_program(command: &str, dir: &Path) -> Result<PathBuf, String> {
 /// has (other apps' tokens included) stays out of widget commands.
 /// PSModulePath is left out on purpose: a value inherited from PowerShell 7
 /// breaks Windows PowerShell 5.1, which works it out itself.
+#[cfg(windows)]
 const PASS_THROUGH: &[&str] = &[
     "SystemRoot", "SystemDrive", "windir", "ComSpec", "PATH", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "USERNAME",
     "USERDOMAIN", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "ProgramData", "ProgramFiles", "ProgramFiles(x86)",
     "ProgramW6432", "CommonProgramFiles", "CommonProgramFiles(x86)", "CommonProgramW6432", "PUBLIC", "ALLUSERSPROFILE",
     "COMPUTERNAME", "OS", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS",
+];
+
+/// The Unix counterpart: where programs are, who and where the user is,
+/// language and time zone. No session bus, display or agent sockets.
+#[cfg(not(windows))]
+const PASS_THROUGH: &[&str] = &[
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "LC_TIME", "TZ", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+    "XDG_CACHE_HOME",
 ];
 
 pub fn base_env() -> Vec<(String, String)> {
@@ -135,7 +145,7 @@ pub fn command_line(program: &Path, args: &[String]) -> String {
 pub fn run(job: &Job) -> Outcome {
     let started = Instant::now();
     let failed = |failure: Failure| Outcome { result: Err(failure), stderr_tail: String::new(), elapsed: started.elapsed() };
-    let jail = match JobObject::new() {
+    let jail = match Jail::new() {
         Ok(jail) => Arc::new(jail),
         Err(why) => return failed(Failure::Spawn(why)),
     };
@@ -148,11 +158,7 @@ pub fn run(job: &Job) -> Outcome {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-    }
+    Jail::prepare(&mut command);
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => return failed(Failure::Spawn(error.to_string())),
@@ -236,63 +242,132 @@ pub fn run(job: &Job) -> Outcome {
     Outcome { result, stderr_tail, elapsed: started.elapsed() }
 }
 
-/// True if the process ended within `timeout`.
-fn wait_for(child: &std::process::Child, timeout: Duration) -> bool {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
-    use windows_sys::Win32::System::Threading::WaitForSingleObject;
-    let millis = timeout.as_millis().min(u32::MAX as u128 - 1) as u32;
-    unsafe { WaitForSingleObject(child.as_raw_handle() as _, millis) == WAIT_OBJECT_0 }
-}
+#[cfg(windows)]
+use windows_jail::{wait_for, Jail};
 
-/// A job object that kills everything in it when closed or terminated, keeps
-/// crash dialogs away and caps the memory of the whole tree.
-struct JobObject(windows_sys::Win32::Foundation::HANDLE);
+#[cfg(windows)]
+mod windows_jail {
+    use super::JOB_MEMORY_LIMIT;
+    use std::time::Duration;
 
-// The handle is only used with thread-safe kernel calls.
-unsafe impl Send for JobObject {}
-unsafe impl Sync for JobObject {}
-
-impl JobObject {
-    fn new() -> Result<JobObject, String> {
-        use windows_sys::Win32::System::JobObjects::*;
-        unsafe {
-            let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-            if handle.is_null() {
-                return Err("couldn't create a job object".into());
-            }
-            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-            limits.BasicLimitInformation.LimitFlags =
-                JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION | JOB_OBJECT_LIMIT_JOB_MEMORY;
-            limits.JobMemoryLimit = JOB_MEMORY_LIMIT;
-            SetInformationJobObject(
-                handle,
-                JobObjectExtendedLimitInformation,
-                &limits as *const _ as *const _,
-                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            );
-            Ok(JobObject(handle))
-        }
-    }
-
-    fn assign(&self, child: &std::process::Child) {
+    /// True if the process ended within `timeout`.
+    pub fn wait_for(child: &std::process::Child, timeout: Duration) -> bool {
         use std::os::windows::io::AsRawHandle;
-        unsafe {
-            windows_sys::Win32::System::JobObjects::AssignProcessToJobObject(self.0, child.as_raw_handle() as _);
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        let millis = timeout.as_millis().min(u32::MAX as u128 - 1) as u32;
+        unsafe { WaitForSingleObject(child.as_raw_handle() as _, millis) == WAIT_OBJECT_0 }
+    }
+
+    /// A job object that kills everything in it when closed or terminated, keeps
+    /// crash dialogs away and caps the memory of the whole tree.
+    pub struct Jail(windows_sys::Win32::Foundation::HANDLE);
+
+    // The handle is only used with thread-safe kernel calls.
+    unsafe impl Send for Jail {}
+    unsafe impl Sync for Jail {}
+
+    impl Jail {
+        pub fn prepare(command: &mut std::process::Command) {
+            crate::win::no_console_window(command);
+        }
+
+        pub fn new() -> Result<Jail, String> {
+            use windows_sys::Win32::System::JobObjects::*;
+            unsafe {
+                let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if handle.is_null() {
+                    return Err("couldn't create a job object".into());
+                }
+                let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                limits.BasicLimitInformation.LimitFlags =
+                    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION | JOB_OBJECT_LIMIT_JOB_MEMORY;
+                limits.JobMemoryLimit = JOB_MEMORY_LIMIT;
+                SetInformationJobObject(
+                    handle,
+                    JobObjectExtendedLimitInformation,
+                    &limits as *const _ as *const _,
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                );
+                Ok(Jail(handle))
+            }
+        }
+
+        pub fn assign(&self, child: &std::process::Child) {
+            use std::os::windows::io::AsRawHandle;
+            unsafe {
+                windows_sys::Win32::System::JobObjects::AssignProcessToJobObject(self.0, child.as_raw_handle() as _);
+            }
+        }
+
+        pub fn terminate(&self) {
+            unsafe {
+                windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0, 1);
+            }
         }
     }
 
-    fn terminate(&self) {
-        unsafe {
-            windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0, 1);
+    impl Drop for Jail {
+        fn drop(&mut self) {
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(self.0);
+            }
         }
     }
 }
 
-impl Drop for JobObject {
-    fn drop(&mut self) {
-        unsafe {
-            windows_sys::Win32::Foundation::CloseHandle(self.0);
+#[cfg(unix)]
+use unix_jail::{wait_for, Jail};
+
+#[cfg(unix)]
+mod unix_jail {
+    use std::sync::atomic::{AtomicI32, Ordering};
+    use std::time::{Duration, Instant};
+
+    /// True if the process ended within `timeout`. Looks without reaping
+    /// (WNOWAIT), so `Child::wait` still gets the exit status.
+    pub fn wait_for(child: &std::process::Child, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let status = unsafe { libc::waitid(libc::P_PID, child.id() as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) };
+            // An error (no such child) means there is nothing left to wait for.
+            if status != 0 || unsafe { info.si_pid() } != 0 {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// The command's process group: the command leads it, what it starts
+    /// joins it, and one signal ends them all. A program that makes a
+    /// session of its own (a daemon on purpose) gets away; nothing short of
+    /// a cgroup stops that. There is no memory cap either: an address-space
+    /// limit breaks the runtimes (node, java) widgets are written in.
+    pub struct Jail(AtomicI32);
+
+    impl Jail {
+        pub fn prepare(command: &mut std::process::Command) {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+
+        pub fn new() -> Result<Jail, String> {
+            Ok(Jail(AtomicI32::new(0)))
+        }
+
+        pub fn assign(&self, child: &std::process::Child) {
+            self.0.store(child.id() as i32, Ordering::SeqCst);
+        }
+
+        pub fn terminate(&self) {
+            let group = self.0.load(Ordering::SeqCst);
+            if group > 0 {
+                unsafe { libc::killpg(group, libc::SIGKILL) };
+            }
         }
     }
 }
@@ -301,6 +376,39 @@ impl Drop for JobObject {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    fn sh(script: &str, timeout: u64) -> Outcome {
+        let dir = std::env::temp_dir();
+        let job = Job { program: resolve_program("sh", &dir).unwrap(), args: vec!["-c".into(), script.into()], cwd: dir, env: base_env(), timeout: Duration::from_secs(timeout) };
+        run(&job)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_commands_report_stop_and_stay_minimal() {
+        let ok = sh("printf '{\"a\":1}'", 30);
+        assert_eq!(ok.result.unwrap(), b"{\"a\":1}");
+        let failed = sh("echo 'boom: no token' >&2; exit 3", 30);
+        assert_eq!(failed.result, Err(Failure::Exit(3)));
+        assert!(failed.stderr_tail.contains("boom: no token"));
+
+        // The background sleep keeps the pipe open; the group must end it too.
+        let started = Instant::now();
+        let hung = sh("sleep 60 & sleep 60", 2);
+        assert_eq!(hung.result, Err(Failure::Timeout(Duration::from_secs(2))));
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+
+        let flood = sh("while :; do printf '%065536d' 0; done", 30);
+        assert_eq!(flood.result, Err(Failure::TooLarge));
+
+        std::env::set_var("DWELL_TEST_LEAK", "should-not-pass");
+        let out = sh("printf '[%s][%s]' \"$DWELL_TEST_LEAK\" \"$PATH\"", 30);
+        let text = String::from_utf8(out.result.unwrap()).unwrap();
+        assert!(text.starts_with("[]["), "{text}");
+        assert!(text.len() > 4);
+    }
+
+    #[cfg(windows)]
     fn powershell(script: &str, timeout: u64) -> Outcome {
         let dir = std::env::temp_dir();
         let program = resolve_program("powershell", &dir).unwrap();
@@ -314,6 +422,7 @@ mod tests {
         run(&job)
     }
 
+    #[cfg(windows)]
     #[test]
     fn output_exit_codes_and_stderr_are_reported() {
         let ok = powershell("[Console]::Out.Write('{\"a\":1}')", 30);
@@ -324,6 +433,7 @@ mod tests {
         assert!(Failure::Exit(3).describe(&failed.stderr_tail).ends_with("boom: no token"));
     }
 
+    #[cfg(windows)]
     #[test]
     fn hung_commands_and_their_children_are_stopped() {
         // The child ping keeps the pipe open; the job must still end it all.
@@ -333,12 +443,14 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(15), "{:?}", started.elapsed());
     }
 
+    #[cfg(windows)]
     #[test]
     fn floods_are_cut_off() {
         let flood = powershell("$s = 'x' * 65536; while ($true) { [Console]::Out.Write($s) }", 30);
         assert_eq!(flood.result, Err(Failure::TooLarge));
     }
 
+    #[cfg(windows)]
     #[test]
     fn the_environment_is_minimal() {
         std::env::set_var("DWELL_TEST_LEAK", "should-not-pass");
@@ -356,11 +468,13 @@ mod tests {
         assert!(resolve_program("bin/tool.exe", &dir).is_ok());
         assert!(resolve_program("../outside.exe", &dir).is_err());
         assert!(resolve_program("run.cmd", &dir).unwrap_err().contains("cmd.exe"));
+        #[cfg(windows)]
         assert!(resolve_program("powershell", &dir).unwrap().ends_with("powershell.exe"));
         assert!(resolve_program("no-such-program-dwell", &dir).unwrap_err().contains("PATH"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[cfg(windows)]
     #[test]
     fn command_lines_quote_what_needs_it() {
         let line = command_line(Path::new("C:\\Program Files\\x.exe"), &["-File".into(), "data.ps1".into(), "a b".into()]);

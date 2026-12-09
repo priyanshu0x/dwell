@@ -75,51 +75,79 @@ fn is_reparse_point(_: &std::fs::Metadata) -> bool {
     false
 }
 
-/// SHA-256 from Windows' CNG, so no hashing crate is needed.
-pub struct Sha256 {
-    handle: windows_sys::Win32::Security::Cryptography::BCRYPT_HASH_HANDLE,
-}
-
-impl Sha256 {
-    pub fn new() -> Result<Sha256, String> {
-        use windows_sys::Win32::Security::Cryptography::{BCryptCreateHash, BCRYPT_SHA256_ALG_HANDLE};
-        let mut handle = std::ptr::null_mut();
-        let status = unsafe { BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &mut handle, std::ptr::null_mut(), 0, std::ptr::null(), 0, 0) };
-        if status < 0 {
-            return Err(format!("SHA-256 is unavailable (0x{status:08x})"));
-        }
-        Ok(Sha256 { handle })
+#[cfg(windows)]
+mod sha {
+    /// SHA-256 from Windows' CNG, so no hashing crate is needed.
+    pub struct Sha256 {
+        handle: windows_sys::Win32::Security::Cryptography::BCRYPT_HASH_HANDLE,
     }
 
-    pub fn update(&mut self, bytes: &[u8]) -> Result<(), String> {
-        use windows_sys::Win32::Security::Cryptography::BCryptHashData;
-        for chunk in bytes.chunks(u32::MAX as usize) {
-            let status = unsafe { BCryptHashData(self.handle, chunk.as_ptr(), chunk.len() as u32, 0) };
+    impl Sha256 {
+        pub fn new() -> Result<Sha256, String> {
+            use windows_sys::Win32::Security::Cryptography::{BCryptCreateHash, BCRYPT_SHA256_ALG_HANDLE};
+            let mut handle = std::ptr::null_mut();
+            let status = unsafe { BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &mut handle, std::ptr::null_mut(), 0, std::ptr::null(), 0, 0) };
+            if status < 0 {
+                return Err(format!("SHA-256 is unavailable (0x{status:08x})"));
+            }
+            Ok(Sha256 { handle })
+        }
+
+        pub fn update(&mut self, bytes: &[u8]) -> Result<(), String> {
+            use windows_sys::Win32::Security::Cryptography::BCryptHashData;
+            for chunk in bytes.chunks(u32::MAX as usize) {
+                let status = unsafe { BCryptHashData(self.handle, chunk.as_ptr(), chunk.len() as u32, 0) };
+                if status < 0 {
+                    return Err(format!("hashing failed (0x{status:08x})"));
+                }
+            }
+            Ok(())
+        }
+
+        pub fn finish(self) -> Result<String, String> {
+            use windows_sys::Win32::Security::Cryptography::BCryptFinishHash;
+            let mut digest = [0u8; 32];
+            let status = unsafe { BCryptFinishHash(self.handle, digest.as_mut_ptr(), 32, 0) };
             if status < 0 {
                 return Err(format!("hashing failed (0x{status:08x})"));
             }
+            Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
         }
-        Ok(())
     }
 
-    pub fn finish(self) -> Result<String, String> {
-        use windows_sys::Win32::Security::Cryptography::BCryptFinishHash;
-        let mut digest = [0u8; 32];
-        let status = unsafe { BCryptFinishHash(self.handle, digest.as_mut_ptr(), 32, 0) };
-        if status < 0 {
-            return Err(format!("hashing failed (0x{status:08x})"));
+    impl Drop for Sha256 {
+        fn drop(&mut self) {
+            unsafe {
+                windows_sys::Win32::Security::Cryptography::BCryptDestroyHash(self.handle);
+            }
         }
-        Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
     }
 }
 
-impl Drop for Sha256 {
-    fn drop(&mut self) {
-        unsafe {
-            windows_sys::Win32::Security::Cryptography::BCryptDestroyHash(self.handle);
+#[cfg(not(windows))]
+mod sha {
+    use sha2::Digest;
+
+    /// The same three calls as the Windows side, on the `sha2` crate.
+    pub struct Sha256(sha2::Sha256);
+
+    impl Sha256 {
+        pub fn new() -> Result<Sha256, String> {
+            Ok(Sha256(sha2::Sha256::new()))
+        }
+
+        pub fn update(&mut self, bytes: &[u8]) -> Result<(), String> {
+            self.0.update(bytes);
+            Ok(())
+        }
+
+        pub fn finish(self) -> Result<String, String> {
+            Ok(self.0.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
         }
     }
 }
+
+pub use sha::Sha256;
 
 #[cfg(test)]
 mod tests {

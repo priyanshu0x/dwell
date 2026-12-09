@@ -52,6 +52,10 @@ pub fn save(data_dir: &Path, record: &Record) -> std::io::Result<()> {
     crate::settings::store::write_atomic(&record_path(data_dir), &text)
 }
 
+/// `.exe` where programs have one: the neighbours of `dwell.exe` are
+/// `dwell.previous.exe` and so on, those of `dwell` are `dwell.previous`.
+const EXT: &str = if cfg!(windows) { ".exe" } else { "" };
+
 /// The files around one exe: `dwell.exe`, `dwell.previous.exe`, ...
 #[derive(Clone, Debug, PartialEq)]
 pub struct Files {
@@ -64,19 +68,27 @@ pub struct Files {
 impl Files {
     pub fn of(exe: &Path) -> Files {
         let dir = exe.parent().unwrap_or(Path::new("."));
-        let stem = exe.file_stem().map(|stem| stem.to_string_lossy().to_string()).unwrap_or_else(|| "dwell".into());
+        let stem = Files::stem(exe).unwrap_or_else(|| "dwell".into());
         Files {
             exe: exe.to_path_buf(),
-            new: dir.join(format!("{stem}.new.exe")),
-            previous: dir.join(format!("{stem}.previous.exe")),
-            failed: dir.join(format!("{stem}.failed.exe")),
+            new: dir.join(format!("{stem}.new{EXT}")),
+            previous: dir.join(format!("{stem}.previous{EXT}")),
+            failed: dir.join(format!("{stem}.failed{EXT}")),
         }
+    }
+
+    /// The name the side files are built on. Without an extension to keep,
+    /// a dot is part of the name: "dwell-0.2.0-linux-x64" is not
+    /// "dwell-0.2" plus an extension.
+    fn stem(exe: &Path) -> Option<String> {
+        let stem = if EXT.is_empty() { exe.file_name() } else { exe.file_stem() };
+        stem.map(|stem| stem.to_string_lossy().to_string())
     }
 
     fn aside(&self) -> PathBuf {
         let dir = self.exe.parent().unwrap_or(Path::new("."));
-        let stem = self.exe.file_stem().map(|stem| stem.to_string_lossy().to_string()).unwrap_or_default();
-        dir.join(format!("{stem}.old-{}-{}.exe", std::process::id(), crate::recovery::now_unix()))
+        let stem = Files::stem(&self.exe).unwrap_or_default();
+        dir.join(format!("{stem}.old-{}-{}{EXT}", std::process::id(), crate::recovery::now_unix()))
     }
 
     /// Clears `path`: deleted, or (if it is a running exe, which can't be
@@ -103,6 +115,12 @@ impl SwapError {
     /// For the tray and the dashboard: what happened and the fix.
     pub fn explain(&self) -> String {
         match self {
+            #[cfg(not(windows))]
+            SwapError::NotWritable(dir, error) => format!(
+                "Dwell can't replace itself in {} ({error}). The folder isn't yours to write (/usr/bin, /opt and the like, or a package manager's): move the dwell program to a folder of your own, such as ~/.local/bin, and start it from there; or update it the way it was installed.",
+                dir.display()
+            ),
+            #[cfg(windows)]
             SwapError::NotWritable(dir, error) => format!(
                 "Dwell can't replace itself in {} ({error}). Either the folder isn't yours to write (Program Files and the like): move dwell.exe to a folder of your own, such as %LOCALAPPDATA%\\Programs\\Dwell, and start it from there; or Windows Security's Controlled folder access blocked it: allow dwell.exe under Ransomware protection > Allow an app.",
                 dir.display()
@@ -140,6 +158,12 @@ pub fn swap(staged: &Path, sha256: &str, exe: &Path) -> Result<Files, SwapError>
             let _ = std::fs::remove_file(&files.new);
             return Err(SwapError::Failed(why));
         }
+    }
+    // A download has no execute bit; the program it replaces had one.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&files.new, std::fs::Permissions::from_mode(0o755)).map_err(not_writable)?;
     }
     files.clear(&files.previous).map_err(not_writable)?;
     if let Err(error) = std::fs::rename(exe, &files.previous) {
@@ -183,7 +207,7 @@ pub fn cleanup(exe: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_lowercase();
-        if name.starts_with(&format!("{stem}.old-")) && name.ends_with(".exe") {
+        if name.starts_with(&format!("{stem}.old-")) && name.ends_with(EXT) {
             // Fails while an older supervisor still runs from it.
             let _ = std::fs::remove_file(entry.path());
         }
@@ -257,12 +281,24 @@ mod tests {
 
     #[test]
     fn an_unwritable_folder_says_how_to_fix_it() {
-        let error = check_writable(Path::new("Z:\\no\\such\\folder")).unwrap_err();
+        let error = check_writable(Path::new(if cfg!(windows) { "Z:\\no\\such\\folder" } else { "/no/such/folder" })).unwrap_err();
         let text = error.explain();
+        #[cfg(not(windows))]
+        assert!(text.contains("~/.local/bin") && text.contains("/no/such/folder"), "{text}");
+        #[cfg(windows)]
         assert!(text.contains("%LOCALAPPDATA%\\Programs\\Dwell") && text.contains("Controlled folder access"), "{text}");
     }
 
     #[test]
+    #[cfg(not(windows))]
+    fn files_follow_the_exe_name() {
+        let files = Files::of(Path::new("/apps/dwell-0.2.0-linux-x64"));
+        assert_eq!(files.previous, PathBuf::from("/apps/dwell-0.2.0-linux-x64.previous"));
+        assert_eq!(files.failed, PathBuf::from("/apps/dwell-0.2.0-linux-x64.failed"));
+    }
+
+    #[test]
+    #[cfg(windows)]
     fn files_follow_the_exe_name() {
         let files = Files::of(Path::new("C:\\apps\\Dwell.exe"));
         assert_eq!(files.previous, PathBuf::from("C:\\apps\\Dwell.previous.exe"));

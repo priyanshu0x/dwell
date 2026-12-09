@@ -262,6 +262,7 @@ pub struct Tzi {
 }
 
 impl Tzi {
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn parse(bytes: &[u8]) -> Option<Tzi> {
         if bytes.len() < 44 {
             return None;

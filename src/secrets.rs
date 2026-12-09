@@ -1,5 +1,6 @@
 //! Secrets (API tokens, private calendar URLs) live in Windows Credential
-//! Manager, never in settings.json. Settings only hold a reference,
+//! Manager (on Linux: the desktop keyring, src/unix/secret_service.rs),
+//! never in settings.json. Settings only hold a reference,
 //! `{"secret": "<id>"}`, so the file can be shared or synced without leaking
 //! anything. Credential Manager encrypts per user with DPAPI and is what the
 //! Kotlin app already used, so its entries can be read during migration.
@@ -15,6 +16,11 @@ pub trait SecretStore {
     /// Deleting a missing secret is not an error.
     fn delete(&self, id: &str) -> Result<(), String>;
 }
+
+/// What to call the place secrets are kept, in text the user reads.
+pub const KEPT_IN: &str = if cfg!(windows) { "Windows Credential Manager" } else { "your keyring" };
+/// The same, to start a sentence with.
+pub const STORE: &str = if cfg!(windows) { "Windows Credential Manager" } else { "The keyring" };
 
 /// The settings-file form of a secret: an object naming the stored entry.
 pub fn reference(id: &str) -> Value {
@@ -101,6 +107,7 @@ pub struct CredentialStore {
 }
 
 /// Credential Manager's limit for a generic credential's blob.
+#[cfg(windows)]
 const MAX_BLOB_BYTES: usize = 5 * 512;
 
 impl CredentialStore {
@@ -119,6 +126,7 @@ impl CredentialStore {
         CredentialStore { prefix: "ScreenSaverApp:".to_string() }
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn target(&self, id: &str) -> Vec<u16> {
         format!("{}{id}", self.prefix).encode_utf16().chain(std::iter::once(0)).collect()
     }
@@ -192,6 +200,40 @@ impl SecretStore for CredentialStore {
     }
 }
 
+/// The desktop keyring. An item is found by its attributes: the Kotlin
+/// app's are the ones it gave `secret-tool` (`application ScreenSaverApp
+/// id <id>`), so its entries can be read during migration here too.
+#[cfg(all(unix, not(target_os = "macos")))]
+impl CredentialStore {
+    fn namespace(&self) -> &str {
+        self.prefix.trim_end_matches(':')
+    }
+
+    fn attributes<'a>(&'a self, id: &'a str) -> Vec<(&'a str, &'a str)> {
+        match self.namespace() {
+            "ScreenSaverApp" => vec![("application", "ScreenSaverApp"), ("id", id)],
+            namespace => vec![("application", "dwell"), ("namespace", namespace), ("id", id)],
+        }
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+impl SecretStore for CredentialStore {
+    fn get(&self, id: &str) -> Result<Option<String>, String> {
+        crate::win::secret_service::get(&self.attributes(id))
+    }
+
+    fn set(&self, id: &str, value: &str) -> Result<(), String> {
+        // Named as Credential Manager names them, so the guide's "entries
+        // that start with Dwell:" is true in the keyring's app too.
+        crate::win::secret_service::set(&format!("{}{id}", self.prefix), &self.attributes(id), value)
+    }
+
+    fn delete(&self, id: &str) -> Result<(), String> {
+        crate::win::secret_service::delete(&self.attributes(id))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,6 +278,7 @@ mod tests {
     /// it again. Ignored by default; run with `cargo test -- --ignored`.
     #[test]
     #[ignore]
+    #[cfg(windows)]
     fn credential_manager_round_trip() {
         let store = CredentialStore { prefix: "DwellTestThrowaway:".to_string() };
         let id = "round-trip";

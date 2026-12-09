@@ -105,32 +105,83 @@ const _: () = assert!(std::mem::size_of::<Page>() <= PAGE_SIZE);
 
 static PAGE: AtomicPtr<Page> = AtomicPtr::new(std::ptr::null_mut());
 
-/// The supervisor's page name for its daemon.
-pub fn page_name(supervisor_pid: u32) -> String {
-    format!("Local\\DwellRs.Crumbs.{supervisor_pid}")
+/// One page of memory shared by a supervisor and its daemon, found by the
+/// supervisor's process id. `create` is the supervisor's side.
+#[cfg(windows)]
+mod shared {
+    use super::PAGE_SIZE;
+    use windows_sys::Win32::System::Memory::{CreateFileMappingW, MapViewOfFile, OpenFileMappingW, FILE_MAP_WRITE, PAGE_READWRITE};
+
+    fn name(supervisor_pid: u32) -> Vec<u16> {
+        format!("Local\\DwellRs.Crumbs.{supervisor_pid}").encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    pub fn map(supervisor_pid: u32, create: bool) -> Option<*mut u8> {
+        let name = name(supervisor_pid);
+        unsafe {
+            let mapping = if create {
+                CreateFileMappingW(windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE, std::ptr::null(), PAGE_READWRITE, 0, PAGE_SIZE as u32, name.as_ptr())
+            } else {
+                OpenFileMappingW(FILE_MAP_WRITE, 0, name.as_ptr())
+            };
+            if mapping.is_null() {
+                return None;
+            }
+            // The mapping and view live as long as the process.
+            let view = MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, PAGE_SIZE);
+            (!view.Value.is_null()).then_some(view.Value as *mut u8)
+        }
+    }
+
+    pub fn forget(_supervisor_pid: u32) {}
+}
+
+/// The same on Unix: a file of one page in the runtime directory (memory
+/// on every desktop, private to the user), mapped shared by both.
+#[cfg(unix)]
+mod shared {
+    use super::PAGE_SIZE;
+    use std::os::unix::io::AsRawFd;
+
+    fn path(supervisor_pid: u32) -> std::path::PathBuf {
+        crate::win::runtime_dir().join(format!("crumbs.{supervisor_pid}"))
+    }
+
+    pub fn map(supervisor_pid: u32, create: bool) -> Option<*mut u8> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = path(supervisor_pid);
+        let file = if create {
+            let _ = std::fs::remove_file(&path);
+            let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(&path).ok()?;
+            file.set_len(PAGE_SIZE as u64).ok()?;
+            file
+        } else {
+            std::fs::OpenOptions::new().read(true).write(true).open(&path).ok()?
+        };
+        if file.metadata().ok()?.len() < PAGE_SIZE as u64 {
+            return None;
+        }
+        // The mapping outlives the descriptor and lives as long as the process.
+        let view = unsafe { libc::mmap(std::ptr::null_mut(), PAGE_SIZE, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, file.as_raw_fd(), 0) };
+        (view != libc::MAP_FAILED).then_some(view as *mut u8)
+    }
+
+    pub fn forget(supervisor_pid: u32) {
+        let _ = std::fs::remove_file(path(supervisor_pid));
+    }
 }
 
 /// Child side: maps the supervisor's page. Returns false when there is none.
 pub fn attach(supervisor_pid: u32) -> bool {
-    use windows_sys::Win32::System::Memory::{MapViewOfFile, OpenFileMappingW, FILE_MAP_WRITE};
-    let name: Vec<u16> = page_name(supervisor_pid).encode_utf16().chain(std::iter::once(0)).collect();
-    unsafe {
-        let mapping = OpenFileMappingW(FILE_MAP_WRITE, 0, name.as_ptr());
-        if mapping.is_null() {
-            return false;
-        }
-        let view = MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, PAGE_SIZE);
-        if view.Value.is_null() {
-            return false;
-        }
-        let page = view.Value as *mut Page;
-        if std::ptr::read_volatile(&(*page).magic) != MAGIC {
-            return false;
-        }
-        // The mapping and view live as long as the process.
-        PAGE.store(page, Ordering::Release);
-        UI_THREAD.store(windows_sys::Win32::System::Threading::GetCurrentThreadId(), Ordering::Release);
+    let Some(view) = shared::map(supervisor_pid, false) else {
+        return false;
+    };
+    let page = view as *mut Page;
+    if unsafe { std::ptr::read_volatile(&(*page).magic) } != MAGIC {
+        return false;
     }
+    PAGE.store(page, Ordering::Release);
+    UI_THREAD.store(crate::win::thread_id(), Ordering::Release);
     true
 }
 
@@ -239,7 +290,7 @@ pub fn inherit(crumb: Inherited) -> WorkerGuard {
 /// be at.
 pub fn blame_this_thread() {
     let ui = UI_THREAD.load(Ordering::Acquire);
-    if ui == 0 || ui == unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() } {
+    if ui == 0 || ui == crate::win::thread_id() {
         return;
     }
     let (kind, phase, len, id) = WORKER.try_with(std::cell::Cell::get).unwrap_or(NO_CRUMB);
@@ -341,7 +392,7 @@ pub fn record_panic(text: &str) {
 }
 
 pub fn tick() -> u64 {
-    unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() }
+    crate::win::boot_millis()
 }
 
 /// What the supervisor reads back after its daemon exited.
@@ -365,24 +416,17 @@ pub struct Owner {
     page: *mut Page,
 }
 
+impl Drop for Owner {
+    fn drop(&mut self) {
+        shared::forget(std::process::id());
+    }
+}
+
 impl Owner {
     pub fn create() -> Option<Owner> {
-        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-        use windows_sys::Win32::System::Memory::{CreateFileMappingW, MapViewOfFile, FILE_MAP_WRITE, PAGE_READWRITE};
-        let name: Vec<u16> = page_name(std::process::id()).encode_utf16().chain(std::iter::once(0)).collect();
-        unsafe {
-            let mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, std::ptr::null(), PAGE_READWRITE, 0, PAGE_SIZE as u32, name.as_ptr());
-            if mapping.is_null() {
-                return None;
-            }
-            let view = MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, PAGE_SIZE);
-            if view.Value.is_null() {
-                return None;
-            }
-            let owner = Owner { page: view.Value as *mut Page };
-            owner.reset();
-            Some(owner)
-        }
+        let owner = Owner { page: shared::map(std::process::id(), true)? as *mut Page };
+        owner.reset();
+        Some(owner)
     }
 
     pub fn reset(&self) {
@@ -475,7 +519,7 @@ mod tests {
     #[test]
     fn a_crashing_worker_is_blamed_for_its_own_work_not_the_ui_threads() {
         with_page(|owner| {
-            UI_THREAD.store(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }, Ordering::Release);
+            UI_THREAD.store(crate::win::thread_id(), Ordering::Release);
             let ui = enter(Kind::Host, "dashboard", Phase::Show);
             // The UI thread crashing keeps its own crumb.
             blame_this_thread();

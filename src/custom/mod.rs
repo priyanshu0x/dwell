@@ -347,10 +347,11 @@ mod tests {
 
     #[test]
     fn the_widgets_folder_can_be_moved() {
-        let data = Path::new("C:\\data");
+        let (data, elsewhere) = if cfg!(windows) { ("C:\\data", "D:\\sync\\widgets") } else { ("/data", "/sync/widgets") };
+        let data = Path::new(data);
         assert_eq!(widgets_dir(None, data), data.join("widgets"));
         assert_eq!(widgets_dir(Some("  "), data), data.join("widgets"));
-        assert_eq!(widgets_dir(Some("D:\\sync\\widgets"), data), PathBuf::from("D:\\sync\\widgets"));
+        assert_eq!(widgets_dir(Some(elsewhere), data), PathBuf::from(elsewhere));
         assert_eq!(widgets_dir(Some("mine"), data), data.join("mine"));
     }
 
