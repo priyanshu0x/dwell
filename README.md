@@ -78,7 +78,7 @@ This repository holds two implementations:
 
 | Path | What | Status |
 |---|---|---|
-| `/` (this directory) | Rust + [Slint](https://slint.dev) | Active. Four widgets so far (time + weather, todos, pomodoro, calendar), layouts ready for more; Windows and Linux. |
+| `/` (this directory) | Rust + [Slint](https://slint.dev) | Active. Five widgets so far (time + weather, todos, pomodoro, calendar, now playing), layouts ready for more; Windows and Linux. |
 | [`dwell-kt/`](dwell-kt/) | Kotlin / Compose Multiplatform (JVM) | The original app. Kept as the behaviour reference; its other widgets are deliberately not ported (see [decisions](docs/decisions.md)). |
 
 Behaviour of every feature, in detail: [docs/reference.md](docs/reference.md). Design decisions and what was rejected: [docs/decisions.md](docs/decisions.md).
@@ -187,6 +187,9 @@ src/widgets/pomodoro/       the pomodoro widget: timer rules (engine), the
                             session log, wording
 src/widgets/calendar/       the calendar widget: ICS parser, RRULE engine,
                             time zones, feed + cache, view-model
+src/widgets/media/          the now playing widget: the worker thread and the
+                            OS seam (source), Windows media sessions and
+                            volume, Linux MPRIS, the optimistic view-model
 src/recovery/               crash recovery: the supervisor process, restart /
                             safe-mode / quarantine rules, breadcrumbs in
                             shared memory, the crash log

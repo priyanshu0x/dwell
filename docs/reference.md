@@ -48,10 +48,11 @@ to the repository root.
 - Sized for the screen it is on, from 10" tablets to 32" monitors (see
   [Screen sizes](#screen-sizes)).
 - The dashboard shows a **layout**: a grid of widget tiles (see
-  [Layouts](#layouts)). Four widgets are built in: time + weather, in four
+  [Layouts](#layouts)). Five widgets are built in: time + weather, in four
   variants (Sidecar, Console, Clock, Weather) following
-  `mockups/combined-widget-v2`, [todos](#todos), [pomodoro](#pomodoro) and
-  [calendar](#calendar);
+  `mockups/combined-widget-v2`, [todos](#todos), [pomodoro](#pomodoro),
+  [calendar](#calendar) and [now playing](#now-playing) (in no built-in
+  layout; added in the grid editor);
   tiles for widgets not ported yet draw as tidy placeholders.
 - Layouts switch by hand (tray, `V`, the settings screen) or by a weekly
   [schedule](#schedule), also while the dashboard is on screen.
@@ -120,8 +121,9 @@ edit.
   header and a tile's **OPEN SETTINGS** button
   (`HostApi.widget-settings(id)`) open it on the Widgets tab, scrolled to
   that widget's section, which is tinted. Only tiles with a section have a
-  gear: the four built-ins, and a custom widget whose manifest declares
-  secrets. Hiding the dashboard closes the screen without saving.
+  gear: the built-ins that have settings (all but now playing), and a
+  custom widget whose manifest declares secrets. Hiding the dashboard
+  closes the screen without saving.
 - **Tabs.** GENERAL, WIDGETS, LAYOUT, UPDATES (`form::TABS`). A click,
   `Ctrl+Tab` / `Ctrl+Shift+Tab` from anywhere on the screen, or Left/Right
   while no control has the keyboard. Rust keeps every row's entry and
@@ -358,6 +360,56 @@ calendar, `webcal://` links).
 | `heatmap` | Tint month days by booked hours (default `true`) |
 | `weekStart` | `"monday"`, `"sunday"` or `"saturday"`; the Windows setting when absent |
 
+## Now playing
+
+Widget id `media`: what a player or browser tab reports to the system, with
+play / pause, previous, next, a position bar to drag, and the volume.
+Variants `card` (default, at least 11 x 6) and `strip` (9 x 4); both fluid.
+It is in no built-in layout: add it in the grid editor. No settings, no
+files, nothing in the tray.
+
+- **Source, Windows** (`src/widgets/media/windows.rs`):
+  `GlobalSystemMediaTransportControlsSessionManager`, the sessions behind
+  Windows' own media flyout (Windows 10 1809 or later). Dwell registers for
+  the manager's `SessionsChanged` / `CurrentSessionChanged` and each
+  session's `MediaPropertiesChanged`, `PlaybackInfoChanged` and
+  `TimelinePropertiesChanged`; nothing is polled. The volume is the default
+  output device's (`IAudioEndpointVolume`, multimedia role), looked up anew
+  for every read so a change of device is followed.
+- **Source, Linux** (`src/widgets/media/mpris.rs`): every
+  `org.mpris.MediaPlayer2.*` name on the session bus; signals from
+  `/org/mpris/MediaPlayer2` and `NameOwnerChanged` trigger a re-read. The
+  volume is the shown player's MPRIS `Volume` (mute sets it to 0 and puts it
+  back); a player without one gets no volume row. Other systems: the tile
+  says "Not available on this system".
+- **Threads:** one worker owns the source. The system's callbacks only mark
+  the state stale; the worker re-reads and wakes the UI. Commands are sent
+  to the worker and run in order, so a player that is slow to answer never
+  holds the UI.
+- **While a tile is on screen** the worker also reads the volume once a
+  second (that is how a change made elsewhere shows up; Windows and MPRIS
+  would need a callback object to tell us), and the once-a-second tick
+  moves the position bar on from the player's last report (position + time
+  since × playback rate, kept inside the track). A player that pauses
+  without a new report is held where it had got to when the tile saw the
+  pause. There is no animation and no timer of the widget's own. **While none is** (dashboard hidden, or a
+  layout without the widget) the worker sleeps: changes are noted as
+  "stale" and read at the next show.
+- **A press shows at once:** play / pause flips, the bar jumps, the volume
+  moves, then the command goes out. The player's next report replaces the
+  guess; a guess nobody confirms within 2.5 s is dropped. A command the
+  player refuses, or that fails, is shown in the tile for 6 s. Buttons a
+  player doesn't offer are dimmed, not disabled.
+- **Which player:** the one the system calls current (Windows), else one
+  that plays, else the first. With more than one, PLAYER n/m in the header
+  cycles; the choice lasts until that player goes away.
+- **Cover:** the session's thumbnail stream (Windows) or `mpris:artUrl`
+  (Linux: a local file, or an `https://` address fetched once per track with
+  a 4 MB cap), decoded in memory once per track, shrunk to at most 384 px,
+  never written to disk.
+- **Tests:** a `test-hooks` build with `DWELL_TEST_MEDIA=<file.json>` uses a
+  scripted source instead of the system (docs/recovery.md, Testing).
+
 ## Custom widgets
 
 Widgets anyone can add without rebuilding Dwell: a folder in
@@ -417,6 +469,7 @@ reasons). For users: [guide, Dwell on Linux](guide.md#dwell-on-linux).
 | Crash exit codes | exception codes, `0xD3E10001` panic, `0xD3E10002` stuck | 128 + signal, 101 panic, 102 stuck |
 | A widget's command | job object: 1 GB, killed as a tree | process group, killed as a tree; no memory cap |
 | Opening links and files | `ShellExecute` | `xdg-open` (links: http, https and mailto only) |
+| Now playing | System Media Transport Controls sessions; the PC's output volume (Core Audio) | MPRIS players on the session bus; the player's own volume |
 | HTTPS | SChannel (native-tls), Windows certificate store | rustls + ring, system certificate store |
 | Network reachable (before an update check) | Windows' connectivity hint | not asked; always tried |
 | Update asset | `dwell-<v>-windows-x64.exe` | `dwell-<v>-linux-x64`, `dwell-<v>-linux-arm64` |

@@ -8,7 +8,7 @@ Slint, compiled into `dwell.exe`. To make a widget without rebuilding Dwell
 A widget is **a tile that is given a rectangle and data**. It owns its data
 refresh, its slice of settings and its view-model. It knows nothing about the
 window, the layout it sits in or the other tiles; what it may ask of the
-host (a tray line, an alert) goes through the contract below. Four reference
+host (a tray line, an alert) goes through the contract below. Five reference
 implementations, one per built-in widget:
 
 - **time + weather** (`src/widgets/time_weather/`, `ui/widgets/time_weather.slint`):
@@ -28,6 +28,14 @@ implementations, one per built-in widget:
   read-only and fluid; a secret URL kept out of every message and file,
   parsing done off the UI thread, an on-disk cache keyed by a fingerprint
   of the secret, and time zones without a bundled tz database.
+
+- **now playing** (`src/widgets/media/`, `ui/widgets/media.slint`): data
+  that the operating system pushes instead of data that is fetched. One
+  worker thread owns the OS objects behind a small trait (`Source`), so
+  there is a Windows, a Linux and a scripted test implementation; OS
+  callbacks wake it, it wakes the UI. Start from this one for anything
+  that controls something outside Dwell: see
+  [Controls that act on something else](#controls-that-act-on-something-else).
 
 ## Where a widget lives
 
@@ -346,6 +354,44 @@ Mouse first: every action must work with clicks alone; keys are extras.
   settings.json in the user's editor (the `--dev` window stays); use it for
   what only the file has. Either way the change comes back through the
   normal reload.
+
+## Controls that act on something else
+
+For a tile whose buttons act on another program or the system (the now
+playing widget is the reference: `src/widgets/media/`):
+
+- **The system pushes, one worker listens.** Put the OS objects behind a
+  small trait (`Source`: read the state, run a command) owned by one worker
+  thread (`source.rs`). OS callbacks run on the system's threads: they only
+  send "stale" to the worker, which re-reads and calls `wake`. Commands go
+  to the same worker, so they run in order and a call that hangs holds only
+  that thread. Start the worker in the first `update`, not in `new`: every
+  process creates every widget, and most never show this one.
+- **Sleep when nobody looks.** `update` runs each second while a tile is on
+  screen and `background` runs each second always, before it: a flag set in
+  `update` and cleared in `background` tells you a tile is on screen. Tell
+  the worker when that changes; while it is false, note changes and read
+  nothing.
+- **Show the press, then the truth.** Keep "what the user just asked for"
+  apart from "what the system last said" (`model.rs`): the view is the
+  system's state with the unconfirmed presses on top. Drop a press when the
+  system confirms it, when it reports something newer, when the command
+  fails (say why in the tile, in plain words, for a few seconds), and in
+  any case after a couple of seconds, so the tile cannot stay wrong.
+- **Moving values without animating.** For something that moves by itself
+  (a track's position), store the value, when it was true and its rate, and
+  work out "now" in `render` on the once-a-second tick. No Slint animation,
+  no timer.
+- **Sliders.** Keep the drag in Slint (`pointer-event` and `moved` on a
+  `TouchArea`), report only the release, and keep showing the released
+  place until the host has taken it into the bound value: the widget bumps
+  a counter (`settle`) in the `update` that handles the release, and the
+  slider forgets its own place when the counter changes. Without that the
+  bar jumps back to the old value for a frame.
+- **A test source.** Give the trait a scripted implementation under
+  `test-hooks` (`fake.rs`: state from a JSON file, commands appended to a
+  log), so the tile can be driven and photographed off screen without
+  touching anything real.
 
 ## States
 

@@ -17,6 +17,7 @@ import { T, HostApi, Mono } from "widget_api.slint";
 import { TimeWeatherTile, TimeWeatherView, WeatherData, ForecastDay } from "widgets/time_weather.slint";
 import { TodosTile, TodosView, TodoRow, TodoCell, TodoNotice, TodoSheet } from "widgets/todos.slint";
 import { PomodoroTile, PomodoroView } from "widgets/pomodoro.slint";
+import { MediaTile, MediaView } from "widgets/media.slint";
 import { CalendarTile, CalendarView, CalHero, CalRow, CalDay, CalNotice } from "widgets/calendar.slint";
 import { PlaceholderTile } from "widgets/placeholder.slint";
 import { CustomTile, CustomView, CustomTileState, CustomLine, CustomSecretAsk } from "widgets/custom.slint";
@@ -25,7 +26,7 @@ import { SettingsSheet, SettingsCorner, SettingsView, SettingRow, SettingTab } f
 import { LayoutView, LayoutPicker, LayoutCorner, EditOverlay, EditTile, LayoutCard, LayoutBlock, PaletteItem } from "layouts.slint";
 
 // Re-exported so Rust can reach them.
-export { HostApi, TimeWeatherView, WeatherData, ForecastDay, TodosView, TodoRow, TodoCell, TodoNotice, PomodoroView }
+export { HostApi, TimeWeatherView, WeatherData, ForecastDay, TodosView, TodoRow, TodoCell, TodoNotice, PomodoroView, MediaView }
 export { CalendarView, CalHero, CalRow, CalDay, CalNotice }
 export { CustomView, CustomTileState, CustomLine, CustomSecretAsk }
 export { RecoveryView, RecoveryTileState, NoticeState }
@@ -289,6 +290,11 @@ export component Dashboard inherits Window {
                     height: tile.height;
                     variant: tile.variant;
                     slot: tile.slot;
+                }
+                if tile.widget == "media": MediaTile {
+                    width: tile.width;
+                    height: tile.height;
+                    variant: tile.variant;
                 }
                 if tile.widget == "custom": CustomTile {
                     width: tile.width;

@@ -706,6 +706,156 @@ mechanisms: docs/reference.md, *Platforms*.
   only. Signing the Linux file needs the same `dwell update sign` run on
   it with the private key, and the `.sig` uploaded beside it.
 
+## Now playing (2026-12-09)
+
+For users: docs/guide.md, *Now playing*. How it works: docs/reference.md,
+*Now playing*. The pattern for the next widget of this kind:
+docs/widgets.md, *Controls that act on something else*.
+
+### The music controller is built in, not a custom widget
+
+- **Decision:** widget `media` is compiled into Dwell. (Owner, asked
+  "external widget or direct internal?": "built in".)
+- **Why:** it was first built as a custom widget, and that showed the
+  limits. A custom widget gets its data from a script or a command; the
+  only way to reach Windows' media sessions from there is PowerShell, and
+  one run cost about 2.3 s (starting PowerShell, loading WinRT, compiling
+  the volume interface). So the tile polled every 10 s, was up to 10 s
+  behind, and every press of play or a slider took another 2.3 s to
+  happen. It also had to be approved (ALLOW) because it ran a command, and
+  it wrote covers to a cache folder. Built in, Windows calls Dwell when
+  something changes, a press takes effect at once, there is nothing to
+  approve, and nothing is written.
+- **An exception to** *Four built-in widgets* above ("everything else is
+  meant to be a custom widget"): this one needs the system to call it
+  back, which a custom widget cannot have.
+- **Not done:** the custom-widget API gained nothing for this. Giving
+  scripts a media API would have meant designing a second, public,
+  never-to-be-removed surface for one widget.
+
+### WinRT through the `windows` crate that was already there
+
+- **Decision:** the Windows source uses the `windows` crate (0.62) for the
+  media sessions (`Media.Control`), the cover stream (`Storage.Streams`)
+  and Core Audio. No new crate: `windows` was already compiled for Slint's
+  font code, and `image` (the cover decoder) for Slint's images; both are
+  now direct dependencies with more features on.
+- **Why not `windows-sys`:** it has no WinRT at all, and WinRT by hand
+  means writing the vtables, `HSTRING`s and async completion handlers
+  ourselves. The `windows` crate's wrappers are safe functions, and its
+  blocking `join()` is all the async this needs.
+- **GNU toolchain:** works as is (`windows` links through import
+  libraries it brings along; nothing from the MSVC SDK).
+- **Cost, measured:** see the numbers under *What it costs* below.
+- **Never:** shelling out to PowerShell, here or as a fallback. A Windows
+  too old for the API (before 10 1809) gets a tile that says so.
+
+### One worker thread; the UI thread never asks the system anything
+
+- **Decision:** a thread named `media` owns the source. Windows' and
+  D-Bus's callbacks only tell it "something changed"; it re-reads and wakes
+  the UI. Commands queue to it.
+- **Why:** every one of these calls can block on another program (a player
+  that hangs holds its answer). On the UI thread that is a frozen
+  dashboard.
+- **While no tile is on screen it reads nothing.** Changes are remembered
+  as one flag and read at the next show. A track changing every three
+  minutes while the dashboard is hidden all day would otherwise decode a
+  cover each time for nobody.
+
+### A press is shown before the player confirms it
+
+- **Decision:** play / pause, seek, volume and mute change the tile at
+  once; the player's next report replaces the guess, and a guess nobody
+  confirms in 2.5 s is dropped. A refusal or failure is said in the tile
+  for 6 s.
+- **Why:** players take from 50 ms to over a second to report back. A
+  button that reacts a second late gets pressed twice, which undoes it.
+- **Dimmed, not disabled:** a button the player doesn't offer right now
+  can still be pressed, and the answer is shown (the house rule for
+  forms, applied to transport buttons). What players report as "enabled"
+  is not always true either.
+
+### The volume: polled once a second, only while a tile is visible
+
+- **Decision:** the volume and mute are read once a second while a tile
+  is on screen, and right after each command.
+- **Why:** being told of a change needs a COM callback object
+  (`IAudioEndpointVolumeCallback`, and `IMMNotificationClient` for a
+  change of device), which means the `windows` crate's `implement` macro
+  and its proc-macro crate, for something a one-second look covers. The
+  look costs nothing measurable.
+- **It is the PC's volume on Windows, the player's on Linux.** Windows has
+  one obvious volume (the default device's). On Linux the mixer belongs
+  to PipeWire or PulseAudio, neither of which can be moved over D-Bus;
+  linking their client libraries for one slider was not worth it, and
+  running `wpctl` or `pactl` would be the PowerShell mistake again. MPRIS
+  players offer their own `Volume`, so the slider moves that, and is
+  absent for players without one.
+
+### Not in any built-in layout, and no settings
+
+- **Decision:** the widget is offered in the grid editor's list only, and
+  has no settings section and no gear.
+- **Why:** the built-in layouts are full and each has a purpose; a music
+  tile belongs where its user wants it. Nothing about it needed choosing:
+  which player is a button on the tile, not a setting.
+
+### Linux covers from the web are fetched
+
+- **Decision:** when a player's `mpris:artUrl` is an `https://` address
+  (Spotify's is), Dwell downloads that picture: once per track, at most
+  4 MB, on a thread of its own, never saved. `http://` and other schemes
+  are ignored; `file://` covers are read from disk.
+- **Why:** without it the most used Linux player has no cover. The
+  address comes from the player the user is running and points at the
+  picture that player is already showing.
+- **To confirm:** this is the one place the widget makes a network request
+  on its own. See Open questions.
+
+### What it costs
+
+Measured on the development PC, optimised builds, off screen
+(`DWELL_TEST_HEADLESS=1920x1200`), 60 s each, CPU as a share of one core.
+
+- **Dependencies:** no new crate. `windows` 0.62 gains nine features and
+  `image` becomes a direct dependency with `png` and `jpeg` (both were
+  being compiled already).
+- **Exe:** 22,186,496 bytes (v0.1.3) to 22,434,304: +248 KB, 1.1 %.
+- **Compile time:** the `windows` crate alone, built by itself, takes 88 s
+  instead of 63 s with the extra features (opt-level "s", one codegen
+  unit). It compiles beside other crates, so a clean release build is not
+  25 s longer; that build took 14 min 20 s.
+- **On screen, a track playing:** one repaint a second of about 2,200
+  pixels (the bar and the time), 0.5 to 1 ms each. CPU 0.44 % against
+  0.31 % for a layout without the tile in the same run; the difference is
+  near the noise of the measurement (other runs of the same states spread
+  by 0.1 to 0.2 %).
+- **On screen, paused or nothing playing:** no repaints. CPU 0.16 to
+  0.21 %, not distinguishable from a layout without the tile.
+- **Dashboard hidden:** no repaints, and the worker thread is blocked on
+  its queue. CPU 0.08 to 0.10 % with the tile in the layout, 0.03 to
+  0.10 % without: the same.
+- **A full frame** of a layout with one card: 75 ms (the software
+  renderer's cost for 1920 x 1200; the tile adds nothing to speak of).
+- **The system calls** (real Windows source, read only): opening the
+  session manager 28 ms once; a read with no sessions 0.2 ms; the first
+  volume read 8 ms.
+
+### Tested against stand-ins, not yet against real players
+
+- **What was run:** the tile, its model and the worker against a scripted
+  source (every state, every button and both sliders, a refusal, a command
+  nobody confirms, a volume change from outside, a track change, two
+  players). The Linux source against two stand-in MPRIS players on a
+  private session bus, end to end. The Windows source for real, but read
+  only, and at a moment when nothing was playing.
+- **What was not:** a real Windows player. The tests may not start, stop
+  or seek the owner's music or move the PC's volume, so the Windows
+  commands (play / pause, skip, seek, volume, mute), the cover stream and
+  the timeline of a real session have compiled and been read through, not
+  been seen working. Real Linux players (Spotify, browsers) likewise.
+
 ## Open questions
 
 Defaults in the code that the owner has not confirmed:
@@ -732,3 +882,11 @@ Defaults in the code that the owner has not confirmed:
 7. **Releases.** The guide and README point to the GitHub releases page,
     which has no release yet (`dwell update check` answers "no published
     release found (HTTP 404)").
+8. **Now playing downloads Linux covers.** A player's `https://` cover
+   address (Spotify) is fetched once per track (docs above, *Linux covers
+   from the web are fetched*). Keep, or show no cover for such players?
+9. **Now playing moves the PC's volume on Windows.** The slider and the
+   speaker act on the default output device, like the taskbar's. Should
+   they act on the shown player's own volume in the mixer instead?
+10. **Now playing is in no built-in layout.** It is only in the grid
+    editor's list. Should Everyday or Focus carry it?

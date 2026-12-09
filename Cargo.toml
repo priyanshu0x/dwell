@@ -40,6 +40,9 @@ spin_on = "0.1"
 # Already in the tree (Slint decodes PNG icons with it); encodes
 # `dwell widget preview --shot` screenshots.
 png = "0.18"
+# Already in the tree through Slint; the media widget decodes the cover a
+# player hands over (PNG or JPEG bytes, never a file) with it.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 serde = { version = "1", features = ["derive"] }
 # preserve_order keeps a hand-edited settings.json in the user's key order
 # when Dwell patches a field into it.
@@ -96,6 +99,23 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
+] }
+
+# WinRT for the media widget (src/widgets/media/windows.rs): windows-sys
+# has no WinRT. Already compiled for Slint's font code (fontique), so this
+# only turns on more of it: the media session, its cover stream, and the
+# Core Audio volume interfaces, whose COM calls are safe wrappers here.
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Media_Control",
+    "Storage_Streams",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_System_Com",
+    # IMMDevice::Activate is only generated with these two.
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
 ] }
 
 [target.'cfg(not(windows))'.dependencies]
