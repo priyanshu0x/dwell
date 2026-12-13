@@ -87,6 +87,7 @@ component Slider inherits Rectangle {
     in property <int> settle;
     out property <bool> held: root.drag >= 0;
     out property <float> shown: root.drag >= 0 ? root.drag : (root.pending >= 0 ? root.pending : root.value);
+    callback dragged(float);
     callback released(float);
     property <float> drag: -1;
     property <float> pending: -1;
@@ -120,6 +121,7 @@ component Slider inherits Rectangle {
         pointer-event(event) => {
             if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
                 root.drag = clamp(self.mouse-x / self.width, 0, 1);
+                root.dragged(root.drag);
             } else if (event.kind == PointerEventKind.up && root.drag >= 0) {
                 root.pending = root.drag;
                 root.drag = -1;
@@ -131,6 +133,7 @@ component Slider inherits Rectangle {
         moved => {
             if (root.drag >= 0) {
                 root.drag = clamp(self.mouse-x / self.width, 0, 1);
+                root.dragged(root.drag);
             }
         }
     }
@@ -224,6 +227,7 @@ component VolumeRow inherits Rectangle {
         value: MediaView.volume;
         tint: MediaView.muted ? T.faint : T.blue;
         settle: MediaView.settle;
+        dragged(place) => { MediaView.set-volume(place); }
         released(place) => { MediaView.set-volume(place); }
     }
     Mono {

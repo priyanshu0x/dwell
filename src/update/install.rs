@@ -202,12 +202,20 @@ pub fn cleanup(exe: &Path) {
     let files = Files::of(exe);
     let _ = std::fs::remove_file(&files.failed);
     let _ = std::fs::remove_file(&files.new);
-    let stem = exe.file_stem().map(|stem| stem.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let Some(stem) = Files::stem(exe) else { return };
+    let prefix = format!("{stem}.old-");
     let Some(dir) = exe.parent() else { return };
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_lowercase();
-        if name.starts_with(&format!("{stem}.old-")) && name.ends_with(EXT) {
+        let name = entry.file_name();
+        let Some(suffix) = name.to_str().and_then(|name| name.strip_prefix(&prefix)).and_then(|name| name.strip_suffix(EXT)) else {
+            continue;
+        };
+        let Some((pid, time)) = suffix.split_once('-') else { continue };
+        if let (Ok(pid), Ok(time)) = (pid.parse::<u32>(), time.parse::<u64>()) {
+            if suffix != format!("{pid}-{time}") {
+                continue;
+            }
             // Fails while an older supervisor still runs from it.
             let _ = std::fs::remove_file(entry.path());
         }
@@ -230,6 +238,24 @@ mod tests {
         std::fs::write(&path, text).unwrap();
         let (_, sha) = sign::digest_file(&path).unwrap();
         (path, sha)
+    }
+
+    #[test]
+    fn cleanup_only_removes_generated_asides_for_this_exact_binary() {
+        let dir = folder("cleanup");
+        let exe = dir.join(format!("dwell-0.2.0-linux-x64{EXT}"));
+        let aside = Files::of(&exe).aside();
+        let keep = ["dwell-0.2.old-123-456", "dwell-0.2.0-linux-x64.old-notes.txt", "dwell-0.2.0-linux-x64.old-1-2-more"];
+        std::fs::write(&aside, "").unwrap();
+        for name in keep {
+            std::fs::write(dir.join(format!("{name}{EXT}")), "").unwrap();
+        }
+        cleanup(&exe);
+        assert!(!aside.exists());
+        for name in keep {
+            assert!(dir.join(format!("{name}{EXT}")).exists());
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -213,6 +213,13 @@ impl Drop for Driver {
     }
 }
 
+// During a drag, a slow player only needs the newest queued level. Never
+// skip across another command (especially mute) or a change of player.
+fn superseded(msg: &Msg, next: Option<&Msg>) -> bool {
+    matches!((msg, next),
+        (Msg::Command(a, Command::Volume(_)), Some(Msg::Command(b, Command::Volume(_)))) if a == b)
+}
+
 fn work(mut source: Box<dyn Source>, rx: &Receiver<Msg>, shared: &Mutex<Shared>, wake: &Wake) {
     let (mut active, mut stale, mut watch) = (false, true, None::<String>);
     let mut volume = None;
@@ -234,6 +241,10 @@ fn work(mut source: Box<dyn Source>, rx: &Receiver<Msg>, shared: &Mutex<Shared>,
         let mut failures = Vec::new();
         // A burst of events (a track change fires several) is one read.
         while let Some(msg) = next {
+            next = rx.try_recv().ok();
+            if superseded(&msg, next.as_ref()) {
+                continue;
+            }
             match msg {
                 Msg::Dirty => stale = true,
                 Msg::Active(now) => active = now,
@@ -245,7 +256,6 @@ fn work(mut source: Box<dyn Source>, rx: &Receiver<Msg>, shared: &Mutex<Shared>,
                 }
                 Msg::Stop => return,
             }
-            next = rx.try_recv().ok();
         }
         let mut changed = !failures.is_empty();
         let snapshot = (active && stale).then(|| {
@@ -280,6 +290,16 @@ pub fn test_dirty(tx: Sender<Msg>) -> Dirty {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_volume_only_supersedes_adjacent_levels_for_the_same_player() {
+        let level = |key: &str, value| Msg::Command(Some(key.to_string()), Command::Volume(value));
+        let first = level("a", 0.2);
+        assert!(superseded(&first, Some(&level("a", 0.6))));
+        assert!(!superseded(&first, Some(&level("b", 0.6))));
+        assert!(!superseded(&first, Some(&Msg::Command(Some("a".into()), Command::Mute(true)))));
+        assert!(!superseded(&first, None));
+    }
 
     #[test]
     fn a_cover_is_shrunk_and_junk_is_refused() {

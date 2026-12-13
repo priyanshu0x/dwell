@@ -86,6 +86,44 @@ impl Media {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn volume_changes_while_the_pointer_is_still_down() {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    use slint_interpreter::{Compiler, Value};
+    let screen = crate::custom::slint_rt::Headless::install().unwrap();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/widgets/media.slint");
+    let mut source = std::fs::read_to_string(&path).unwrap();
+    source.push_str(r#"
+        export component VolumeTest inherits Window {
+            width: 176px;
+            height: 30px;
+            VolumeRow { width: 176px; }
+        }
+    "#);
+    let result = spin_on::spin_on(Compiler::default().build_from_source(source, path));
+    let ui = result.component("VolumeTest").unwrap_or_else(|| panic!("{:?}", result.diagnostics().collect::<Vec<_>>())).create().unwrap();
+    let level = Rc::new(std::cell::Cell::new(-1.0));
+    let received = level.clone();
+    ui.set_global_callback("MediaView", "set-volume", move |args| {
+        if let Value::Number(value) = args[0] {
+            received.set(value);
+        }
+        Value::Void
+    }).unwrap();
+    ui.show().unwrap();
+    screen.settle(176.0, 30.0, 1.0);
+    let at = |x| slint::LogicalPosition::new(x, 15.0);
+    let button = PointerEventButton::Left;
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position: at(56.0) });
+    ui.window().dispatch_event(WindowEvent::PointerPressed { position: at(56.0), button });
+    assert!((level.get() - 0.2).abs() < 0.001);
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position: at(116.0) });
+    assert!((level.get() - 0.8).abs() < 0.001);
+    ui.window().dispatch_event(WindowEvent::PointerReleased { position: at(116.0), button });
+    ui.hide().unwrap();
+}
+
 impl Widget for Media {
     fn spec(&self) -> &'static WidgetSpec {
         &SPEC
