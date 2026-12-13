@@ -310,6 +310,21 @@ pub fn window_display_scale(_title: &str) -> Option<f32> {
     with_native(|window| window.scale_factor() as f32)
 }
 
+// Open without following symlinks and check ownership on the same handle we chmod.
+fn private_dir(dir: &Path) -> bool {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+    if let Err(error) = std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        if error.kind() != std::io::ErrorKind::AlreadyExists {
+            return false;
+        }
+    }
+    let Ok(folder) = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(dir) else {
+        return false;
+    };
+    let uid = unsafe { libc::getuid() };
+    folder.metadata().is_ok_and(|meta| meta.uid() == uid) && folder.set_permissions(std::fs::Permissions::from_mode(0o700)).is_ok()
+}
+
 /// Sockets and locks for this user's Dwell: `$XDG_RUNTIME_DIR/dwell`, which
 /// only they can read and which is emptied at logout.
 pub fn runtime_dir() -> PathBuf {
@@ -323,16 +338,16 @@ pub fn runtime_dir() -> PathBuf {
             name = format!("dwell.{suffix}");
         }
         let uid = unsafe { libc::getuid() };
-        let ours = |dir: &Path| {
-            use std::os::unix::fs::MetadataExt;
-            std::fs::create_dir_all(dir).is_ok()
-                && std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).is_ok()
-                && std::fs::symlink_metadata(dir).is_ok_and(|found| found.is_dir() && found.uid() == uid)
-        };
         let session = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|path| path.is_absolute()).map(|path| path.join(&name));
         // /tmp is shared: a folder there counts only when it is really ours.
         let shared = std::env::temp_dir().join(format!("{name}-{uid}"));
-        session.into_iter().chain([shared]).find(|dir| ours(dir)).unwrap_or_else(|| crate::settings::store::data_dir().join("run"))
+        session.into_iter().chain([shared]).find(|dir| private_dir(dir)).unwrap_or_else(|| {
+            let data = crate::settings::store::data_dir();
+            let _ = std::fs::create_dir_all(&data);
+            let run = data.join("run");
+            // Fail closed if no private directory is available.
+            if private_dir(&run) { run } else { PathBuf::from("/dev/null/dwell") }
+        })
     })
     .clone()
 }
@@ -736,6 +751,22 @@ mod tests {
         open_url("file:///etc/passwd");
         open_url("/usr/bin/true");
         open_url("--version");
+    }
+
+    #[test]
+    fn private_dir_rejects_symlinks_without_changing_the_target() {
+        let base = std::env::temp_dir().join(format!("dwell-dir-test-{}", std::process::id()));
+        std::fs::create_dir(&base).unwrap();
+        let target = base.join("target");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o750)).unwrap();
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(!private_dir(&link));
+        assert_eq!(target.metadata().unwrap().permissions().mode() & 0o777, 0o750);
+        assert!(private_dir(&target));
+        assert_eq!(target.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

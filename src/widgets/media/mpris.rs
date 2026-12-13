@@ -67,7 +67,6 @@ fn listen(bus: &'static Connection, dirty: &Dirty) {
 struct Known {
     app: String,
     track: Option<OwnedObjectPath>,
-    position: i64,
     can_toggle: bool,
     can_next: bool,
     can_previous: bool,
@@ -98,8 +97,15 @@ fn flag(props: &Props, key: &str) -> bool {
 
 /// Players disagree on whether a time is signed.
 fn micros(props: &Props, key: &str) -> Option<i64> {
-    let value = props.get(key)?;
-    value.downcast_ref::<i64>().ok().or_else(|| value.downcast_ref::<u64>().ok().map(|micros| micros as i64))
+    time_value(props.get(key)?)
+}
+
+fn time_value(value: &OwnedValue) -> Option<i64> {
+    value.downcast_ref::<i64>().ok().or_else(|| value.downcast_ref::<u64>().ok()?.try_into().ok())
+}
+
+fn seek_offset(target: i64, position: Option<OwnedValue>) -> Option<i64> {
+    Some(target.saturating_sub(time_value(&position?)?))
 }
 
 fn number(props: &Props, key: &str) -> Option<f64> {
@@ -215,7 +221,6 @@ impl Mpris {
         let known = self.known.entry(name.to_string()).or_default();
         known.app = app;
         known.track = track;
-        known.position = position.unwrap_or(0);
         known.can_toggle = can_control && (flag(props, "CanPlay") || flag(props, "CanPause"));
         known.can_next = can_control && flag(props, "CanGoNext");
         known.can_previous = can_control && flag(props, "CanGoPrevious");
@@ -298,7 +303,12 @@ impl Source for Mpris {
                 let sent = match &known.track {
                     Some(track) => bus.call_method(Some(name), PATH, Some(PLAYER), "SetPosition", &(track, target)),
                     // No track id to name: move by the difference instead.
-                    None => bus.call_method(Some(name), PATH, Some(PLAYER), "Seek", &(target - known.position,)),
+                    None => {
+                        // Playback advances between signals. Sample just before the relative seek.
+                        let position = dbus::property::<OwnedValue>(bus, name, PATH, PLAYER, "Position");
+                        let offset = seek_offset(target, position).ok_or_else(|| format!("{app} did not report its position."))?;
+                        bus.call_method(Some(name), PATH, Some(PLAYER), "Seek", &(offset,))
+                    }
                 };
                 sent.map(|_| ()).map_err(|_| format!("{app} did not answer."))
             }
@@ -322,6 +332,13 @@ impl Source for Mpris {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relative_seek_uses_the_current_position_or_fails_without_one() {
+        assert_eq!(seek_offset(60_000_000, Some(OwnedValue::from(40_000_000i64))), Some(20_000_000));
+        assert_eq!(seek_offset(60_000_000, Some(OwnedValue::from(70_000_000u64))), Some(-10_000_000));
+        assert_eq!(seek_offset(60_000_000, None), None);
+    }
 
     #[test]
     fn art_urls_become_local_paths() {

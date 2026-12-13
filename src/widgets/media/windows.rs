@@ -37,6 +37,32 @@ pub fn open(dirty: Dirty) -> Box<dyn Source> {
     }
 }
 
+#[derive(Debug, PartialEq)]
+enum Transport {
+    Toggle,
+    Play,
+    Pause,
+}
+
+fn transport(playing: bool, toggle: bool, play: bool, pause: bool) -> Option<Transport> {
+    match (playing, toggle, play, pause) {
+        (_, true, _, _) => Some(Transport::Toggle),
+        (true, _, _, true) => Some(Transport::Pause),
+        (false, _, true, _) => Some(Transport::Play),
+        _ => None,
+    }
+}
+
+fn available_transport(info: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackInfo) -> Option<Transport> {
+    let controls = info.Controls().ok()?;
+    transport(
+        info.PlaybackStatus().ok()? == Status::Playing,
+        controls.IsPlayPauseToggleEnabled().unwrap_or(false),
+        controls.IsPlayEnabled().unwrap_or(false),
+        controls.IsPauseEnabled().unwrap_or(false),
+    )
+}
+
 struct Held {
     key: String,
     app: String,
@@ -61,6 +87,7 @@ struct Windows {
     dirty: Dirty,
     sessions_stale: Arc<AtomicBool>,
     sessions: Vec<Held>,
+    next_key: u64,
     devices: Option<IMMDeviceEnumerator>,
 }
 
@@ -80,22 +107,25 @@ impl Windows {
             Ok(())
         }))?;
         let devices = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.ok();
-        Ok(Windows { manager, tokens: (listed, current), dirty, sessions_stale, sessions: Vec::new(), devices })
+        Ok(Windows { manager, tokens: (listed, current), dirty, sessions_stale, sessions: Vec::new(), next_key: 0, devices })
     }
 
     /// The session list changed: listen to the new ones, let go of the old.
     fn relist(&mut self) {
-        for held in self.sessions.drain(..) {
-            held.release();
-        }
         let Ok(list) = self.manager.GetSessions() else {
+            self.sessions_stale.store(true, Ordering::Relaxed);
             return;
         };
+        let mut previous = std::mem::take(&mut self.sessions);
         for session in list {
+            // Match the WinRT object, since browser profiles can share an app ID.
+            if let Some(index) = previous.iter().position(|held| held.session == session) {
+                self.sessions.push(previous.swap_remove(index));
+                continue;
+            }
             let id = session.SourceAppUserModelId().map(|id| id.to_string()).unwrap_or_default();
-            // Two sessions of one app (two browser profiles) need two keys.
-            let twins = self.sessions.iter().filter(|held| held.key.split('#').next() == Some(id.as_str())).count();
-            let key = if twins == 0 { id.clone() } else { format!("{id}#{}", twins + 1) };
+            self.next_key += 1;
+            let key = self.next_key.to_string();
             let track_stale = Arc::new(AtomicBool::new(true));
             let (stale, mark) = (track_stale.clone(), self.dirty.clone());
             let track = session.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
@@ -115,6 +145,9 @@ impl Windows {
             }));
             let tokens = (track.unwrap_or(0), state.unwrap_or(0), line.unwrap_or(0));
             self.sessions.push(Held { key, app: app_name(&id), session, tokens, track_stale, track: Track::default() });
+        }
+        for held in previous {
+            held.release();
         }
     }
 
@@ -170,7 +203,7 @@ impl Held {
             artist: self.track.artist.clone(),
             album: self.track.album.clone(),
             playing,
-            can_toggle: can(controls.IsPlayPauseToggleEnabled()) || can(controls.IsPauseEnabled()) || can(controls.IsPlayEnabled()),
+            can_toggle: available_transport(&info).is_some(),
             can_next: can(controls.IsNextEnabled()),
             can_previous: can(controls.IsPreviousEnabled()),
             can_seek: can(controls.IsPlaybackPositionEnabled()),
@@ -216,16 +249,19 @@ impl Source for Windows {
         if self.sessions_stale.swap(false, Ordering::Relaxed) {
             self.relist();
         }
-        let current = self.manager.GetCurrentSession().and_then(|session| session.SourceAppUserModelId()).map(|id| id.to_string()).ok();
+        let current_session = self.manager.GetCurrentSession().ok();
+        let mut current = None;
         let mut players = Vec::new();
         for held in &mut self.sessions {
             // A session that fails to answer is on its way out; the list
             // change that follows removes it.
             if let Ok(player) = held.read() {
+                if current_session.as_ref() == Some(&held.session) {
+                    current = Some(players.len());
+                }
                 players.push(player);
             }
         }
-        let current = current.and_then(|id| players.iter().position(|player| player.key == id));
         Snapshot { unavailable: None, players, current }
     }
 
@@ -256,7 +292,16 @@ impl Source for Windows {
         let held = self.held(player)?;
         let (session, app) = (&held.session, if held.app.is_empty() { "The player" } else { held.app.as_str() });
         let (asked, refusal) = match command {
-            Command::Toggle => (session.TryTogglePlayPauseAsync(), format!("{app} did not play or pause.")),
+            Command::Toggle => {
+                let refusal = format!("{app} did not play or pause.");
+                let request = match session.GetPlaybackInfo().ok().as_ref().and_then(available_transport) {
+                    Some(Transport::Play) => session.TryPlayAsync(),
+                    Some(Transport::Pause) => session.TryPauseAsync(),
+                    Some(Transport::Toggle) => session.TryTogglePlayPauseAsync(),
+                    None => return Err(refusal),
+                };
+                (request, refusal)
+            }
             Command::Next => (session.TrySkipNextAsync(), format!("{app} has no next track to skip to.")),
             Command::Previous => (session.TrySkipPreviousAsync(), format!("{app} has no previous track to go back to.")),
             Command::Seek(seconds) => {
@@ -318,6 +363,15 @@ fn app_name(id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toggle_uses_only_an_available_command_for_the_current_state() {
+        assert_eq!(transport(true, true, true, true), Some(Transport::Toggle));
+        assert_eq!(transport(true, false, false, true), Some(Transport::Pause));
+        assert_eq!(transport(false, false, true, false), Some(Transport::Play));
+        assert_eq!(transport(false, false, false, true), None);
+        assert_eq!(transport(true, false, true, false), None);
+    }
 
     #[test]
     fn app_ids_become_names() {
