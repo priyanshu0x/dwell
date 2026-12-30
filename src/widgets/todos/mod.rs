@@ -1453,6 +1453,8 @@ impl Widget for Todos {
             None => (STATE_TASKS, TodoNotice::default()),
         };
         out.set_state(state);
+        out.set_open_count(counts.open as i32);
+        out.set_late_count(counts.late as i32);
         out.set_notice(notice);
         out.set_subtitle(match state {
             STATE_NOTICE => "NEEDS ATTENTION".into(),
@@ -1510,7 +1512,14 @@ impl Widget for Todos {
         }
         let wants = |id: &str| tiles.iter().any(|tile| tile.variant.id == id);
         if wants("list") {
-            out.set_rows(rows_model(view::list_rows(&self.tasks, &cx)));
+            if ui.global::<crate::Desktop>().get_playful() {
+                let list = view::playful_list(&self.tasks, &cx);
+                out.set_rows(rows_model(list.open));
+                out.set_completed(rows_model(list.done));
+                out.set_done_count(list.done_count as i32);
+            } else {
+                out.set_rows(rows_model(view::list_rows(&self.tasks, &cx)));
+            }
         }
         if wants("focus") {
             let (next, then) = view::focus_rows(&self.tasks, &cx, FOCUS_THEN);

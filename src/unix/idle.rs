@@ -86,6 +86,44 @@ fn mutter() -> Option<u64> {
     body.deserialize::<u64>().ok()
 }
 
+// GNOME can report physical idle despite a browser holding a video wake
+// lock. The aggregate IsInhibited(8) also includes unrelated, long-lived
+// Mutter locks, so check the individual requests. No media titles, tabs or
+// artwork need to be read while the dashboard is hidden.
+pub fn display_requested() -> bool {
+    use zbus::zvariant::OwnedObjectPath;
+    const SESSION: &str = "org.gnome.SessionManager";
+    const OBJECT: &str = "/org/gnome/SessionManager";
+    const INHIBITOR: &str = "org.gnome.SessionManager.Inhibitor";
+    let Some(bus) = super::dbus::session() else { return false };
+    let Ok(list) = bus.call_method(Some(SESSION), OBJECT, Some(SESSION), "GetInhibitors", &()) else { return false };
+    let Ok(paths) = list.body().deserialize::<Vec<OwnedObjectPath>>() else { return false };
+    paths.iter().any(|path| {
+        let query = |method: &str| bus.call_method(Some(SESSION), path.as_str(), Some(INHIBITOR), method, &()).ok();
+        let flags = query("GetFlags").and_then(|msg| msg.body().deserialize::<u32>().ok()).unwrap_or_default();
+        is_video_lock(flags, || query("GetReason").and_then(|msg| msg.body().deserialize::<String>().ok()))
+    })
+}
+
+fn is_video_lock(flags: u32, reason: impl FnOnce() -> Option<String>) -> bool {
+    const IDLE: u32 = 8;
+    flags & IDLE != 0 && reason().is_some_and(|why| why.to_ascii_lowercase().contains("video"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_video_lock;
+
+    #[test]
+    fn windowed_video_keeps_the_display_but_audio_and_unrelated_locks_do_not() {
+        assert!(is_video_lock(8, || Some("Video Wake Lock".into())));
+        assert!(is_video_lock(12, || Some("video-playing".into())));
+        assert!(!is_video_lock(4, || panic!("audio-only inhibitors need no further query")));
+        assert!(!is_video_lock(8, || Some("idle-inhibit".into())));
+        assert!(!is_video_lock(8, || None)); // released while querying
+    }
+}
+
 mod wayland {
     use super::{now, IDLE_SINCE};
     use std::sync::atomic::Ordering;

@@ -6,13 +6,14 @@ use std::ptr::null_mut;
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+#[cfg(not(feature = "microsoft-store"))]
 use windows_sys::Win32::System::Registry::{
     RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ,
 };
 use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetLastInputInfo, RegisterHotKey, UnregisterHotKey, LASTINPUTINFO, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_SPACE,
+    GetLastInputInfo, RegisterHotKey, UnregisterHotKey, LASTINPUTINFO, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, VK_SPACE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetForegroundWindow, GetMessageW, GetWindowRect, GetWindowTextW,
@@ -20,9 +21,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_HOTKEY,
 };
 
+#[cfg(not(feature = "microsoft-store"))]
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 // Distinct from the Kotlin build's "ScreenSaverApp" value so the two
 // registrations never overwrite each other.
+#[cfg(not(feature = "microsoft-store"))]
 const RUN_VALUE: &str = "DwellRs";
 const HOTKEY_ID: i32 = 0x4457;
 
@@ -59,6 +62,18 @@ pub fn idle_millis() -> u64 {
     u64::from(unsafe { GetTickCount() }.wrapping_sub(info.dwTime))
 }
 
+/// A visible video can hold the display awake even in a window. A plain
+/// system request (e.g. audio playback) does not reserve the display.
+pub fn display_requested() -> bool {
+    use windows_sys::Win32::System::Power::{CallNtPowerInformation, SystemExecutionState, ES_DISPLAY_REQUIRED};
+    let mut flags = 0u32;
+    // SystemExecutionState has no input and returns a single ULONG.
+    let status = unsafe {
+        CallNtPowerInformation(SystemExecutionState, std::ptr::null(), 0, (&mut flags as *mut u32).cast(), std::mem::size_of::<u32>() as u32)
+    };
+    status == 0 && flags & ES_DISPLAY_REQUIRED != 0
+}
+
 /// True when the foreground window covers its whole monitor (video, game,
 /// presentation). Fails open: any API error reads as "not fullscreen".
 pub fn foreground_is_fullscreen() -> bool {
@@ -90,30 +105,75 @@ pub fn foreground_is_fullscreen() -> bool {
     }
 }
 
-/// Registers Ctrl+Alt+Space on a dedicated message-loop thread. `on_press`
-/// runs on that thread, so it must hop to the UI thread itself, and so must
-/// `on_registered`, which is told once whether the chord was free.
-pub fn spawn_show_hotkey(on_press: impl Fn() + Send + 'static, on_registered: impl FnOnce(bool) + Send + 'static) {
-    let spawned = std::thread::Builder::new().name("dwell-hotkey".into()).spawn(move || unsafe {
-        // Fails when another instance (or the Kotlin daemon) already owns
-        // the chord; the tray stays as the way in.
-        let registered = RegisterHotKey(null_mut(), HOTKEY_ID, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, u32::from(VK_SPACE)) != 0;
-        on_registered(registered);
-        if !registered {
-            return;
-        }
+/// Each registration owns a message queue. Saving a new key retires the old queue.
+pub fn hotkey_loop(chord: crate::hotkey::Chord, worker: crate::hotkey::Worker) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PeekMessageW, PostThreadMessageW, PM_NOREMOVE, WM_QUIT};
+    let mut modifiers = MOD_NOREPEAT;
+    if chord.ctrl { modifiers |= MOD_CONTROL; }
+    if chord.alt { modifiers |= MOD_ALT; }
+    if chord.shift { modifiers |= MOD_SHIFT; }
+    let key = match chord.key.as_str() {
+        "Space" => u32::from(VK_SPACE),
+        k if k.len() == 1 => u32::from(k.as_bytes()[0]),
+        k => 0x6f + k[1..].parse::<u32>().unwrap(), // VK_F1 through VK_F12
+    };
+    unsafe {
         let mut msg: MSG = std::mem::zeroed();
+        PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE);
+        if RegisterHotKey(null_mut(), HOTKEY_ID, modifiers, key) == 0 { return; }
+        let id = thread_id();
+        worker.on_stop(move || { PostThreadMessageW(id, WM_QUIT, 0, 0); });
+        worker.report(chord.label());
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             if msg.message == WM_HOTKEY && msg.wParam == HOTKEY_ID as usize {
-                on_press();
+                worker.press();
             }
         }
         UnregisterHotKey(null_mut(), HOTKEY_ID);
-    });
-    // Without the thread there is simply no hotkey; the tray still works.
-    drop(spawned);
+    }
 }
 
+// A package can move between versions. Windows registers the opt-in
+// startup task with the package, keeping it in sync on update and removal.
+#[cfg(feature = "microsoft-store")]
+mod packaged_login {
+    use windows::ApplicationModel::{StartupTask, StartupTaskState};
+
+    fn task() -> Option<&'static StartupTask> {
+        static TASK: std::sync::OnceLock<StartupTask> = std::sync::OnceLock::new();
+        if let Some(task) = TASK.get() {
+            return Some(task);
+        }
+        let task = StartupTask::GetAsync(windows::core::h!("DwellStartup")).ok()?.join().ok()?;
+        Some(TASK.get_or_init(|| task))
+    }
+
+    fn enabled(state: StartupTaskState) -> bool {
+        matches!(state, StartupTaskState::Enabled | StartupTaskState::EnabledByPolicy)
+    }
+
+    pub fn start_at_login_enabled() -> bool {
+        task().and_then(|task| task.State().ok()).is_some_and(enabled)
+    }
+
+    pub fn set_start_at_login(on: bool) -> bool {
+        let Some(task) = task() else { return false };
+        if on {
+            task.RequestEnableAsync().and_then(|op| op.join()).is_ok_and(enabled)
+        } else {
+            task.Disable().is_ok() && task.State().is_ok_and(|state| !enabled(state))
+        }
+    }
+
+    pub fn enable_login_for(_exe: &std::path::Path) -> bool {
+        set_start_at_login(true)
+    }
+}
+
+#[cfg(feature = "microsoft-store")]
+pub use packaged_login::{enable_login_for, set_start_at_login, start_at_login_enabled};
+
+#[cfg(not(feature = "microsoft-store"))]
 pub fn start_at_login_enabled() -> bool {
     let (key, value) = (wide(RUN_KEY), wide(RUN_VALUE));
     let status = unsafe {
@@ -122,6 +182,7 @@ pub fn start_at_login_enabled() -> bool {
     status == 0
 }
 
+#[cfg(not(feature = "microsoft-store"))]
 pub fn set_start_at_login(enabled: bool) -> bool {
     let (key, value) = (wide(RUN_KEY), wide(RUN_VALUE));
     if !enabled {
@@ -131,6 +192,12 @@ pub fn set_start_at_login(enabled: bool) -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return false;
     };
+    enable_login_for(&exe)
+}
+
+#[cfg(not(feature = "microsoft-store"))]
+pub fn enable_login_for(exe: &std::path::Path) -> bool {
+    let (key, value) = (wide(RUN_KEY), wide(RUN_VALUE));
     let command = wide(&format!("\"{}\" --daemon", exe.display()));
     let status = unsafe {
         RegSetKeyValueW(
@@ -145,6 +212,34 @@ pub fn set_start_at_login(enabled: bool) -> bool {
     status == 0
 }
 
+pub fn bin_dir() -> Option<std::path::PathBuf> {
+    Some(std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Dwell").join("bin"))
+}
+
+// Windows launches the installed executable directly. The marker keeps
+// uninstall from removing an unrelated file in a custom bin directory.
+pub fn install_launcher(exe: &std::path::Path) -> Result<(), String> {
+    std::fs::write(exe.with_extension("installed"), b"Dwell\n").map_err(|e| e.to_string())
+}
+
+pub fn owns_install(exe: &std::path::Path) -> bool {
+    std::fs::read(exe.with_extension("installed")).is_ok_and(|bytes| bytes == b"Dwell\n")
+}
+
+pub fn remove_launcher(exe: &std::path::Path) -> Result<(), String> {
+    if owns_install(exe) {
+        std::fs::remove_file(exe.with_extension("installed")).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+pub fn can_start_here() -> bool { true }
+pub fn detach(cmd: &mut std::process::Command) { no_console_window(cmd); }
+
+pub fn daemon_status() -> String {
+    if daemon_running() { "running" } else { "stopped" }.into()
+}
+
 /// The face for the big clock digits: `(family, weight, width factor)`.
 /// Impact is part of every Windows.
 pub fn clock_digits() -> (&'static str, i32, f32) {
@@ -152,20 +247,12 @@ pub fn clock_digits() -> (&'static str, i32, f32) {
 }
 
 /// The first start's notification: where Dwell went and how to open it.
-pub fn first_run_notice(hotkey: bool, minutes: u64) -> (&'static str, String) {
-    let way_in = if hotkey { "Press Ctrl+Alt+Space or click the tray icon" } else { "Click the tray icon" };
+pub fn first_run_notice(hotkey: &str, minutes: u64) -> (&'static str, String) {
+    let way_in = if hotkey.is_empty() { "Click the tray icon".into() } else { format!("Press {hotkey} or click the tray icon") };
     (
         "Dwell is running in the tray",
         format!("{way_in} to open the dashboard. It also opens by itself after {minutes} min without mouse or keyboard. Right-click the icon for layouts and settings."),
     )
-}
-
-/// What to say when the hotkey isn't there.
-pub fn hotkey_refused_notice() -> Option<(&'static str, &'static str)> {
-    Some((
-        "Ctrl+Alt+Space is taken",
-        "Another program (an older Dwell, perhaps) holds this shortcut, so it won't open Dwell. Click the tray icon instead, or quit that program and restart Dwell.",
-    ))
 }
 
 /// Windows always reports idle time.
@@ -260,6 +347,23 @@ pub fn focus_own_window(title: &str) {
 fn skip_attach() -> bool {
     cfg!(feature = "test-hooks") && std::env::var_os("DWELL_TEST_FOCUS_NO_ATTACH").is_some()
 }
+
+/// Not on Windows yet: the dashboard covers one monitor and the others stay
+/// as they are.
+pub fn darken_other_screens(_right_click_hides: bool, _on_dismiss: impl Fn() + 'static, open: impl FnOnce() + 'static) {
+    open();
+}
+
+pub fn clear_dark_screens() {}
+
+pub fn watch_screens() {}
+
+/// Windows keeps a notification area; an icon never has to wait for one.
+pub fn tray_host_ready() -> bool {
+    true
+}
+
+pub fn spawn_tray_host_wait(_on_ready: impl FnOnce() + Send + 'static) {}
 
 /// Hides or reveals the window without telling Slint, which would destroy
 /// the native window on hide and pay to rebuild it on every show.
@@ -476,6 +580,42 @@ pub fn cap_own_window_size(title: &str) {
     }
 }
 
+/// Use raw panel density here. The user's desktop scaling preference
+/// affects widget sizing separately.
+pub fn monitor_inches(title: &str) -> Option<f32> {
+    let hwnd = own_window(title);
+    if hwnd.is_null() {
+        return None;
+    }
+    diagonal(unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) })
+}
+
+#[cfg(feature = "microsoft-store")]
+pub fn initial_monitor_inches() -> Option<f32> {
+    use windows_sys::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let mut point = windows_sys::Win32::Foundation::POINT::default();
+    unsafe {
+        GetCursorPos(&mut point);
+        diagonal(MonitorFromPoint(point, MONITOR_DEFAULTTOPRIMARY))
+    }
+}
+
+fn diagonal(monitor: windows_sys::Win32::Graphics::Gdi::HMONITOR) -> Option<f32> {
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_RAW_DPI};
+    unsafe {
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        let (mut x, mut y) = (0, 0);
+        if monitor.is_null() || GetMonitorInfoW(monitor, &mut info) == 0
+            || GetDpiForMonitor(monitor, MDT_RAW_DPI, &mut x, &mut y) != 0 || x == 0 || y == 0 {
+            return None;
+        }
+        let r = info.rcMonitor;
+        Some(((r.right - r.left) as f32 / x as f32).hypot((r.bottom - r.top) as f32 / y as f32))
+    }
+}
+
 /// Windows display scale (1.0 = 100%) of the monitor holding this process's
 /// window titled `title`.
 pub fn window_display_scale(title: &str) -> Option<f32> {
@@ -497,6 +637,8 @@ pub fn window_display_scale(title: &str) -> Option<f32> {
 // Session-local names: each signed-in user gets their own daemon.
 const INSTANCE_MUTEX: &str = "Local\\DwellRs.Instance";
 const SHOW_EVENT: &str = "Local\\DwellRs.Show";
+const CONFIG_EVENT: &str = "Local\\DwellRs.Config";
+const QUIT_EVENT: &str = "Local\\DwellRs.Quit";
 const UPDATE_EVENT: &str = "Local\\DwellRs.Update";
 
 /// The name as this build uses it. An end-to-end test daemon gets names of
@@ -577,6 +719,34 @@ fn spawn_listener(name: &str, thread: &str, on_signal: impl Fn() + Send + 'stati
         on_signal();
     });
     drop(spawned);
+}
+
+pub fn control_ready() -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenEventW, SYNCHRONIZATION_SYNCHRONIZE};
+    let name = instance_name(CONFIG_EVENT);
+    unsafe {
+        let event = OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr());
+        if event.is_null() { return false; }
+        CloseHandle(event);
+        true
+    }
+}
+
+pub fn spawn_control_listeners(config: impl Fn() + Send + 'static, quit: impl Fn() + Send + 'static) {
+    spawn_listener(QUIT_EVENT, "dwell-quit", quit);
+    spawn_listener(CONFIG_EVENT, "dwell-config", config);
+}
+
+pub fn request_quit() -> Result<(), String> {
+    signal(QUIT_EVENT);
+    Ok(())
+}
+
+pub fn signal_config() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
+    unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    signal(CONFIG_EVENT);
 }
 
 /// `dwell update install` left a verified update for the running daemon.
@@ -907,8 +1077,8 @@ fn copy_wide(target: &mut [u16], text: &str) {
 
 /// The About box doubles as "where is everything": the way in and the
 /// settings file, for someone who has lost track of both.
-pub fn show_about(settings_path: &std::path::Path, hotkey: bool) {
-    let way_in = if hotkey { "Ctrl+Alt+Space, or click the tray icon" } else { "click the tray icon (Ctrl+Alt+Space is taken by another program)" };
+pub fn show_about(settings_path: &std::path::Path, hotkey: &str) {
+    let way_in = if hotkey.is_empty() { "click the tray icon".into() } else { format!("{hotkey}, or click the tray icon") };
     let text = wide(&format!(
         "Dwell — a calm dashboard for the screensaver hour.\n\nVersion: {}\nLicense: MIT\n\nOpen the dashboard: {way_in}.\nKeys on the dashboard: F1.\nSettings: {}",
         crate::update::version::current(),

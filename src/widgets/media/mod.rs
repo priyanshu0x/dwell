@@ -9,14 +9,19 @@
 //!   confirmed it.
 //!
 //! While no tile is on screen (dashboard hidden, or a layout without this
-//! widget) nothing is read: the worker sleeps until the next show.
+//! widget) only active playback schedules need to read player state.
 
 #[cfg(feature = "test-hooks")]
 mod fake;
 mod model;
+mod timers;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod mpris;
 mod source;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod system_audio;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod thumbnail;
 #[cfg(windows)]
 mod windows;
 
@@ -49,6 +54,9 @@ const ACT_MUTE: i32 = 4;
 const ACT_SWITCH: i32 = 5;
 
 pub struct Media {
+    target: Rc<RefCell<Option<source::Player>>>,
+    sender: Rc<RefCell<Option<std::sync::mpsc::Sender<Msg>>>>,
+    schedule: timers::Schedule,
     actions: Rc<RefCell<Vec<Action>>>,
     /// Started by the first tile that shows, so a process that never shows
     /// one (the settings window, a layout without it) opens nothing.
@@ -61,16 +69,20 @@ pub struct Media {
     active: bool,
     /// `update` ran since the last beat: a tile is on screen.
     touched: bool,
-    /// The player whose volume the worker watches.
-    watched: Option<String>,
     settle: i32,
     /// The cover the window holds, so the pixels are handed over once.
     shown_cover: Option<u64>,
+    dynamic: bool,
+    preview: Option<String>,
+    toggle_preview: Rc<std::cell::Cell<bool>>,
 }
 
 impl Media {
     pub fn new() -> Media {
         Media {
+            target: Rc::default(),
+            sender: Rc::default(),
+            schedule: timers::Schedule::default(),
             actions: Rc::default(),
             driver: None,
             model: Model::default(),
@@ -79,9 +91,11 @@ impl Media {
             generation: 0,
             active: false,
             touched: false,
-            watched: None,
             settle: 0,
             shown_cover: None,
+            dynamic: true,
+            preview: None,
+            toggle_preview: Rc::default(),
         }
     }
 }
@@ -124,6 +138,54 @@ fn volume_changes_while_the_pointer_is_still_down() {
     ui.hide().unwrap();
 }
 
+#[test]
+fn live_help_requires_one_continuous_hover_over_the_switch() {
+    use slint::platform::{update_timers_and_animations, WindowEvent};
+    use slint_interpreter::{Compiler, Value};
+    let screen = crate::custom::slint_rt::Headless::install().unwrap();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/widgets/media.slint");
+    let mut source = std::fs::read_to_string(&path).unwrap();
+    source.push_str(r#"
+        export component HoverTest inherits Window {
+            width: 500px; height: 200px;
+            out property <bool> revealed: toggle.show;
+            out property <bool> explaining: toggle.explaining;
+            tile := TouchArea {
+                x: 0px; width: 450px;
+                toggle := LiveSwitch { x: 10px; y: 140px; show: tile.has-hover; help-room: 330px; }
+            }
+        }
+    "#);
+    let result = spin_on::spin_on(Compiler::default().build_from_source(source, path));
+    let ui = result.component("HoverTest").unwrap_or_else(|| panic!("{:?}", result.diagnostics().collect::<Vec<_>>())).create().unwrap();
+    ui.show().unwrap();
+    screen.settle(500.0, 200.0, 1.0);
+    let hover = |x| {
+        ui.window().dispatch_event(WindowEvent::PointerMoved { position: slint::LogicalPosition::new(x, 155.0) });
+        update_timers_and_animations();
+    };
+    let wait = |ms| {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+        update_timers_and_animations();
+    };
+    let shown = |name| matches!(ui.get_property(name).unwrap(), Value::Bool(true));
+    hover(300.0);
+    assert!(shown("revealed") && !shown("explaining"));
+    hover(50.0);
+    wait(600);
+    hover(300.0);
+    hover(50.0);
+    wait(600);
+    assert!(!shown("explaining"));
+    wait(500);
+    assert!(shown("explaining"));
+    hover(300.0);
+    assert!(!shown("explaining") && shown("revealed"));
+    hover(490.0);
+    assert!(!shown("revealed"));
+    ui.hide().unwrap();
+}
+
 impl Widget for Media {
     fn spec(&self) -> &'static WidgetSpec {
         &SPEC
@@ -147,6 +209,43 @@ impl Widget for Media {
                 _ => return,
             });
         });
+        let toggle = self.toggle_preview.clone();
+        let wake = wake.clone();
+        view.on_toggle_preview(move || {
+            toggle.set(!toggle.get());
+            wake.wake();
+        });
+        let selected = self.target.clone();
+        let editing = Rc::new(RefCell::new(None));
+        let capture = editing.clone();
+        view.on_begin_schedule(move || *capture.borrow_mut() = selected.borrow().clone());
+        let sender = self.sender.clone();
+        view.on_time_seconds(|text| timers::seconds(&text, false).and_then(|s| i32::try_from(s).ok()).unwrap_or(-1));
+        view.on_range_error(|first, last, length| {
+            timers::repeat_range(&first, &last, length).err().unwrap_or_default().into()
+        });
+        let clip_sender = sender.clone();
+        let clip_target = editing.clone();
+        view.on_listen(move |which, first, last| {
+            let request = if which == 0 {
+                None
+            } else {
+                let Ok(timers::Change::Repeat(Some(range))) = timers::change(clip_target.borrow().as_ref(), true, false, &first, &last, false, Instant::now()) else { return };
+                Some((range, which == 2))
+            };
+            if let Some(tx) = clip_sender.borrow().as_ref() { let _ = tx.send(Msg::Listen(request)); }
+        });
+        view.on_configure(move |repeat, clear, first, last, all| {
+            let change = match timers::change(editing.borrow().as_ref(), repeat, clear, &first, &last, all, Instant::now()) {
+                Ok(change) => change,
+                Err(message) => return message.into(),
+            };
+            if sender.borrow().as_ref().is_some_and(|tx| tx.send(Msg::Schedule(change)).is_ok()) {
+                "".into()
+            } else {
+                "The media player is unavailable.".into()
+            }
+        });
         let seek = push.clone();
         view.on_seek(move |place| seek(Action::Seek(place)));
         view.on_set_volume(move |level| push(Action::Volume(level)));
@@ -155,6 +254,7 @@ impl Widget for Media {
     fn background(&mut self, _env: &Env, beat: &Beat, _out: &mut Outbox) {
         // `update` runs every second while a tile is on screen, after this.
         if self.active && (!beat.dashboard_visible || !self.touched) {
+            self.preview = None;
             self.active = false;
             if let Some(driver) = &self.driver {
                 driver.send(Msg::Active(false));
@@ -165,8 +265,19 @@ impl Widget for Media {
 
     fn update(&mut self, env: &Env, _tiles: &[TileUse], force: bool) {
         self.touched = true;
+        let preference = env.data_dir.join("media-preview.json");
+        if self.driver.is_none() && env.persist {
+            self.dynamic = std::fs::read_to_string(&preference).map_or(true, |s| s.trim() != "false");
+        }
+        if self.toggle_preview.replace(false) {
+            self.dynamic = !self.dynamic;
+            if env.persist && crate::settings::store::write_atomic(&preference, &self.dynamic.to_string()).is_err() {
+                self.model.fail("Could not save the thumbnail preference.".into(), Instant::now());
+            }
+        }
         let driver = self.driver.get_or_insert_with(|| Driver::start(env.wake.clone()));
         if !self.active {
+            *self.sender.borrow_mut() = Some(driver.tx.clone());
             self.active = true;
             driver.send(Msg::Active(true));
         }
@@ -179,6 +290,7 @@ impl Widget for Media {
                 self.generation = shared.generation;
                 self.snapshot = shared.snapshot.clone();
                 self.volume = shared.volume;
+                self.schedule = shared.schedule.clone();
             }
             std::mem::take(&mut shared.failures)
         };
@@ -199,6 +311,31 @@ impl Widget for Media {
     fn render(&mut self, ui: &Dashboard, _env: &Env, _tiles: &[TileUse], full: bool) {
         let view = self.model.view(&self.snapshot, self.volume, Instant::now());
         let out = ui.global::<MediaView>();
+        let target = self.snapshot.players.get(view.player_index as usize);
+        if out.get_editing() && !self.target.borrow().as_ref().zip(target).is_some_and(|(old, current)| {
+            current.can_seek && old.key == current.key && old.title == current.title && old.artist == current.artist
+                && old.timeline.map(|t| t.length as i32) == current.timeline.map(|t| t.length as i32)
+        }) {
+            out.invoke_cancel_loop();
+        }
+        *self.target.borrow_mut() = target.cloned();
+        out.set_local_video(target.is_some_and(|p| p.local_video));
+        out.set_dynamic_preview(self.dynamic);
+        let preview = target.filter(|p| self.dynamic && p.local_video).map(|p| &p.key);
+        if self.preview.as_ref() != preview {
+            self.preview = preview.cloned();
+            if let Some(driver) = &self.driver {
+                driver.send(Msg::Preview(self.preview.clone()));
+            }
+        }
+        out.set_player_name(target.map_or("", |p| p.app.as_str()).into());
+        let range = self.schedule.repeat.as_ref();
+        out.set_listening(self.schedule.listening());
+        out.set_repeat_here(range.is_some_and(|r| target.is_some_and(|p| p.key == r.key)));
+        out.set_repeat_start(range.map_or_else(String::new, |r| model::clock(r.start.into())).into());
+        out.set_repeat_end(range.map_or_else(String::new, |r| model::clock(r.end.into())).into());
+        out.set_countdown(self.schedule.countdown(Instant::now()).into());
+        out.set_sleep_target(self.schedule.sleep.as_ref().map_or("", |s| s.label.as_str()).into());
         out.set_state(view.state);
         out.set_subtitle(view.subtitle.into());
         out.set_empty_title(view.empty_title.into());
@@ -207,6 +344,7 @@ impl Widget for Media {
         out.set_who(view.who.into());
         out.set_album(view.album.into());
         out.set_playing(view.playing);
+        out.set_stream_only(view.stream_only);
         out.set_can_previous(view.can_previous);
         out.set_can_next(view.can_next);
         out.set_can_toggle(view.can_toggle);
@@ -230,12 +368,6 @@ impl Widget for Media {
             out.set_art(view.cover.map_or_else(Image::default, |cover| {
                 Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&cover.rgba, cover.width, cover.height))
             }));
-        }
-        if view.key != self.watched {
-            self.watched = view.key;
-            if let Some(driver) = &self.driver {
-                driver.send(Msg::Watch(self.watched.clone()));
-            }
         }
     }
 }

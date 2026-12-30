@@ -34,11 +34,27 @@ icons by the clock in the taskbar) and opens the dashboard by itself when
 you have not touched the mouse or keyboard for a while. Press `Esc` and it
 gets out of the way.
 
-Dwell runs on Windows (it is developed and tested on Windows 11) and on
-Linux ([Dwell on Linux](#dwell-on-linux) lists what is different there). It
-is one file, `dwell.exe`; there is no installer.
+Dwell runs on Windows and [Linux](#dwell-on-linux). The Windows build comes
+as a standalone executable or a Microsoft Store package. Dwell leaves
+Windows screen locking in place. Anyone nearby can read a visible
+dashboard, so choose your widgets accordingly.
 
 ## Getting started
+
+### Microsoft Store edition
+
+Launch **Dwell Interactive Screensaver** from Start to open the dashboard.
+Press `Esc` to hide it. Use the tray icon or `Ctrl+Alt+Space` to bring it
+back. Right-click the tray icon to turn on **Start at login** or quit.
+If Windows has disabled startup for Dwell, open **Settings → Apps →
+Startup** in Windows to change it.
+
+A fresh installation starts on **Desk** when the display reports at least
+20 inches and **Sidecar** on smaller or unidentified displays. To select
+Desk yourself, press `S` and open **Layout**. The [desktop styles](#desktop-monitors)
+are in **General**. Existing and imported settings take priority.
+
+### Standalone Windows build
 
 1. Put `dwell.exe` in a folder of your own, for example
    `%LOCALAPPDATA%\Programs\Dwell` (paste that into the Explorer address
@@ -62,8 +78,9 @@ page.
 Double-clicking `dwell.exe` again while it runs opens the dashboard; it never
 starts a second copy.
 
-**What next.** Out of the box the dashboard shows the clock only. Three
-quick things make it yours (each is explained below):
+### Personalize the dashboard
+
+Start with your city, tasks and calendar.
 
 - your city, for the weather: [Time and weather](#time-and-weather);
 - your tasks, from Todoist or a list kept on this PC: [Todos](#todos);
@@ -122,30 +139,35 @@ settings file and widgets made by others. This guide is written with
 Windows names; this section says what is different. Everything else in the
 guide applies as written, with `dwell` for `dwell.exe`.
 
-**Installing.** There is no signed Linux download yet, so for now Dwell is
-built from its source (the README's *Build and run*; it needs only Rust
-and a C compiler, no development packages). Then:
+**Installing.** Install Rust and a C compiler, then run this once from the
+root of the Rust checkout.
 
-1. Put the `dwell` file in a folder of your own, for example
-   `~/.local/bin`. A folder you own matters: Dwell replaces its own file
-   when it updates.
-2. Start it: run `dwell` from your launcher or a terminal. It goes to the
-   tray; the first time, a notification says so.
-3. Open the dashboard: click the tray icon, or run `dwell --show`. `Esc`
-   hides it.
-4. To start Dwell when you log in: right-click the tray icon and tick
-   **Start at login**. (It writes `~/.config/autostart/dwell.desktop`; you
-   can also make that file yourself, or delete it to undo.)
+```sh
+cargo setup
+```
+
+This builds the release, installs the app and launcher for your user, enables
+**Start at login** and starts Dwell in the background. A running Rust copy
+quits and saves its state before the new one takes over. No administrator
+access is needed. With no graphical session the app starts at the next login.
+
+The executable goes in `~/.local/bin` by default. If that directory is not
+on your `PATH`, use `~/.local/bin/dwell` or add the directory to `PATH`.
+The launcher opens the dashboard. The login entry in
+`~/.config/autostart/dwell.desktop` starts it quietly. You can toggle this
+in the tray. Dwell respects `DWELL_BIN_DIR`, `XDG_CONFIG_HOME` and
+`XDG_DATA_HOME`.
 
 **What is different from Windows**
 
 | | On Linux |
 |---|---|
-| The key that opens the dashboard from any app | `Ctrl+Alt+Space` on X11. On Wayland no program may listen for a key from other apps, so there is none: open your desktop's keyboard settings, add a custom shortcut and give it the command `dwell --show`. |
-| The tray icon | Shown by KDE Plasma, Xfce, Cinnamon, MATE, Budgie, LXQt and bars such as Waybar. GNOME has no tray of its own: install the "AppIndicator and KStatusNotifierItem Support" extension (Ubuntu comes with it). Without a tray Dwell still works: `dwell --show` opens the dashboard, and `S` on the dashboard opens the settings. |
+| The key that opens the dashboard from any app | `Ctrl+Alt+Space` on X11. On Wayland, Dwell requests the shortcut through the desktop portal. Confirm the binding if prompted. If the portal is unavailable, assign `dwell show` in your desktop keyboard settings. |
+| The tray icon | Shown by KDE Plasma, Xfce, Cinnamon, MATE, Budgie, LXQt and bars such as Waybar. GNOME has no tray of its own: install the "AppIndicator and KStatusNotifierItem Support" extension (Ubuntu comes with it). Ubuntu AppIndicators uses double-click to open Dwell and single-click for the menu. Without a tray Dwell still works: `dwell --show` opens the dashboard, and `S` on the dashboard opens the settings. |
 | Opening by itself when you are away | Works on X11, and on Wayland with KDE Plasma, GNOME, Sway, Hyprland, COSMIC and other desktops that report idle time. On a desktop that doesn't, Dwell says so once ("Dwell can't see idle time here") and opens only when you ask. **About Dwell** in the tray menu shows which it is. |
-| Staying away while a video or game is fullscreen | On X11, as on Windows. On Wayland Dwell can't see other apps' windows; it relies on the player asking the desktop not to go idle, which browsers and video players do while they play. On GNOME before version 48 that doesn't reach Dwell, so it may open over a video you are watching without touching anything; press `Esc`, or set a longer idle time in the settings. |
+| Staying away during videos and games | On X11 Dwell checks for a full-screen window. Wayland uses the desktop's idle inhibitors. Dwell also checks for video requests on GNOME, including an active browser tab playing video in a window. |
 | Which screen the dashboard covers | The desktop decides (usually the screen you are using). On Windows it is the screen the mouse is on. |
+| Several screens | The dashboard is on one; the others go plain dark until it closes. `Esc` or a right click there closes it too. |
 | Other apps in front | An app you switch to comes in front, as on Windows. The dashboard hides itself after a minute behind another app only when there is one screen. |
 | Secrets (Todoist token, calendar link) | In your desktop's keyring (GNOME Keyring, KWallet, KeePassXC: anything that offers the "Secret Service"), under names like `Dwell:todos.apiToken`. If no keyring is running, Dwell says so and does not save the secret; it never writes one into a file by itself. |
 | Where your data lives | `~/.config/dwell` (or `$XDG_CONFIG_HOME/dwell`), with the same files as in [Where your data lives](#where-your-data-lives). |
@@ -184,6 +206,58 @@ hides itself (it stays when it is on a screen of its own, or while its
 settings, the layout strip or the grid editor are open). When you have been away long enough, it comes to the
 front again like any other time.
 
+### Take a break from automatic opening
+
+Choose **Idle** in the top right. On the wide dashboard, move the pointer
+to the very top or bottom edge to reveal it beside the lighting switch.
+
+- Pick an idle delay of 1, 2, 5, 10, 15 or 30 minutes for the next hour.
+- **Snooze and hide** pauses automatic openings for 15 minutes to 2 hours.
+  You can still open Dwell manually.
+- Both choices hide the dashboard immediately. Choose **Use normal delay**
+  to return to your saved setting at any time. Restarting Dwell also resets
+  temporary choices.
+
+If you dismiss an automatic opening within three seconds, Dwell doubles
+the delay for the next opening. A one-minute delay becomes two minutes,
+then four, up to 30 minutes. The extra delay resets after an hour or when
+you leave an automatic opening up for more than three seconds before
+dismissing it. Manual openings, explicit temporary choices and normal
+delays of 30 minutes or longer are exempt. **Open after** in Settings
+still controls your usual delay.
+
+### Command line
+
+For a fresh checkout use `cargo setup`. To run any command before
+installation, use `cargo dwell <command>` or `./scripts/dwell <command>`
+from the checkout. On Windows the compatibility launcher is
+`scripts\\dwell.cmd`. Both launchers use Rust.
+
+| Command | What it does |
+|---|---|
+| `dwell show` | Open the dashboard now. Start the app if needed. |
+| `dwell config` | Open Settings in the running dashboard, starting Dwell if needed. |
+| `dwell start`, `dwell stop`, `dwell restart` | Control the background app in this session. Stopping saves widget state. |
+| `dwell status` | Show the daemon and login state, executable and settings paths. On Linux it also shows the supervisor PID and running version when available. |
+| `dwell dev [layout]` | Try a layout in a separate resizable window without saving changes. |
+| `dwell build` | Compile the release in the source checkout. |
+| `dwell install` | Install or refresh the app without changing the login preference. Restart it if it was running. |
+| `dwell autostart on`, `dwell autostart off` | Change what happens at the next login. The running app stays as it is. |
+| `dwell uninstall` | Stop the app, disable login startup and remove the installed files. Keep settings, tasks and other widget data. |
+| `dwell daemon` | Run quietly in the foreground for session managers. |
+| `dwell version`, `dwell help` | Show build information or the command list. |
+
+The installed `build` and `install` commands use the checkout
+that produced the binary. Run `cargo setup` in a different checkout to
+switch sources. `dwell update install` handles published releases.
+`--daemon`, `--show` and `--dev` still work. Use `dwell show --debug`
+to keep a newly started app attached to the terminal.
+
+**Older launchers** still work. `dwell register` performs the same setup
+as `cargo setup`. `dwell unregister` combines `dwell stop` and
+`dwell autostart off` and keeps the installed command. The old
+`dwell autostart` invocation with no argument still runs the daemon.
+
 ### Keys
 
 | Key | What it does |
@@ -199,7 +273,7 @@ front again like any other time.
 | `Ctrl+X` or `Ctrl+Q` | Hide the dashboard |
 | `F1` or `?` | Show or hide the list of keys |
 | Right mouse button (on the background) | Hide the dashboard (turn off with `rightClickHides`) |
-| `Ctrl+Alt+Space` | Open the dashboard from anywhere |
+| `Ctrl+Alt+Space` | Open the dashboard from anywhere. Change this in **Settings → General → Show shortcut**. |
 
 Everything also works with the mouse alone; keys are shortcuts.
 
@@ -211,6 +285,29 @@ that is ready (with an **UPDATE** button). **OK** dismisses it.
 
 An amber banner at the top means your settings file has a mistake; see
 [When settings.json has a mistake](#when-settingsjson-has-a-mistake).
+
+### Desktop monitors
+
+On displays reporting a diagonal of **20 inches or more**, Dwell aligns
+the rows of a dashboard with **Time + Weather** (Sidecar) above **Now
+Playing** (Card) on the left and **Todos** (List) above **Pomodoro** on
+the right. The [example layout](../examples/desktop/settings.json) shows
+the arrangement. Your layout can have any name.
+
+Press `S` and open **General → Desktop style**. Choose **Classic** for the
+original dark dashboard. **Playful · Auto** shows the illustrated woodland
+by day from 06:00 until 18:00 local time and by night otherwise. Select
+**Playful · Day** or **Playful · Night** to keep one look at all hours.
+
+Move the pointer to the very top or bottom of the screen to reveal
+**Layouts**, **Edit** and **Settings**. In Playful, the **Day** or **Night**
+button saves that scene for future openings and restarts. To follow the
+time of day again, select **Playful · Auto** under **Settings → General →
+Desktop style**. Hover over a tile to reveal its header actions.
+Playback and timer controls stay visible.
+
+The editor keeps your saved grid. Other layouts, smaller displays and
+monitors with no reported diagonal keep their usual presentation.
 
 ### Small screens
 
@@ -265,6 +362,7 @@ the keyboard).
 |---|---|---|
 | **GENERAL** | **Open after** | Minutes without mouse or keyboard before the dashboard opens by itself: 0.5 to 240. |
 | | **Start at login** | Start Dwell when you log in to Windows. |
+| | **Desktop style** | Choose Classic or an illustrated day or night scene for the [four-tile dashboard](#desktop-monitors). |
 | | **Open settings.json**, **Open the guide** | The settings file, for everything that is not on the screen (see below), and this guide. |
 | **WIDGETS** | Time and weather: **City** | Your city, for the weather. Dwell looks the name up when you save and tells you if it finds no such place. Empty: a clock without weather. |
 | | **Units**, **24-hour clock**, **Seconds**, **Date** | °C and km/h, or °F and mph; how the clock reads. |
@@ -342,16 +440,17 @@ Settings marked "(on the screen)" can be changed on the settings screen too.
 | `clock.date` | `true` | Show the date under the time. |
 | `idle.timeoutSeconds` | `300` | Seconds without input before the dashboard opens by itself: 30 to 14400 (4 hours). On the screen as **Open after**, in minutes. |
 | `idle.suppressWhenFullscreen` | `true` | Don't open over a full-screen app, and hold back chimes and notifications while one is in front. |
-| `trayIcon` | `true` | Show the tray icon. Without it, `Ctrl+Alt+Space` is the only way in, and notifications can't show. |
+| `showShortcut` | `Ctrl+Alt+Space` | The preferred global shortcut. Use an empty string to disable it while the tray is enabled. |
+| `trayIcon` | `true` | Show the tray icon. Keep a working shortcut or launcher if you hide it. |
 | `rightClickHides` | `true` | A right click on the dashboard hides it. |
+| `desktopStyle` | `"classic"` | Also accepts `"playful"` (automatic), `"playfulDay"` or `"playfulNight"`. See [Desktop monitors](#desktop-monitors). |
 | `activeLayout` | `"sidecar"` | The layout last chosen by hand (on the screen). Dwell updates it when you switch. |
 | `layouts`, `schedule` | none | Your own layouts and time rules: [Layouts](#layouts), [Schedules](#schedules). |
 | `widgets` | none | Options per widget, under the widget's name: see each widget below. |
 | `updates` | | [Updates](#updates). |
 | `customWidgets` | | Where widgets made by others are kept and which you allowed to run: [Widgets made by others](#widgets-made-by-others). |
 
-`theme` exists but only `"dark"` is available. Settings Dwell doesn't know are
-ignored and kept.
+The separate `theme` field stays `"dark"`. Dwell keeps settings it doesn't recognise.
 
 ### When settings.json has a mistake
 
@@ -728,22 +827,85 @@ tile.
   right now; you can still press it.
 - **Drag the bar** to move within the track; the time on the left shows
   where you would land. Live streams have no bar.
-- **The volume is the PC's volume**, the same one as the speaker icon in the
-  taskbar, for whatever device is playing sound now. The speaker button
-  mutes and unmutes it; dragging the slider also unmutes. A change made
-  elsewhere (the keyboard's volume keys) shows on the tile within a second.
+- **Drag the volume slider** to change system volume as you move. On
+  Linux and Windows this affects every app using your default speakers
+  or headphones. The speaker button toggles mute. Moving the slider
+  also unmutes. Changes from the keyboard show within a second.
 - **More than one player:** a **PLAYER 1/2** button appears at the top
-  right. Press it to move to the next player; the tile and all its buttons
-  then belong to that one. The header says which app it is.
+  right. Press it to switch the track and playback controls to that app.
+  Volume and mute continue to follow the system output.
 - **Nothing playing:** the tile says so and waits.
 
-There is nothing to set. While the dashboard is hidden the tile does no
-work at all.
+Hover over **Now playing** to see playback tools. Active icons stay visible.
 
-**On Linux** the tile shows players that speak MPRIS, which is nearly all
-of them (Spotify, VLC, mpv with its MPRIS plugin, Rhythmbox, Firefox,
-Chromium). The volume slider there is the *player's* own volume, not the
-PC's, and it is missing for players that don't offer one (most browsers).
+- **Repeat a section** by holding Shift and dragging across the playback
+  bar in either direction. Release to start the loop. Drag the green start
+  or orange end handle to adjust it. A normal drag elsewhere still seeks.
+  For a preview first, click the looping arrows. Drag the handles directly
+  on the playback bar or waveform. In strip mode a bar appears in the
+  tile while editing. Use **−1s** and **+1s** for fine adjustments.
+  The left preview button plays the first two seconds and the right one
+  plays the last two. Click **Repeat** or **Apply** to confirm, or press
+  **Esc** to discard the changes. Shorter selections play only their
+  selected duration. Dwell uses the player itself, then returns to your
+  previous position and pause state. Click **Stop** to return early.
+  For precise times, enter seconds, `m:ss` or `h:mm:ss`.
+  For example, `1:20` to `1:45` repeats 25 seconds.
+  The player jumps to Start and keeps its current play or
+  pause state. Choose **Stop repeat** to clear it. Changing tracks clears
+  the loop. Players must support seeking and report a duration.
+- **Sleep timer** uses the moon. Choose 5, 15, 30, 45, 60 or 90 minutes,
+  or enter minutes, `m:ss` or `h:mm:ss` up to 24 hours. Choose the named
+  player or **All players**. At expiry Dwell pauses playing sessions with
+  transport controls and clears any loop on those players. Open the moon
+  again to change or cancel the timer.
+
+One repeat and one sleep timer can run together. Both continue while
+Dwell is hidden and clear when Dwell quits. Timing depends on how quickly
+the player reports its position and responds to seek commands.
+
+**On Linux** Dwell uses MPRIS for track details and playback controls
+in apps such as Spotify, VLC, Rhythmbox, Firefox and Chromium. Volume
+and mute use the current system output through PulseAudio or PipeWire's
+PulseAudio service. If that service is unavailable, the slider hides
+and MPRIS playback controls still work.
+
+**Local files in Linux players** can have a duration and playback controls but
+no title or artwork. Dwell uses the filename for a missing title when
+the player shares a local file address. If a seekable track has a duration
+but no address or artwork, Dwell checks the player's open files
+through Linux `/proc`. It uses a single identifiable media file and skips
+ambiguous matches. A supplied title and artist are preserved. For missing artwork, it can use a
+desktop thumbnail or ask a locally installed FFmpeg to read a video
+frame or embedded cover. The file and generated picture stay on your PC.
+
+**Live video thumbnails on Linux.** Hover anywhere on **Now playing**
+to reveal the **Live** switch on a local video thumbnail. Hover over
+the switch for one second for help. Click the switch to turn live frames
+on or off. Dwell remembers
+this choice across videos and restarts. Live mode starts enabled. With
+FFmpeg available, it samples the selected video at its playback position
+every five seconds while the tile is visible and playback is advancing.
+Seeking can refresh the frame sooner. If decoding takes over a second,
+Dwell uses nearby keyframes for that video. Pausing keeps the last frame.
+For blank or nearly solid video frames, Dwell tries nearby frames and
+keeps the last good preview if those are blank too.
+Still mode uses the regular artwork or a single thumbnail. Browser
+streams and music artwork are unchanged.
+
+**Using mpv without a plugin?** Dwell can read the track title and
+playback state from the audio stream. It also recognizes streams
+identified as music or video by other players. When only the stream
+is available, use the player for play, pause and seeking. System
+volume and mute still work in Dwell. An mpv MPRIS plugin can provide
+the additional playback controls.
+
+With several players open, Dwell follows the one it last saw start
+playing. Choosing **PLAYER** pins that player until its session ends.
+If a Snap browser such as Vivaldi doesn't appear, run `dwell restart`
+from a regular desktop terminal. A browser can report a title and time
+while keeping its cover in a private temporary folder. In that case
+Dwell shows a music note.
 
 ## Widgets made by others
 
@@ -796,11 +958,14 @@ Writing your own widgets: [custom-widgets.md](custom-widgets.md).
 
 ## Where your data lives
 
-Everything is in one folder, `%APPDATA%\Dwell` (paste that into the Explorer
-address bar), plus secrets in Windows Credential Manager. Nothing is sent
-anywhere except the requests each widget needs (the weather service,
-Todoist, your calendar's server, GitHub for updates, and the sites a widget
-made by others names).
+On Windows the standalone app uses `%APPDATA%\Dwell`. The Microsoft
+Store edition uses
+`%LOCALAPPDATA%\Packages\NxtBigByte.DwellInteractiveScreensaver_ch8dssadybbm6\LocalState\Dwell`.
+Open **Settings → General → Open settings.json** to find your active file.
+If you want to keep local tasks and layouts, back up the folder before
+removing a Store installation. Windows Credential Manager holds secrets
+separately. Read the [privacy policy](../PRIVACY.md) for the data Dwell
+uses and the services each widget contacts.
 
 | File | What it is |
 |---|---|
@@ -824,7 +989,11 @@ the entries that start with `Dwell:`.
 
 ## Updates
 
-Dwell updates itself; there is nothing to click. It looks for a new version
+**Microsoft Store edition.** Open **Settings → Updates → Open Microsoft
+Store** to review updates. The Store handles downloads and installation.
+The GitHub update settings below apply to standalone installations.
+
+**Standalone builds.** Dwell looks for a new version
 a few minutes after it starts and then about every six hours (only when the
 PC is online and not on a metered connection). When there is one, Dwell
 downloads it, checks that it really comes from Dwell's author (every release
@@ -902,16 +1071,37 @@ the tray. Look for its icon by the clock (it may be behind the ^ arrow) and
 click it, or press `Ctrl+Alt+Space`. Running `dwell.exe` again also opens
 the dashboard.
 
-**`Ctrl+Alt+Space` does nothing.** Another program holds that shortcut
-(often the old Dwell app; see [Moving from the old Dwell app](#moving-from-the-old-dwell-app)).
-Dwell tells you once with a notification, and the tray menu then reads
-"Show now" without the shortcut. Click the tray icon instead, or quit the
-other program and restart Dwell. The shortcut can't be changed yet.
+**The shortcut does nothing.** Check the tray's **Show now** label for
+the active combination. If no key appears, open **Settings → General →
+Show shortcut**. Type a combination such as `Ctrl+Shift+D` and save. Use
+Ctrl, Alt or both, optionally Shift, plus a letter, digit, Space or F1–F12.
+Clear the field to disable it. A global shortcut can take precedence over
+another app's shortcuts.
+
+On GNOME, Dwell checks the app, custom and desktop shortcuts it can read
+when Settings opens. An amber warning appears under **Show shortcut** as
+you type if another binding matches. The warning is advisory. Shortcuts
+private to an app may be invisible to GNOME.
+
+On a fresh GNOME Wayland installation, if the requested combination
+already belongs to another app, Dwell offers **Replace** or **Keep existing**
+once after desktop approval. Replace removes only that combination from
+the older app. It preserves other keys and leaves system shortcuts and
+custom commands alone. An upgrade or a later change in Settings does
+not trigger replacement. This integration uses the system Python 3
+and PyGObject, with Zenity for the confirmation.
+
+Wayland desktops control the final binding and may ask for approval.
+The active combination can differ from the one you typed. If necessary,
+open the dashboard with `dwell show`.
 
 **The dashboard never opens by itself.** It waits for 5 minutes (or your
 `idle.timeoutSeconds`) without mouse or keyboard input, and not while a
 full-screen app is in front (set `idle.suppressWhenFullscreen` to `false` to
-change that). Anything that moves the mouse or presses keys for you (a
+change that). A video playing in a browser window can also hold the
+display awake. Dwell respects Windows display requests and GNOME video
+inhibitors even if you have no Now Playing widget. Use `dwell show` to
+open it anyway. Anything that moves the mouse or presses keys for you (a
 "mouse jiggler" app, a very sensitive mouse) keeps resetting the count. In
 safe mode after repeated crashes it may only open when you ask.
 
@@ -955,8 +1145,8 @@ Prompt the text appears after the next prompt.
 **Does Dwell work on Mac or Linux?** On Linux, yes: see
 [Dwell on Linux](#dwell-on-linux). Not on a Mac yet.
 
-**Is there a light theme or a settings window?** Not yet. Settings are the
-file described above.
+**Can I choose a daytime scene?** Press `S` and select **General → Desktop
+style → Playful · Day** on the [four-tile dashboard](#desktop-monitors).
 
 **Where do I report a problem?** On the project's GitHub page
 (github.com/priyanshu0x/dwell), with the crash log if there is one.

@@ -76,6 +76,7 @@ restart, a running focus round comes back paused; breaks carry on.
 | 0 | stops. |
 | 1; 129, 130, 137, 143 (ended by SIGHUP, SIGINT, SIGKILL, SIGTERM: `kill`, a system monitor, the session ending) | stops: someone meant it. |
 | 10, 11 | as on Windows. |
+| 3 after the event loop became ready, with the Wayland socket missing or refusing connections | stops quietly. The display can disappear before SIGTERM arrives. No crash notice, restart, quarantine or update rollback. |
 | logout / shutdown | the session sends SIGTERM to both processes. The daemon quits as from the tray (saving first); the supervisor passes the signal on, waits five seconds, and never restarts. |
 | anything else (101: a panic; 139: SIGSEGV; 134: SIGABRT; 135, 132, 136; 3) | a crash: log it, apply the rules, restart. |
 
@@ -173,7 +174,10 @@ re-read every half second, so a test can change it while Dwell runs):
   `settings-tab <n>`, `settings-save`, `forget-idle`, `try-again <id>`,
   `covered <seconds>` (as if the dashboard had sat behind another window
   that long and still did; `covered 0` ends it), `state <file>` (writes
-  what is open: visible, picker, editing, settings, the layout), and
+  what is open: visible, picker, editing, settings, the layout),
+  `media-state <file>` (Now Playing status and app),
+  `media-track <file>` (displayed track title),
+  `media-art <file>` (loaded image width and height), and
   `tile-act <tile index> <action>` for a custom tile's button (action 1 is
   Retry, 3 is Allow).
 - The dashboard itself is driven the same way, inside the process (Slint's
@@ -191,6 +195,8 @@ re-read every half second, so a test can change it while Dwell runs):
 
 Environment variables read only by a `test-hooks` build:
 
+- `DWELL_TEST_INCHES=<diagonal>` sets the monitor size for headless
+  tests. Omit it to exercise the unknown-size fallback.
 - `DWELL_TEST_HEADLESS=<width>x<height>`: every Slint window is an
   off-screen buffer of that size (`src/recovery/headless.rs`). Nothing is
   created in Windows, so a test can run while the screen is in use: it
@@ -209,12 +215,14 @@ Environment variables read only by a `test-hooks` build:
   instead of asking the system (`src/widgets/media/fake.rs`), so no real
   player or volume is touched. Fields: `players` (each `key`, `app`,
   `title`, `artist`, `album`, `playing`, `position` and `length` in
-  seconds, `can_seek`, `no_next`, `no_previous`, `cover`: an image file),
+  seconds, `can_seek`, `no_next`, `no_previous`, `stream_only` to simulate
+  a player without playback controls, `cover`: an image file),
   `current` (index), `volume` (0..1, absent for none), `muted`,
   `unavailable` (the message of a system with no source), `refuse` (every
   command fails with this message) and `ignore` (commands are accepted and
   change nothing). The file is read again when it changes. Commands are
-  appended to `<file>.log`, one per line (`<key> Seek(123.4)`).
+  appended to `<file>.log`, one per line (`<key> Seek(123.4)`). System
+  volume and mute have no player key (`- Volume(0.5)`, `- Mute(true)`).
 - `DWELL_TEST_LINK_LOG`: a file that gets each link a click would have
   opened. A `test-hooks` build never opens a browser, with or without it.
 - `DWELL_TEST_RUNNING_EXE` (with `DWELL_TEST_INSTANCE`): the exe a launch

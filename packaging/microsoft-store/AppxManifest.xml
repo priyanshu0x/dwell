@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+         xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+         xmlns:uap7="http://schemas.microsoft.com/appx/manifest/uap/windows10/7"
+         xmlns:uap17="http://schemas.microsoft.com/appx/manifest/uap/windows10/17"
+         xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+         xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+         IgnorableNamespaces="uap uap7 uap17 desktop rescap">
+  <Identity Name="NxtBigByte.DwellInteractiveScreensaver"
+            Publisher="CN=1F2B6D10-9B6B-4BBA-BAB6-A466036E9F6F"
+            Version="@VERSION@" ProcessorArchitecture="x64"/>
+  <Properties>
+    <DisplayName>Dwell Interactive Screensaver</DisplayName>
+    <PublisherDisplayName>NxtBigByte</PublisherDisplayName>
+    <Description>A desktop dashboard for the moments your PC is idle.</Description>
+    <Logo>Assets\StoreLogo.png</Logo>
+    <uap17:UpdateWhileInUse>defer</uap17:UpdateWhileInUse>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0"/>
+  </Dependencies>
+  <Resources><Resource Language="en-US"/></Resources>
+  <Applications>
+    <Application Id="Dwell" Executable="Dwell.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="Dwell Interactive Screensaver"
+          Description="See the time, weather, tasks, focus timer and media controls on your idle screen."
+          BackgroundColor="transparent"
+          Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png"/>
+      <Extensions>
+        <desktop:Extension Category="windows.startupTask" Executable="DwellStartup.exe" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="DwellStartup" Enabled="false" DisplayName="Dwell Interactive Screensaver"/>
+        </desktop:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+  <Capabilities>
+    <Capability Name="internetClient"/>
+    <uap7:Capability Name="globalMediaControl"/>
+    <rescap:Capability Name="runFullTrust"/>
+  </Capabilities>
+</Package>

@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="226" height="226" viewBox="148 954 226 226" preserveAspectRatio="none">
+  <g transform="translate(261 1067)">
+    <circle r="111" fill="#0e0f1f" stroke="#5a516e" stroke-width="2"/>
+    <g id="grooves">
+      <circle r="46" fill="none" stroke="#b6afdb" stroke-opacity=".19"/>
+      <circle r="50" fill="none" stroke="#b6afdb" stroke-opacity=".19"/>
+      <circle r="54" fill="none" stroke="#b6afdb" stroke-opacity=".19"/>
+      <circle r="58" fill="none" stroke="#b6afdb" stroke-opacity=".19"/>
+      <circle r="62" fill="none" stroke="#b6afdb" stroke-opacity=".19"/>
+      <circle r="66" fill="none" stroke="#b6afdb" stroke-opacity=".19"/>
+      <circle r="70" fill="none" stroke="#b6afdb" stroke-opacity=".19"/>
+      <circle r="74" fill="none" stroke="#b6afdb" stroke-opacity=".19"/>
+      <circle r="78" fill="none" stroke="#b6afdb" stroke-opacity=".19"/>
+      <circle r="82" fill="none" stroke="#b6afdb" stroke-opacity=".19"/>
+      <circle r="86" fill="none" stroke="#b6afdb" stroke-opacity=".19"/>
+      <circle r="90" fill="none" stroke="#b6afdb" stroke-opacity=".19"/>
+      <circle r="94" fill="none" stroke="#b6afdb" stroke-opacity=".19"/>
+      <circle r="98" fill="none" stroke="#b6afdb" stroke-opacity=".19"/>
+      <circle r="102" fill="none" stroke="#b6afdb" stroke-opacity=".19"/>
+      <circle r="106" fill="none" stroke="#b6afdb" stroke-opacity=".19"/>
+    </g>
+    <path d="M0 0L46-98A108 108 0 0 1 100-40ZM0 0L75 78A108 108 0 0 1 24 105Z" fill="#c4bffa" opacity=".14"/>
+    <circle r="40" fill="#f89d8e"/>
+    <circle r="33" stroke="#d96a76" fill="none"/>
+    <circle r="8" fill="#241938"/>
+  </g>
+</svg>

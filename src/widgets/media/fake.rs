@@ -34,6 +34,7 @@ struct FilePlayer {
     artist: String,
     album: String,
     playing: bool,
+    stream_only: bool,
     position: f64,
     length: f64,
     can_seek: bool,
@@ -80,11 +81,13 @@ impl Fake {
                 artist: player.artist.clone(),
                 album: player.album.clone(),
                 playing: player.playing,
-                can_toggle: true,
-                can_next: !player.no_next,
-                can_previous: !player.no_previous,
-                can_seek: player.can_seek,
-                timeline: (player.length > 0.0).then_some(Timeline { position: player.position, length: player.length, rate: 1.0, at: now, stamp }),
+                stream_only: player.stream_only,
+                local_video: false,
+                can_toggle: !player.stream_only,
+                can_next: !player.stream_only && !player.no_next,
+                can_previous: !player.stream_only && !player.no_previous,
+                can_seek: !player.stream_only && player.can_seek,
+                timeline: (player.length > 0.0 && !player.stream_only).then_some(Timeline { position: player.position, length: player.length, rate: 1.0, at: now, stamp }),
                 cover: player.cover.as_ref().and_then(|path| std::fs::read(path).ok()).and_then(|bytes| decode_cover(&bytes)),
             })
             .collect();
@@ -105,7 +108,7 @@ impl Source for Fake {
         Snapshot { unavailable: self.file.unavailable.clone(), players: self.players.clone(), current: self.file.current }
     }
 
-    fn volume(&mut self, _: Option<&str>) -> Option<Volume> {
+    fn volume(&mut self) -> Option<Volume> {
         if self.modified() != self.seen {
             self.reload();
             self.dirty.mark();
@@ -131,12 +134,12 @@ impl Source for Fake {
                 let player = self.players.iter_mut().find(|candidate| Some(candidate.key.as_str()) == player).ok_or("That player is gone.")?;
                 let line = player.timeline.as_mut();
                 match command {
-                    Command::Toggle => {
+                    Command::Toggle | Command::Play | Command::Pause => {
                         if let Some(line) = line {
                             let moved = if player.playing { now.saturating_duration_since(line.at).as_secs_f64() } else { 0.0 };
                             (line.position, line.at, line.stamp) = ((line.position + moved).min(line.length), now, stamp);
                         }
-                        player.playing = !player.playing;
+                        player.playing = *command == Command::Play || (*command == Command::Toggle && !player.playing);
                     }
                     Command::Seek(target) => {
                         if let Some(line) = line {

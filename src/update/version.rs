@@ -12,7 +12,11 @@ pub fn current() -> &'static str {
     if let Some(version) = option_env!("DWELL_TEST_VERSION") {
         return version;
     }
-    env!("CARGO_PKG_VERSION")
+    if crate::STORE {
+        include_str!("../../packaging/microsoft-store/version.txt").trim()
+    } else {
+        env!("CARGO_PKG_VERSION")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -4,11 +4,12 @@
 
 use crate::widgets::{Badge, TrayPart};
 use crate::{host, settings::store, win, App, Tray, TrayLayout, TrayWidgetItem};
-use slint::{ModelRc, VecModel};
+use slint::{ComponentHandle, ModelRc, VecModel};
 use std::rc::Rc;
 
 pub fn install(app: &Rc<App>) -> Result<(), slint::PlatformError> {
     let tray = Tray::new()?;
+    tray.set_store_edition(crate::STORE);
     let weak = || Rc::downgrade(app);
 
     tray.on_show({
@@ -85,7 +86,9 @@ pub fn install(app: &Rc<App>) -> Result<(), slint::PlatformError> {
     tray.on_toggle_start_at_login({
         let app = weak();
         move || {
-            win::set_start_at_login(!win::start_at_login_enabled());
+            if !win::set_start_at_login(!win::start_at_login_enabled()) && crate::STORE {
+                win::open_url("ms-settings:startupapps");
+            }
             if let Some(app) = app.upgrade() {
                 sync(&app);
             }
@@ -101,9 +104,20 @@ pub fn install(app: &Rc<App>) -> Result<(), slint::PlatformError> {
     });
     tray.on_about({
         let app = weak();
+        let about = std::cell::OnceCell::new();
         move || {
             if let Some(app) = app.upgrade() {
-                win::show_about(&app.settings_path, app.hotkey_ok.get());
+                if crate::STORE {
+                    let dialog = about.get_or_init(store_about);
+                    if let Some(dialog) = dialog {
+                        host::leave_dashboard_for(&app);
+                        dialog.set_hotkey(app.hotkey.active.borrow().as_str().into());
+                        if dialog.show().is_ok() {
+                            return;
+                        }
+                    }
+                }
+                win::show_about(&app.settings_path, &app.hotkey.active.borrow());
             }
         }
     });
@@ -111,6 +125,11 @@ pub fn install(app: &Rc<App>) -> Result<(), slint::PlatformError> {
         let app = weak();
         move || {
             if let Some(app) = app.upgrade() {
+                if crate::STORE {
+                    host::leave_dashboard_for(&app);
+                    win::open_url(crate::STORE_UPDATES);
+                    return;
+                }
                 let prerelease = app.config.borrow().settings.updates.prerelease;
                 app.updater.borrow_mut().check_now(true, prerelease);
                 sync(&app);
@@ -149,13 +168,38 @@ pub fn install(app: &Rc<App>) -> Result<(), slint::PlatformError> {
         let _ = slint::quit_event_loop();
     });
 
+    // Slint tries to register the icon once and gives up if no tray answers,
+    // so it stays hidden until one does.
+    let ready = win::tray_host_ready();
+    tray.set_host_ready(ready);
     *app.tray.borrow_mut() = Some(tray);
+    if !ready {
+        win::spawn_tray_host_wait(|| {
+            crate::on_ui_thread(|app| {
+                if let Some(tray) = app.tray.borrow().as_ref() {
+                    tray.set_host_ready(true);
+                }
+            })
+        });
+    }
     sync(app);
     Ok(())
 }
 
-/// Menu state always reflects real state: the layout on screen, the
-/// settings problems and the actual registry entry.
+fn store_about() -> Option<crate::StoreAbout> {
+    let dialog = crate::StoreAbout::new().ok()?;
+    dialog.set_version(crate::update::version::current().into());
+    dialog.on_privacy(|| win::open_url(crate::PRIVACY_URL));
+    dialog.on_weather(|| win::open_url("https://open-meteo.com/"));
+    dialog.on_licenses(|| {
+        if let Ok(exe) = std::env::current_exe() {
+            win::open_folder(&exe.with_file_name("Licenses"));
+        }
+    });
+    Some(dialog)
+}
+
+/// Mirror the current layout, settings problems and actual login preference.
 pub fn sync(app: &Rc<App>) {
     let tray = app.tray.borrow();
     let Some(tray) = tray.as_ref() else {
@@ -177,7 +221,8 @@ pub fn sync(app: &Rc<App>) {
     tray.set_status(host::tray_status(app).into());
     tray.set_problem(host::tray_problem(app).into());
     tray.set_start_at_login(win::start_at_login_enabled());
-    tray.set_show_title(if app.hotkey_ok.get() { "Show now (Ctrl+Alt+Space)" } else { "Show now" }.into());
+    let shortcut = app.hotkey.active.borrow();
+    tray.set_show_title(if shortcut.is_empty() { "Show now".into() } else { format!("Show now ({shortcut})").into() });
     tray.set_safe_mode(app.recovery.borrow().in_safe_mode());
     tray.set_crash_log(crate::recovery::log::path(&app.data_dir).exists());
     push_update(tray, app);

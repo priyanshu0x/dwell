@@ -9,6 +9,12 @@ Press `Esc` and it gets out of the way.
 
 ## Install and first run
 
+**Microsoft Store edition.** Launch **Dwell Interactive Screensaver** from
+Start. Press `Esc` to hide it, `S` for settings or `V` to switch layouts.
+Windows manages installation and updates. Start at login is optional.
+
+**Standalone Windows build**
+
 1. Download `dwell.exe` from the
    [releases page](https://github.com/priyanshu0x/dwell/releases) (or build it, see [For developers](#for-developers)) and put it
    in a folder of your own, such as `%LOCALAPPDATA%\Programs\Dwell` (not
@@ -21,11 +27,25 @@ Press `Esc` and it gets out of the way.
 4. Right-click the tray icon > **Start at login** to have it start with
    Windows.
 
-On Linux Dwell is the same program, built from source for now: see
-[Dwell on Linux](docs/guide.md#dwell-on-linux) for the install steps and
-what differs (the hotkey and the tray, mostly). Coming from the old (Java-based) Dwell app? Stop it
-first; the new one imports its settings once. See
-[Moving from the old Dwell app](docs/guide.md#moving-from-the-old-dwell-app).
+On Linux, run the following from the Rust checkout with Rust and a C
+compiler installed.
+
+```sh
+cargo setup
+```
+
+This builds a release, installs it in `~/.local/bin`, enables login startup
+and starts the tray app. Run `dwell show` to open the dashboard or
+`dwell config` to open Settings. After editing the source, run
+`dwell install` to rebuild and refresh the app. Change login startup with
+`dwell autostart on` or `dwell autostart off`.
+Set **Settings → General → Show shortcut** to change `Ctrl+Alt+Space`.
+On Wayland, confirm the shortcut if your desktop asks.
+See [Dwell on Linux](docs/guide.md#dwell-on-linux) and
+[all commands](docs/guide.md#command-line).
+
+If you used the old Java-based app, stop it first. Dwell imports its settings
+once. See [Moving from the old Dwell app](docs/guide.md#moving-from-the-old-dwell-app).
 
 ## The five things people do first
 
@@ -64,6 +84,8 @@ mistake shows as an amber banner that names the line.
 | Add a widget someone shared, or write your own | [docs/guide.md](docs/guide.md#widgets-made-by-others), then [docs/custom-widgets.md](docs/custom-widgets.md) |
 | Know exactly how something behaves (edge cases, sync, sizing) | [docs/reference.md](docs/reference.md) |
 | Understand updates and their signatures | [docs/updates.md](docs/updates.md) |
+| Prepare a Microsoft Store package | [Windows Store release instructions](packaging/microsoft-store/README.md) |
+| Review data use and deletion options | [Privacy policy](PRIVACY.md) |
 | Understand what happens after a crash | [docs/recovery.md](docs/recovery.md) |
 | Know why Dwell is built the way it is | [docs/decisions.md](docs/decisions.md) |
 | Build Dwell or a built-in widget | [For developers](#for-developers) below, [docs/widgets.md](docs/widgets.md) |
@@ -123,8 +145,9 @@ holiday calendar; never take one from real settings.
 ### Linux
 
 ```sh
-cargo build --release         # target/release/dwell
-cargo test
+cargo build --locked --release   # target/release/dwell
+cargo test --locked
+cargo test --locked --features test-hooks --test desktop_cli
 ```
 
 Rust and a C compiler (`build-essential`) are all a build needs: no `-dev`

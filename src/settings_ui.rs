@@ -16,6 +16,7 @@ const CHECKING: &str = "CHECKING THE CITY…";
 /// The screen while it is open.
 pub struct Form {
     rows: Vec<Row>,
+    shortcut_owners: std::collections::BTreeMap<String, String>,
     entries: Vec<Entry>,
     /// What is wrong with each row; "" when fine. Kept here so a problem
     /// on another tab is still there when the user gets to it.
@@ -30,7 +31,15 @@ pub struct Form {
 
 impl Form {
     fn view(&self, index: usize) -> SettingRow {
-        view_row(index, &self.rows[index], &self.entries[index], &self.errors[index], &self.highlight)
+        let mut view = view_row(index, &self.rows[index], &self.entries[index], &self.errors[index], &self.highlight);
+        if self.rows[index].target == Target::ShowShortcut {
+            if let Ok(Some(chord)) = crate::hotkey::Chord::parse(&self.entries[index].text) {
+                if let Some(owner) = self.shortcut_owners.get(&chord.label()) {
+                    view.warning = format!("Already assigned to {owner}. Choose another key or free it in Keyboard Settings.").into();
+                }
+            }
+        }
+        view
     }
 
     /// Fills the model with one tab's rows.
@@ -173,12 +182,20 @@ pub fn open_at(app: &Rc<App>, section: &str) {
             secrets: manifest.secrets.iter().map(|secret| (secret.name.clone(), secret.description.clone())).collect(),
         })
         .collect();
-    let rows = form::rows(&app.config.borrow(), app.secrets.as_ref(), win::start_at_login_enabled(), &custom);
+    let mut rows = form::rows(&app.config.borrow(), app.secrets.as_ref(), win::start_at_login_enabled(), &custom);
+    if let Some(row) = rows.iter_mut().find(|row| row.target == Target::ShowShortcut) {
+        let active = app.hotkey.active.borrow();
+        if !active.is_empty() {
+            row.help = format!("Active now — {active}. {}", row.help);
+        } else if app.keeps_running() && !row.text.trim().is_empty() {
+            row.help = format!("No active shortcut. {}", row.help);
+        }
+    }
     let entries: Vec<Entry> = rows.iter().map(Row::entry).collect();
     let highlight = if rows.iter().any(|row| !section.is_empty() && row.anchor == section) { section.to_string() } else { String::new() };
     let tab = if section.is_empty() { form::TAB_GENERAL } else { form::TAB_WIDGETS };
     let model = Rc::new(VecModel::default());
-    let mut form = Form { errors: vec![String::new(); rows.len()], rows, entries, tab, highlight, shown: Vec::new(), model: model.clone() };
+    let mut form = Form { shortcut_owners: Default::default(), errors: vec![String::new(); rows.len()], rows, entries, tab, highlight, shown: Vec::new(), model: model.clone() };
     form.show_tab(tab);
     let view = ui.global::<SettingsView>();
     view.set_rows(ModelRc::from(model));
@@ -188,6 +205,22 @@ pub fn open_at(app: &Rc<App>, section: &str) {
     *app.form.borrow_mut() = Some(form);
     push_tabs(app);
     view.set_open(true);
+    #[cfg(not(windows))]
+    {
+        let epoch = app.form_epoch.get();
+        let _ = std::thread::Builder::new().name("shortcut-check".into()).spawn(move || {
+            let owners = win::shortcut_owners();
+            crate::on_ui_thread(move |app| {
+                if app.form_epoch.get() != epoch { return; }
+                let mut current = app.form.borrow_mut();
+                let Some(form) = current.as_mut() else { return };
+                form.shortcut_owners = owners;
+                if let Some(at) = form.shown.iter().position(|&i| form.rows[i].target == Target::ShowShortcut) {
+                    form.model.set_row_data(at, form.view(form.shown[at]));
+                }
+            });
+        });
+    }
 }
 
 pub fn close(app: &Rc<App>) {
@@ -241,6 +274,7 @@ fn view_row(index: usize, row: &Row, entry: &Entry, error: &str, highlight: &str
         state: state.into(),
         saved,
         error: error.into(),
+        warning: SharedString::new(),
         highlight: !highlight.is_empty() && row.anchor == highlight,
     }
 }
@@ -266,7 +300,7 @@ fn change(app: &Rc<App>, index: i32, edit: impl FnOnce(&mut Entry)) {
         // was typed by itself, and pushing on every key would be wasted work.
         if let Some(at) = form.shown.iter().position(|shown| *shown == index) {
             let was = form.model.row_data(at);
-            if was.as_ref().is_some_and(|was| was.error != "" || was.selected != shown.selected || was.state != shown.state) {
+            if was.as_ref().is_some_and(|was| was.error != "" || was.selected != shown.selected || was.state != shown.state || was.warning != shown.warning) {
                 form.model.set_row_data(at, shown);
             }
         }
@@ -313,6 +347,8 @@ fn press(app: &Rc<App>, index: i32) {
         Link::SettingsFile => tray::open_settings(app),
         Link::Layouts => tray::edit_layouts(app),
         Link::Guide => win::open_url(GUIDE_URL),
+        Link::Privacy => win::open_url(crate::PRIVACY_URL),
+        Link::StoreUpdates => win::open_url(crate::STORE_UPDATES),
     }
 }
 

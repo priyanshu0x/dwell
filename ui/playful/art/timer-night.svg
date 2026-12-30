@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="933" height="406" viewBox="0 832 933 406" preserveAspectRatio="none">
+  <defs>
+    <g id="corner">
+      <path d="M1333 791h7q13 0 13-13v-7" stroke="#498097" stroke-width="4" fill="none" stroke-linecap="round"/>
+    </g>
+    <g id="face" stroke="#502d3b" stroke-width="5" fill="none" stroke-linecap="round">
+      <path d="M-24-4v5M24-4v5M-7 4q7 10 14 0"/>
+      <g fill="#fc8588" stroke="none">
+        <ellipse cx="-33" cy="6" rx="7" ry="4"/>
+        <ellipse cx="33" cy="6" rx="7" ry="4"/>
+      </g>
+    </g>
+    <linearGradient id="fruit" x2=".25" y2="1">
+      <stop stop-color="#ffad85"/>
+      <stop offset="1" stop-color="#fa7279"/>
+    </linearGradient>
+    <path id="spark" d="M0 -13 Q1 -1 10 0Q1 1 0 13Q-1 1-10 0Q-1-1 0-13" fill="currentColor"/>
+    <linearGradient id="timer" x2="1" y2=".3">
+      <stop stop-color="#342133"/>
+      <stop offset="1" stop-color="#261e33"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="833" width="931" height="404" rx="31" fill="url(#timer)" stroke="#55405a" stroke-width="2"/>
+  <circle cx="50" cy="891" r="6" fill="#ffad90"/>
+  <g transform="translate(717 1033)">
+    <circle r="149" stroke="#957695" stroke-opacity=".26" stroke-width="14" fill="none"/>
+    <g transform="translate(0 -28) rotate(-6)">
+      <path d="M0-47C-96-79-93 68 0 52C93 68 96-79 0-47" fill="url(#fruit)"/>
+      <path d="M0-43Q-35-36-46-49Q-33-52-17-54Q-29-60-27-74Q-6-66 0-56Q9-73 32-70L17-53Q40-56 46-43Q19-35 7-43Q6-32-8-26Z" fill="#72c68e"/>
+      <path d="M0-51Q-3-74 9-80" stroke="#64b489" stroke-width="8" fill="none" stroke-linecap="round"/>
+      <use y="4" xlink:href="#face"/>
+      <path d="M-48-14q2-9 12-12" stroke="#ffdfb6" stroke-width="7" fill="none" stroke-linecap="round"/>
+    </g>
+    <use x="-191" y="-62" color="#ffdd88" xlink:href="#spark"/>
+    <use x="160" y="-110" color="#ffbd7c" xlink:href="#spark"/>
+  </g>
+  <use x="-432" y="435" xlink:href="#corner"/>
+</svg>

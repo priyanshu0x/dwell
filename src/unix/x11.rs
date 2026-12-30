@@ -66,12 +66,13 @@ pub fn active_window_is_fullscreen() -> bool {
     answer().unwrap_or(false)
 }
 
-const SPACE: u32 = 0x20;
-
-/// Grabs Ctrl+Alt+Space on the root window and calls `on_press` for each
-/// press, on this thread, for as long as the X server lives. `on_grabbed`
-/// hears once whether the chord was free.
-pub fn hotkey_loop(on_press: impl Fn(), on_grabbed: impl FnOnce(bool)) {
+pub fn hotkey_loop(shortcut: crate::hotkey::Chord, worker: crate::hotkey::Worker) {
+    use std::os::fd::{AsFd, AsRawFd};
+    let symbol = match shortcut.key.as_str() {
+        "Space" => 0x20,
+        key if key.len() == 1 => u32::from(key.as_bytes()[0].to_ascii_lowercase()),
+        key => 0xffbd + key[1..].parse::<u32>().unwrap(), // XK_F1 through XK_F12
+    };
     let grab = || {
         let (connection, screen) = x11rb::connect(None).ok()?;
         let setup = connection.setup();
@@ -79,9 +80,12 @@ pub fn hotkey_loop(on_press: impl Fn(), on_grabbed: impl FnOnce(bool)) {
         let first = setup.min_keycode;
         let mapping = connection.get_keyboard_mapping(first, setup.max_keycode - first + 1).ok()?.reply().ok()?;
         let per_key = usize::from(mapping.keysyms_per_keycode).max(1);
-        let index = mapping.keysyms.chunks(per_key).position(|symbols| symbols.first() == Some(&SPACE))?;
+        let index = mapping.keysyms.chunks(per_key).position(|symbols| symbols.first() == Some(&symbol))?;
         let key = first + u8::try_from(index).ok()?;
-        let chord = ModMask::CONTROL | ModMask::M1;
+        let mut chord = ModMask::from(0u16);
+        if shortcut.ctrl { chord |= ModMask::CONTROL; }
+        if shortcut.alt { chord |= ModMask::M1; }
+        if shortcut.shift { chord |= ModMask::SHIFT; }
         // Caps Lock and Num Lock count as held modifiers: without these the
         // chord would do nothing whenever either light is on.
         for locks in [ModMask::from(0u16), ModMask::LOCK, ModMask::M2, ModMask::LOCK | ModMask::M2] {
@@ -91,13 +95,16 @@ pub fn hotkey_loop(on_press: impl Fn(), on_grabbed: impl FnOnce(bool)) {
         Some(connection)
     };
     let connection = grab();
-    on_grabbed(connection.is_some());
     let Some(connection) = connection else {
         return;
     };
+    // Interrupt the blocking read on this private connection when settings change.
+    let Ok(socket) = connection.stream().as_fd().try_clone_to_owned() else { return };
+    worker.on_stop(move || unsafe { libc::shutdown(socket.as_raw_fd(), libc::SHUT_RDWR); });
+    worker.report(shortcut.label());
     while let Ok(event) = connection.wait_for_event() {
         if matches!(event, Event::KeyPress(_)) {
-            on_press();
+            worker.press();
         }
     }
 }

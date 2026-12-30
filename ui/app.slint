@@ -1,7 +1,7 @@
 // Dwell · the host: the dashboard window, the tile grid and the tray.
 // Widgets live in ui/widgets/ and only see ui/widget_api.slint. All sizes are
 // design pixels; the host sets the window's scale factor so the whole stage
-// fits the screen (src/stage.rs), so nothing here is resolution-aware.
+// fits the screen (src/stage.rs). Illustrations rasterise at display size.
 
 import "fonts/JetBrainsMono-Regular.ttf";
 import "fonts/JetBrainsMono-Medium.ttf";
@@ -13,20 +13,72 @@ import "fonts/InterTight-Medium.ttf";
 import "fonts/InterTight-SemiBold.ttf";
 import "fonts/InterTight-Bold.ttf";
 
+import { PlayfulWeather } from "playful/weather.slint";
+import { PlayfulMusic } from "playful/media.slint";
+import { PlayfulTimer } from "playful/timer.slint";
+import { PlayfulTasks } from "playful/tasks.slint";
+import { Desktop, DesktopNavigation, IdleMenu, IdleCorner } from "desktop.slint";
 import { T, HostApi, Mono } from "widget_api.slint";
 import { TimeWeatherTile, TimeWeatherView, WeatherData, ForecastDay } from "widgets/time_weather.slint";
 import { TodosTile, TodosView, TodoRow, TodoCell, TodoNotice, TodoSheet } from "widgets/todos.slint";
 import { PomodoroTile, PomodoroView } from "widgets/pomodoro.slint";
-import { MediaTile, MediaView } from "widgets/media.slint";
+import { MediaTile, MediaView, SleepSheet } from "widgets/media.slint";
 import { CalendarTile, CalendarView, CalHero, CalRow, CalDay, CalNotice } from "widgets/calendar.slint";
 import { PlaceholderTile } from "widgets/placeholder.slint";
 import { CustomTile, CustomView, CustomTileState, CustomLine, CustomSecretAsk } from "widgets/custom.slint";
 import { RecoveryTile, RecoveryView, RecoveryTileState, NoticeCard, NoticeState } from "widgets/recovery.slint";
 import { SettingsSheet, SettingsCorner, SettingsView, SettingRow, SettingTab } from "settings.slint";
 import { LayoutView, LayoutPicker, LayoutCorner, EditOverlay, EditTile, LayoutCard, LayoutBlock, PaletteItem } from "layouts.slint";
+import { AboutSlint, Button, Palette } from "std-widgets.slint";
+
+export component StoreAbout inherits Window {
+    in property <string> version;
+    in property <string> hotkey;
+    callback privacy();
+    callback licenses();
+    callback weather();
+    title: "About Dwell";
+    icon: @image-url("icons/app.png");
+    default-font-family: T.sans;
+    width: 440px;
+    height: 432px;
+    background: Palette.background;
+    VerticalLayout {
+        padding: 24px;
+        spacing: 10px;
+        alignment: center;
+        Image { height: 62px; source: @image-url("icons/app.png"); image-fit: contain; }
+        Text {
+            text: "Dwell Interactive Screensaver";
+            color: Palette.foreground;
+            font-size: 24px;
+            font-weight: 600;
+            horizontal-alignment: center;
+        }
+        Text {
+            text: "Version " + root.version + "  ·  NxtBigByte  ·  Microsoft Store";
+            horizontal-alignment: center;
+            color: Palette.foreground;
+            font-size: 14px;
+        }
+        Text {
+            text: (root.hotkey != "" ? "Press " + root.hotkey + " or click the tray icon to open." : "Click the tray icon to open the dashboard.") + "\nPress S for settings, F1 for help or Esc to hide.";
+            horizontal-alignment: center;
+            color: Palette.foreground;
+            font-size: 15px;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Button { text: "Privacy"; clicked => { root.privacy(); } }
+            Button { text: "Licenses"; clicked => { root.licenses(); } }
+        }
+        Button { text: "Weather data by Open-Meteo"; clicked => { root.weather(); } }
+        AboutSlint { height: 112px; }
+    }
+}
 
 // Re-exported so Rust can reach them.
-export { HostApi, TimeWeatherView, WeatherData, ForecastDay, TodosView, TodoRow, TodoCell, TodoNotice, PomodoroView, MediaView }
+export { Desktop, HostApi, TimeWeatherView, WeatherData, ForecastDay, TodosView, TodoRow, TodoCell, TodoNotice, PomodoroView, MediaView }
 export { CalendarView, CalHero, CalRow, CalDay, CalNotice }
 export { CustomView, CustomTileState, CustomLine, CustomSecretAsk }
 export { RecoveryView, RecoveryTileState, NoticeState }
@@ -57,6 +109,7 @@ export struct TileData {
 
 export global Host {
     in property <[TileData]> tiles;
+    in property <bool> wide;
     in property <length> canvas-width: 604px;
     in property <length> canvas-height: 748px;
     // Settings problems; shown above the stage until fixed.
@@ -80,7 +133,17 @@ component Rise inherits Rectangle {
     animate t { duration: 320ms; easing: ease-out; }
     init => { self.t = 1; }
     opacity: t;
-    Rectangle {
+    callback secondary-click();
+    in property <bool> track-hover;
+    out property <bool> hovered: hover.has-hover;
+    out property <bool> show-tools: !Host.wide || hover.has-hover;
+    hover := TouchArea {
+        enabled: Host.wide || root.track-hover;
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.right && e.kind == PointerEventKind.down) {
+                root.secondary-click();
+            }
+        }
         y: (1 - root.t) * 6px;
         @children
     }
@@ -104,13 +167,52 @@ component HelpRow inherits HorizontalLayout {
     }
 }
 
+// Covers a screen the dashboard is not on.
+export component Curtain inherits Window {
+    in property <bool> right-click-hides: true;
+    callback dismissed();
+
+    title: "Dwell";
+    icon: @image-url("icons/app.png");
+    background: T.bg;
+    no-frame: true;
+    forward-focus: keys;
+
+    TouchArea {
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.right && e.kind == PointerEventKind.down && root.right-click-hides) {
+                root.dismissed();
+            }
+        }
+    }
+
+    // A click here takes the keyboard from the dashboard; Esc still works.
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Escape) {
+                root.dismissed();
+                return accept;
+            }
+            reject
+        }
+    }
+}
+
 export component Dashboard inherits Window {
+    in property <string> show-shortcut;
     in property <bool> right-click-hides: true;
     // Dev runs use an ordinary resizable window instead of the fullscreen one.
     in property <bool> windowed: false;
     // Fired once the fade-out has finished; the host then hides the window.
     callback closed();
-    property <bool> shown: false;
+    out property <bool> shown: true;
+    in-out property <image> opening-frame;
+    in-out property <bool> preparing: true;
+    private property <image> empty-frame;
+    private property <duration> opening-duration: 240ms;
+    private property <bool> fading-in: root.shown && root.opening-frame.width > 0
+        && root.opening-frame.width == round(root.width / 1phx)
+        && root.opening-frame.height == round(root.height / 1phx);
     property <bool> help: false;
 
     title: "Dwell";
@@ -125,8 +227,15 @@ export component Dashboard inherits Window {
     default-font-family: T.sans;
     forward-focus: keys;
 
+    callback user-dismissed();
+    public function user-dismiss() {
+        if (root.shown) { root.user-dismissed(); }
+        root.dismiss();
+    }
     public function dismiss() {
+        Desktop.idle-edge = 0;
         if (root.shown) {
+            root.preparing = false;
             root.shown = false;
             close-timer.running = true;
         }
@@ -135,6 +244,9 @@ export component Dashboard inherits Window {
     // Replays the fade-in when the host reveals a window it kept alive.
     public function present() {
         close-timer.running = false;
+        MediaView.sleep-open = false;
+        MediaView.editing = false;
+        root.preparing = true;
         root.help = false;
         root.shown = true;
         keys.focus();
@@ -144,8 +256,6 @@ export component Dashboard inherits Window {
     public function focus-keys() {
         keys.focus();
     }
-
-    init => { root.shown = true; }
 
     close-timer := Timer {
         interval: 400ms;
@@ -159,7 +269,7 @@ export component Dashboard inherits Window {
     TouchArea {
         pointer-event(e) => {
             if (e.button == PointerEventButton.right && e.kind == PointerEventKind.down && root.right-click-hides) {
-                root.dismiss();
+                root.user-dismiss();
             }
         }
     }
@@ -169,11 +279,20 @@ export component Dashboard inherits Window {
         // the layout picker and the grid editor.
         enabled: !SettingsView.open && !LayoutView.picker-open && !LayoutView.editing;
         key-pressed(e) => {
+            if (MediaView.editing) {
+                if (e.text == Key.Escape) { MediaView.cancel-loop(); }
+                if (e.text == Key.Return) { MediaView.apply-loop(false); }
+                return accept;
+            }
+            if (Desktop.idle-edge != 0) {
+                if (e.text == Key.Escape) { Desktop.idle-edge = 0; }
+                return accept;
+            }
             if (e.text == Key.Escape) {
                 if (root.help) {
                     root.help = false;
                 } else {
-                    root.dismiss();
+                    root.user-dismiss();
                 }
                 return accept;
             }
@@ -195,7 +314,7 @@ export component Dashboard inherits Window {
                     return accept;
                 }
                 if (e.text == "x" || e.text == "X" || e.text == "q" || e.text == "Q") {
-                    root.dismiss();
+                    root.user-dismiss();
                     return accept;
                 }
                 return reject;
@@ -236,20 +355,27 @@ export component Dashboard inherits Window {
     property <bool> plain: LayoutView.editing && LayoutView.dragging;
     // The settings.json warning is 720px wide at the top: on a narrow
     // window the corner labels would be under it.
+    property <bool> navigation: root.shown && !root.help && !SettingsView.open && !LayoutView.picker-open && !LayoutView.editing && !TodosView.sheet-open && !MediaView.sleep-open && !MediaView.editing;
     property <bool> corners-fit: Host.banner == "" || root.width >= 1060px;
 
     content := Rectangle {
-        opacity: 0;
+        // The real controls still take input while the cached surface fades.
+        opacity: root.preparing || root.fading-in ? 0 : 1;
 
+        if Desktop.playful && !root.plain: Rectangle {
+            background: Desktop.day
+                ? @radial-gradient(circle root.width at root.width * 0.16 root.height * 0.2, #fff7d9, #e2eee6 74%)
+                : @radial-gradient(circle root.width at root.width * 0.16 root.height * 0.2, #19223a, #0b0d1b 74%);
+        }
         Rectangle {
-            visible: !root.plain;
+            visible: !root.plain && !Desktop.playful;
             property <length> r: max(root.width, root.height);
             property <length> cx: root.width * 0.18;
             property <length> cy: root.height * 0.2;
             background: @radial-gradient(circle r at cx cy, #315f7429 0%, #315f7400 34%);
         }
         Rectangle {
-            visible: !root.plain;
+            visible: !root.plain && !Desktop.playful;
             property <length> r: max(root.width, root.height);
             property <length> cx: root.width * 0.86;
             property <length> cy: root.height * 0.84;
@@ -258,58 +384,107 @@ export component Dashboard inherits Window {
 
         // The stage: the layout's canvas, centred. Tiles are positioned in
         // it and each widget draws inside its own rectangle.
-        Rectangle {
+        stage := Rectangle {
+            // Fit both axes independently as in the full-screen preview.
+            // Bound excess room on portrait and ultrawide displays.
+            property <bool> expand: Host.wide && !LayoutView.picker-open;
+            // These two scales stay constant during edge animations.
+            property <float> full-sx: min(1.3, (root.width - 2 * nav.margin) / max(1px, Host.canvas-width));
+            property <float> full-sy: min(1.3, (root.height - 2 * nav.margin) / max(1px, Host.canvas-height));
+            property <float> sx: self.width / max(1px, Host.canvas-width);
+            property <float> sy: self.height / max(1px, Host.canvas-height);
             x: (root.width - self.width) / 2;
             y: (root.height - (LayoutView.picker-open ? LayoutView.strip-height : 0px) - self.height) / 2;
-            width: Host.canvas-width;
-            height: Host.canvas-height;
+            width: self.expand ? min(Host.canvas-width * 1.3, root.width - nav.inset * 2) : Host.canvas-width;
+            height: self.expand ? min(Host.canvas-height * 1.3, root.height - nav.inset * 2) : Host.canvas-height;
             visible: !root.plain;
             for tile[i] in Host.tiles: Rise {
-                x: tile.x;
-                y: tile.y;
-                width: tile.width;
-                height: tile.height;
-                if tile.widget == "time-weather": TimeWeatherTile {
-                    width: tile.width;
-                    height: tile.height;
+                track-hover: tile.widget == "media";
+                secondary-click => { if (root.right-click-hides) { root.user-dismiss(); } }
+                x: tile.x * stage.sx;
+                y: tile.y * stage.sy;
+                width: tile.width * stage.sx;
+                height: tile.height * stage.sy;
+                if Desktop.playful: Image {
+                    width: 100%;
+                    height: 100%;
+                    source: Desktop.artwork(tile.widget, Desktop.day,
+                        round(tile.width * stage.full-sx / 1phx),
+                        round(tile.height * stage.full-sy / 1phx));
+                    image-fit: fill;
+                }
+                if tile.widget == "time-weather" && Desktop.playful: PlayfulWeather {
+                    width: parent.width;
+                    height: parent.height;
+                    show-tools: parent.show-tools;
+                }
+                if tile.widget == "time-weather" && !Desktop.playful: TimeWeatherTile {
+                    wide: Host.wide;
+                    show-tools: parent.show-tools;
+                    width: parent.width;
+                    height: parent.height;
                     variant: tile.variant;
                 }
-                if tile.widget == "todos": TodosTile {
-                    width: tile.width;
-                    height: tile.height;
+                if tile.widget == "todos" && Desktop.playful: PlayfulTasks {
+                    width: parent.width;
+                    height: parent.height;
+                    show-tools: parent.show-tools;
+                    slot: tile.slot;
+                }
+                if tile.widget == "todos" && !Desktop.playful: TodosTile {
+                    wide: Host.wide;
+                    show-tools: parent.show-tools;
+                    width: parent.width;
+                    height: parent.height;
                     variant: tile.variant;
                     slot: tile.slot;
                 }
-                if tile.widget == "pomodoro": PomodoroTile {
-                    width: tile.width;
-                    height: tile.height;
+                if tile.widget == "pomodoro" && Desktop.playful: PlayfulTimer {
+                    width: parent.width;
+                    height: parent.height;
+                    show-tools: parent.show-tools;
+                }
+                if tile.widget == "pomodoro" && !Desktop.playful: PomodoroTile {
+                    wide: Host.wide;
+                    show-tools: parent.show-tools;
+                    width: parent.width;
+                    height: parent.height;
                     variant: tile.variant;
                 }
                 if tile.widget == "calendar": CalendarTile {
-                    width: tile.width;
-                    height: tile.height;
+                    width: parent.width;
+                    height: parent.height;
                     variant: tile.variant;
                     slot: tile.slot;
                 }
-                if tile.widget == "media": MediaTile {
-                    width: tile.width;
-                    height: tile.height;
+                if tile.widget == "media" && Desktop.playful: PlayfulMusic {
+                    widget-hovered: parent.hovered;
+                    width: parent.width;
+                    height: parent.height;
+                    show-tools: parent.show-tools;
+                }
+                if tile.widget == "media" && !Desktop.playful: MediaTile {
+                    widget-hovered: parent.hovered;
+                    wide: Host.wide;
+                    show-tools: parent.show-tools;
+                    width: parent.width;
+                    height: parent.height;
                     variant: tile.variant;
                 }
                 if tile.widget == "custom": CustomTile {
-                    width: tile.width;
-                    height: tile.height;
+                    width: parent.width;
+                    height: parent.height;
                     index: tile.custom;
                     factory: tile.factory;
                 }
                 if tile.widget == "recovery": RecoveryTile {
-                    width: tile.width;
-                    height: tile.height;
+                    width: parent.width;
+                    height: parent.height;
                     index: tile.slot;
                 }
                 if tile.widget == "placeholder": PlaceholderTile {
-                    width: tile.width;
-                    height: tile.height;
+                    width: parent.width;
+                    height: parent.height;
                     title: tile.title;
                 }
             }
@@ -344,23 +519,33 @@ export component Dashboard inherits Window {
             act(id) => { Host.notice-action(id); }
         }
 
-        // Kept inside the margin above the stage so it never sits on a tile
-        // or its gear: a short screen leaves about 15px there, so the label
-        // shrinks with it. The picker and the editor cover it, so it would
-        // be a label that can't be clicked.
-        if !SettingsView.open && !LayoutView.picker-open && !LayoutView.editing && root.corners-fit: SettingsCorner {
+        nav := DesktopNavigation {
+            available: Host.wide && root.navigation;
+        }
+        // Retain the always-visible corner labels on the original grid.
+        if !Host.wide && !SettingsView.open && !LayoutView.picker-open && !LayoutView.editing && root.corners-fit: SettingsCorner {
             property <length> margin: (root.height - Host.canvas-height) / 2;
             height: max(11px, min(22px, self.margin - 4px));
             x: root.width - self.width - 14px;
             y: max(1px, (self.margin - self.height) / 2);
         }
-
-        // Opposite SETTINGS, in the same margin.
-        if !SettingsView.open && !LayoutView.picker-open && !LayoutView.editing && root.corners-fit: LayoutCorner {
+        if !Host.wide && !SettingsView.open && !LayoutView.picker-open && !LayoutView.editing && root.corners-fit: LayoutCorner {
             property <length> margin: (root.height - Host.canvas-height) / 2;
             height: max(11px, min(22px, self.margin - 4px));
             x: 14px;
             y: max(1px, (self.margin - self.height) / 2);
+        }
+
+        if !Host.wide && Desktop.idle-available && root.navigation && root.corners-fit: IdleCorner {
+            property <length> margin: (root.height - Host.canvas-height) / 2;
+            height: max(11px, min(22px, self.margin - 4px));
+            x: root.width - self.width - 124px;
+            y: max(1px, (self.margin - self.height) / 2);
+        }
+        if Desktop.idle-edge != 0 && root.navigation: IdleMenu {
+            band: Host.wide ? nav.band : 36px;
+            width: root.width;
+            height: root.height;
         }
 
         if LayoutView.editing: EditOverlay {
@@ -381,6 +566,10 @@ export component Dashboard inherits Window {
         }
 
         // Widgets' modal sheets, drawn over the whole stage.
+        if MediaView.sleep-open: SleepSheet {
+            width: root.width;
+            height: root.height;
+        }
         if TodosView.sheet-open: TodoSheet {
             width: root.width;
             height: root.height;
@@ -442,20 +631,43 @@ export component Dashboard inherits Window {
                     HelpRow { keys: "F1 / ?"; what: "Toggle this help"; }
                     HelpRow { keys: "Esc (in a field)"; what: "Leave the field; keys work again"; }
                     HelpRow { keys: "Esc (task sheet)"; what: "Close the sheet; the next Esc hides"; }
-                    HelpRow { keys: "Ctrl+Alt+Space"; what: "Show from anywhere"; }
+                    if root.show-shortcut != "": HelpRow { keys: root.show-shortcut; what: "Show from anywhere"; }
                     HelpRow { keys: "Tray icon"; what: "Layouts, settings, quit"; }
                 }
             }
         }
     }
 
+    if root.fading-in: Image {
+        source: root.opening-frame;
+        width: parent.width;
+        height: parent.height;
+        image-fit: fill;
+        image-rendering: pixelated;
+        // A fully opaque, pixel-aligned copy uses the software renderer's
+        // contiguous scanline path. Fade a solid veil instead of the image.
+        Rectangle {
+            width: parent.width;
+            height: parent.height;
+            background: T.bg;
+            property <float> amount: 1;
+            opacity: self.amount;
+            init => { self.amount = 0; }
+            animate amount { duration: root.opening-duration; easing: ease-out; }
+        }
+    }
+
+    // Leave one fully bright frame up while the live scene takes over.
+    Timer {
+        interval: root.opening-duration + 32ms;
+        running: root.opening-frame.width > 0;
+        triggered => { root.opening-frame = root.empty-frame; }
+    }
+
     states [
-        visible when root.shown: {
-            content.opacity: 1;
+        closing when !root.shown: {
+            content.opacity: 0;
             in {
-                animate content.opacity { duration: 240ms; easing: ease-out; }
-            }
-            out {
                 animate content.opacity { duration: 400ms; easing: ease-in; }
             }
         }
@@ -510,6 +722,9 @@ export struct TrayWidgetItem {
 }
 
 export component Tray inherits SystemTrayIcon {
+    // A desktop's tray can start after Dwell does.
+    in property <bool> host-ready: true;
+    visible: root.host-ready;
     in property <[TrayLayout]> layouts;
     in property <[TrayWidgetItem]> widget-items;
     // 0 plain · 1 something runs (white dot) · 2 something waits for you (amber dot)
@@ -518,13 +733,14 @@ export component Tray inherits SystemTrayIcon {
     // "Dwell · Focus · next change 12:00"
     in property <string> status: "Dwell";
     in-out property <bool> start-at-login;
+    in property <bool> store-edition;
     // "Update to v0.2.0…", "Downloading v0.2.0 … 40%"; "" for none.
     in property <string> update-item: "";
     in property <bool> update-enabled: true;
     in property <bool> safe-mode: false;
     in property <bool> crash-log: false;
     // Drops the shortcut when another program holds it.
-    in property <string> show-title: "Show now (Ctrl+Alt+Space)";
+    in property <string> show-title: "Show now";
     callback show();
     callback set-layout(string);
     callback edit-layouts();
@@ -614,7 +830,7 @@ export component Tray inherits SystemTrayIcon {
             activated => { root.toggle-start-at-login(); }
         }
         MenuItem {
-            title: "Check for updates…";
+            title: root.store-edition ? "Microsoft Store updates…" : "Check for updates…";
             activated => { root.check-updates(); }
         }
         if root.crash-log: MenuItem {

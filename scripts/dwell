@@ -1,0 +1,5 @@
+#!/bin/sh
+# Compatibility with the original checkout launcher. All commands live in Rust.
+set -eu
+cd "$(dirname "$0")/.."
+exec cargo dwell "${@:-help}"

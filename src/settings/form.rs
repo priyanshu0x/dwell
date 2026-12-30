@@ -17,8 +17,10 @@ pub enum Target {
     City,
     Units,
     IdleMinutes,
+    ShowShortcut,
     Layout,
     StartAtLogin,
+    DesktopStyle,
     AutoCheck,
     AutoInstall,
     /// A switch in `clock`: "hour24", "seconds" or "date".
@@ -53,6 +55,8 @@ pub enum Link {
     SettingsFile,
     Layouts,
     Guide,
+    Privacy,
+    StoreUpdates,
     /// The layout picker with live previews.
     ChooseLayout,
     /// The grid editor, on the layout on screen.
@@ -134,6 +138,10 @@ impl Row {
 /// The rows for the current settings. `start_at_login` is the real state
 /// (the registry), which settings.json doesn't hold.
 pub fn rows(config: &Config, secrets: &dyn SecretStore, start_at_login: bool, custom: &[CustomSection]) -> Vec<Row> {
+    rows_for(config, secrets, start_at_login, custom, crate::STORE)
+}
+
+fn rows_for(config: &Config, secrets: &dyn SecretStore, start_at_login: bool, custom: &[CustomSection], store: bool) -> Vec<Row> {
     let settings = &config.settings;
     let mut rows = Vec::new();
     let mut add = |tab: usize, anchor: &str, row: Row| rows.push(Row { tab, anchor: anchor.to_string(), ..row });
@@ -149,10 +157,33 @@ pub fn rows(config: &Config, secrets: &dyn SecretStore, start_at_login: bool, cu
             "Minutes without mouse or keyboard before the dashboard opens by itself.",
         ),
     );
+    add(TAB_GENERAL, "", Row::text(
+        Target::ShowShortcut, "Show shortcut", &settings.show_shortcut, "Off",
+        "Type Ctrl+Alt+Space or Ctrl+Shift+D. Clear to disable. Your desktop may ask for approval.",
+    ));
     add(TAB_GENERAL, "", Row::switch(Target::StartAtLogin, "Start at login", start_at_login, ""));
+    let styles = [
+        ("classic", "CLASSIC"),
+        ("playful", "PLAYFUL · AUTO"),
+        ("playfulDay", "PLAYFUL · DAY"),
+        ("playfulNight", "PLAYFUL · NIGHT"),
+    ];
+    let style = json!(settings.desktop_style);
+    add(TAB_GENERAL, "", Row {
+        selected: styles.iter().position(|(id, _)| style == *id).unwrap_or_default(),
+        help: if store {
+            "Choose Desk in Layout for displays 20 inches and larger. Auto uses day from 06:00 to 18:00 local time."
+        } else {
+            "Four-tile dashboard on displays 20 inches and larger. Auto uses day from 06:00 to 18:00 local time."
+        }.into(),
+        ..Row::new(Target::DesktopStyle, "Desktop style", Control::Choice(
+            styles.into_iter().map(|(id, label)| (id.to_string(), label.to_string())).collect()
+        ))
+    });
     add(TAB_GENERAL, "", Row::section("FILES AND HELP"));
     add(TAB_GENERAL, "", Row::link(Link::SettingsFile, "Everything else", "OPEN SETTINGS.JSON", "Schedule rules and the options this screen leaves out. Dwell reloads the file when you save it."));
     add(TAB_GENERAL, "", Row::link(Link::Guide, "Help", "OPEN THE GUIDE", "Every setting, with examples."));
+    add(TAB_GENERAL, "", Row::link(Link::Privacy, "Privacy", "PRIVACY POLICY", "What stays on this device and what connected services receive."));
 
     for spec in widgets::SPECS.iter().filter(|spec| spec.available) {
         // The clock and weather tile's settings are app-wide fields (other
@@ -242,6 +273,11 @@ pub fn rows(config: &Config, secrets: &dyn SecretStore, start_at_login: bool, cu
     add(TAB_LAYOUT, "", Row::link(Link::ArrangeTiles, "Tiles", "MOVE AND RESIZE TILES…", "Edits the layout on screen on its grid: drag tiles, resize them, add and remove widgets."));
     add(TAB_LAYOUT, "", Row::link(Link::Layouts, "By hand", "EDIT IN SETTINGS.JSON", "Copies the layout on screen into settings.json. Schedule rules are edited there too."));
 
+    if store {
+        let help = format!("Dwell {}. Microsoft Store manages updates for this installation.", crate::update::version::current());
+        add(TAB_UPDATES, "", Row::link(Link::StoreUpdates, "Updates", "OPEN MICROSOFT STORE", &help));
+        return rows;
+    }
     add(TAB_UPDATES, "", Row::link(Link::CheckUpdates, "Check now", "CHECK FOR UPDATES", &check_updates_help()));
     add(TAB_UPDATES, "", Row::switch(Target::AutoCheck, "Check for updates", settings.updates.auto_check, "A few times a day, in the background."));
     add(
@@ -368,6 +404,10 @@ pub fn plan(rows: &[Row], entries: &[Entry], config: &Config, now: NaiveDateTime
                     plan.city = Some((index, typed.to_string()));
                 }
             }
+            (Target::ShowShortcut, _) if typed != row.text => match crate::hotkey::Chord::parse(typed) {
+                Ok(chord) => plan.edits.push(Edit::Set(path(&["showShortcut"]), json!(chord.map(|c| c.label()).unwrap_or_default()))),
+                Err(problem) => problems.push((index, problem.into())),
+            },
             (Target::IdleMinutes, _) if typed != row.text => match parse_idle(typed) {
                 Ok(seconds) => plan.edits.push(Edit::Set(path(&["idle", "timeoutSeconds"]), json!(seconds))),
                 Err(problem) => problems.push((index, problem)),
@@ -375,6 +415,11 @@ pub fn plan(rows: &[Row], entries: &[Entry], config: &Config, now: NaiveDateTime
             (Target::Units, Control::Choice(options)) if moved => {
                 if let Some(value) = chosen(options) {
                     plan.edits.push(Edit::Set(path(&["units"]), json!(value)));
+                }
+            }
+            (Target::DesktopStyle, Control::Choice(options)) if moved => {
+                if let Some(value) = chosen(options) {
+                    plan.edits.push(Edit::Set(path(&["desktopStyle"]), json!(value)));
                 }
             }
             (Target::Layout, Control::Choice(options)) if moved => {
@@ -551,7 +596,7 @@ mod tests {
     impl Screen {
         fn open(value: Value, secrets: &MemoryStore) -> Screen {
             let config = config(value);
-            let rows = rows(&config, secrets, false, &[]);
+            let rows = rows_for(&config, secrets, false, &[], false);
             let entries = rows.iter().map(Row::entry).collect();
             Screen { config, rows, entries }
         }
@@ -612,6 +657,31 @@ mod tests {
     }
 
     #[test]
+    fn shortcut_edits_are_validated_and_can_be_cleared() {
+        let mut form = Screen::open(json!({}), &MemoryStore::default());
+        assert_eq!(form.config.settings.show_shortcut, crate::hotkey::DEFAULT);
+        form.type_in(Target::ShowShortcut, "Alt+");
+        assert!(form.plan().is_err());
+        for (typed, expected) in [(" ctrl + shift + d ", "Ctrl+Shift+D"), ("", "")] {
+            form.type_in(Target::ShowShortcut, typed);
+            assert_eq!(preview(&form.config, &form.plan().unwrap().edits).unwrap().settings.show_shortcut, expected);
+        }
+    }
+
+    #[test]
+    fn desktop_style_does_not_change_the_grid_or_legacy_theme() {
+        for id in ["classic", "playful", "playfulDay", "playfulNight"] {
+            let mut form = Screen::open(json!({ "activeLayout": "developer" }), &MemoryStore::default());
+            form.pick(Target::DesktopStyle, id);
+            let plan = form.plan().unwrap();
+            let mut expected = form.config.clone();
+            expected.settings.desktop_style = serde_json::from_value(json!(id)).unwrap();
+            assert_eq!(preview(&form.config, &plan.edits).unwrap(), expected);
+            assert_eq!(plan.is_empty(), id == "classic");
+        }
+    }
+
+    #[test]
     fn general_changes_become_edits_to_their_fields_only() {
         let mut screen = Screen::open(json!({}), &MemoryStore::default());
         let city = screen.type_in(Target::City, "  Lisbon ");
@@ -633,9 +703,17 @@ mod tests {
     }
 
     #[test]
+    fn store_offers_only_managed_updates_and_links_to_privacy() {
+        let rows = rows_for(&config(json!({})), &MemoryStore::default(), false, &[], true);
+        let targets: Vec<_> = rows.iter().filter(|row| row.tab == TAB_UPDATES).map(|row| &row.target).collect();
+        assert_eq!(targets, [&Target::Link(Link::StoreUpdates)]);
+        assert!(rows.iter().any(|row| row.target == Target::Link(Link::Privacy)));
+    }
+
+    #[test]
     fn every_row_is_on_a_tab_and_each_widget_has_its_own_section() {
         let custom = [CustomSection { id: "hn".into(), name: "Hacker News".into(), secrets: vec![("token".into(), "API token".into())] }];
-        let rows = rows(&config(json!({})), &MemoryStore::default(), false, &custom);
+        let rows = rows_for(&config(json!({})), &MemoryStore::default(), false, &custom, false);
         assert!(rows.iter().all(|row| row.tab < TABS.len()));
         for tab in 0..TABS.len() {
             assert!(rows.iter().any(|row| row.tab == tab && row.control != Control::Section), "{} is empty", TABS[tab]);

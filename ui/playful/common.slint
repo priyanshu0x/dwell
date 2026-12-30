@@ -1,0 +1,103 @@
+import { Numeral } from "numerals.slint";
+// The two palettes share geometry and live data. Only the illustration,
+// panel surface and accent colours change when the clock crosses a boundary.
+import "../fonts/Ubuntu.ttf";
+import { Desktop } from "../desktop.slint";
+import { Mono, ToolButton, HostApi } from "../widget_api.slint";
+
+export global Pine {
+    out property <color> ink: Desktop.day ? #263951 : #f8f4ff;
+    out property <color> digits: Desktop.day ? #213854 : #fff5de;
+    out property <color> muted: Desktop.day ? #5d6581 : #bbb8d7;
+    out property <color> accent: Desktop.day ? #ffa683 : #ffb69c;
+    out property <color> alert: Desktop.day ? #c45043 : #ffac9c;
+}
+
+export component Action inherits Rectangle {
+    in property <int> glyph;
+    callback clicked();
+    width: 34px;
+    height: 34px;
+    background: #202539ef;
+    border-radius: 10px;
+    ToolButton {
+        glyph: root.glyph;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component Label inherits Mono {
+    in property <length> unit;
+    font-weight: 436;
+    font-size: 19.5 * unit;
+    letter-spacing: 2.7 * unit;
+    color: Pine.ink;
+}
+
+export component Small inherits Label {
+    font-size: 18 * root.unit;
+    letter-spacing: root.unit;
+    color: Pine.muted;
+}
+
+export component Words inherits Text {
+    font-family: "Ubuntu";
+    color: Pine.ink;
+    overflow: elide;
+    vertical-alignment: center;
+}
+
+export component Digits inherits Text {
+    font-family: "Ubuntu";
+    color: Pine.digits;
+    font-weight: 700;
+    vertical-alignment: center;
+}
+
+// Positions follow the viewBox of the corresponding illustration. Dwell
+// rasterises text at its final size (no bitmap transform on small labels).
+export component Scene inherits Rectangle {
+    in property <int> columns;
+    in property <int> rows;
+    in property <string> heading;
+    in property <string> settings-id;
+    in property <bool> show-tools;
+    out property <length> u: root.width / root.columns;
+    out property <length> v: root.height / root.rows;
+    out property <length> unit: min(root.u, root.v);
+    Label {
+        x: root.u * 70;
+        y: root.v * (root.rows == 406 ? 58.5 : 60.5) - self.height / 2;
+        unit: root.unit;
+        text: root.heading;
+    }
+    @children
+    if root.show-tools && root.settings-id != "": Action {
+        x: parent.width - 54 * root.u;
+        y: 22 * root.v;
+        glyph: 2;
+        clicked => { HostApi.widget-settings(root.settings-id); }
+    }
+}
+
+// A proportional clock slot can be taller than it is wide relative to the
+// drawing. Vector cells keep both axes aligned to the scene without changing
+// font weight or clipping the tops of the digits during a toolbar transition.
+export component NumberPair inherits Rectangle {
+    in property <int> value;
+    in property <length> tracking;
+    Numeral {
+        x: 0px;
+        value: floor(root.value / 10);
+        width: (parent.width - root.tracking) / 2;
+        height: 100%;
+        fill: Pine.digits;
+    }
+    Numeral {
+        x: self.width + root.tracking;
+        value: mod(root.value, 10);
+        width: (parent.width - root.tracking) / 2;
+        height: 100%;
+        fill: Pine.digits;
+    }
+}

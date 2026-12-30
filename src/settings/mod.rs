@@ -34,8 +34,11 @@ pub struct Settings {
     pub clock: Clock,
     pub idle: Idle,
     pub tray_icon: bool,
+    pub show_shortcut: String,
     pub right_click_hides: bool,
     pub theme: Theme,
+    #[serde(skip_serializing_if = "DesktopStyle::is_classic")]
+    pub desktop_style: DesktopStyle,
     /// The layout last chosen by hand (or imported / defaulted).
     pub active_layout: String,
     /// When `active_layout` was chosen by hand; a schedule rule takes over
@@ -134,7 +137,42 @@ pub struct Idle {
     pub suppress_when_fullscreen: bool,
 }
 
-/// Only the dark look exists today; a light one slots in here.
+/// Separate from the legacy theme so older builds can still read the file.
+/// Only the four-tile desktop arrangement uses this preference.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DesktopStyle {
+    #[default]
+    Classic,
+    Playful,
+    PlayfulDay,
+    PlayfulNight,
+}
+
+impl DesktopStyle {
+    pub fn is_classic(&self) -> bool {
+        *self == Self::Classic
+    }
+
+    pub fn night(self, local_hour: u32) -> bool {
+        match self {
+            Self::PlayfulDay => false,
+            Self::PlayfulNight => true,
+            _ => !(6..18).contains(&local_hour),
+        }
+    }
+}
+
+#[test]
+fn desktop_lighting_uses_local_clock_unless_pinned() {
+    use DesktopStyle::*;
+    for hour in 0..24 {
+        assert_eq!(Playful.night(hour), hour < 6 || hour >= 18);
+        assert!(!PlayfulDay.night(hour));
+        assert!(PlayfulNight.night(hour));
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
@@ -151,8 +189,10 @@ impl Default for Settings {
             clock: Clock::default(),
             idle: Idle::default(),
             tray_icon: true,
+            show_shortcut: crate::hotkey::DEFAULT.into(),
             right_click_hides: true,
             theme: Theme::Dark,
+            desktop_style: DesktopStyle::Classic,
             active_layout: DEFAULT_LAYOUT.to_string(),
             active_since: None,
             layouts: Vec::new(),
@@ -201,6 +241,11 @@ impl Config {
                 "\"version\" is {}, written by a newer Dwell; this build reads version {CURRENT_VERSION}",
                 settings.version
             ));
+        }
+        match crate::hotkey::Chord::parse(&settings.show_shortcut) {
+            Err(error) => problems.push(format!("showShortcut: {error}")),
+            Ok(None) if !settings.tray_icon => problems.push("Keep the tray icon enabled when the shortcut is off.".into()),
+            _ => {}
         }
         if !IDLE_RANGE.contains(&settings.idle.timeout_seconds) {
             problems.push(format!(

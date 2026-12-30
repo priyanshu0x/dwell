@@ -1,0 +1,236 @@
+import { Desktop } from "../desktop.slint";
+import { MediaView, Cover, MediaTools, Slider, RepeatActions, RepeatControls } from "../widgets/media.slint";
+import { Pine, Scene, Small, Words } from "common.slint";
+
+component Transport inherits Rectangle {
+    in property <int> action;
+    in property <length> unit;
+    in property <bool> available;
+    in property <string> glyph;
+    width: root.unit * 68;
+    height: self.width;
+    border-radius: self.width / 2;
+    background: root.action == 1 ? Pine.accent : touch.has-hover ? #9589d32b : transparent;
+    opacity: root.available ? 1 : 0.4;
+    Path {
+        width: 34 * root.unit;
+        height: self.width;
+        viewbox-x: -17;
+        viewbox-y: -17;
+        viewbox-width: 34;
+        viewbox-height: 34;
+        commands: root.glyph;
+        fill: root.action == 1 ? #291c31 : Desktop.day ? #58486d : #e1dcf9;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { MediaView.act(root.action); }
+    }
+}
+
+// The artwork defines the profile of the seek bar. Only the played
+// fraction changes, so a paused player never needs animation frames.
+component Waveform inherits Rectangle {
+    in property <float> progress;
+    in property <length> v;
+    private property <[float]> bars: [
+        13.8, 30.9, 36.7, 40.3, 30.4, 17.9, 20.2, 19.0, 6.6, 15.3, 22.8, 31.8, 42.7, 42.8, 23.1, 20.1, 14.4, 9.1,
+        18.6, 24.7, 39.8, 26.4, 19.3, 21.2, 22.3, 10.2, 12.2, 21.7, 33.6, 39.9, 29.5, 33.8, 18.1, 19.6,
+        6.4, 12.6, 17.5, 27.3, 29.7, 35.3, 29.8, 19.2, 14.0, 8.7, 14.3, 23.0, 29.7, 25.6, 32.0, 39.1,
+        22.6, 8.9, 9.7, 20.8, 22.2, 23.9, 20.6, 41.1, 21.3, 13.9, 9.7, 16.5, 18.5, 39.7, 29.4, 23.7, 39.1,
+        33.0, 19.5, 6.2, 16.2, 26.1, 41.0, 34.9, 44.0, 40.5, 15.7, 14.9, 8.5, 19.6, 36.0, 25.6, 40.3,
+        32.2, 24.8, 21.6, 9.8
+    ];
+    for bar[i] in root.bars: Rectangle {
+        x: i * root.width / root.bars.length;
+        width: 0.59 * root.width / root.bars.length;
+        height: bar * root.v;
+        border-radius: self.width / 2;
+        background: (i + 0.5) / root.bars.length <= root.progress ? Pine.accent
+            : Desktop.day ? #cdb9b4 : #84779f;
+    }
+}
+
+export component PlayfulMusic inherits Scene {
+    in property <bool> widget-hovered;
+    columns: 1365;
+    rows: 406;
+    heading: "NOW PLAYING";
+    Small {
+        x: 251 * root.u;
+        y: 59 * root.v - self.height / 2;
+        width: MediaView.editing ? 150 * root.u : max(0px, root.width - self.x - tools.width - 60 * root.u);
+        text: MediaView.editing ? "REPEAT" : MediaView.subtitle;
+        overflow: elide;
+        unit: root.unit;
+    }
+    if MediaView.editing: RepeatActions {
+        x: 420 * root.u; y: 59 * root.v - self.height / 2;
+        width: 903 * root.u; day: Desktop.day;
+    }
+    tools := MediaTools {
+        visible: !MediaView.editing;
+        x: parent.width - self.width - 36 * root.u;
+        y: 59 * root.v - self.height / 2;
+        room: parent.width;
+        show-tools: root.show-tools;
+    }
+    if MediaView.state != 2: Rectangle {
+        Words {
+            y: 137 * root.v;
+            width: root.u * 1060;
+            text: MediaView.status != "" ? MediaView.status : MediaView.empty-title;
+            font-size: root.unit * 34;
+            font-weight: 700;
+            horizontal-alignment: center;
+        }
+        Words {
+            y: 209 * root.v;
+            width: root.u * 1060;
+            text: MediaView.empty-body;
+            font-size: root.unit * 24;
+            color: Pine.muted;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+        }
+    }
+    if MediaView.state == 2: Rectangle {
+        property <bool> sleeve: MediaView.aspect >= 0.95 && MediaView.aspect <= 1.05;
+        if self.sleeve: Image {
+            x: 148 * root.u; y: 122 * root.v;
+            width: 226 * root.u; height: 226 * root.v;
+            source: @image-url("art/record.svg");
+            image-fit: fill;
+        }
+        title := Words {
+            x: 420 * root.u;
+            y: MediaView.stream-only ? 114 * root.v : 135 * root.v - self.height / 2;
+            width: 770 * root.u;
+            text: MediaView.track;
+            wrap: MediaView.stream-only ? word-wrap : no-wrap;
+            max-lines: MediaView.stream-only ? 3 : 1;
+            font-family: "Noto Sans";
+            font-size: 31 * root.unit;
+            letter-spacing: -0.35 * root.unit;
+            font-weight: 600;
+        }
+        Words {
+            x: 420 * root.u;
+            y: MediaView.stream-only ? title.y + title.height + 8 * root.v : 179.5 * root.v - self.height / 2;
+            width: 770 * root.u;
+            text: MediaView.status != "" ? MediaView.status : MediaView.who;
+            color: MediaView.status != "" ? Pine.alert : Desktop.day ? #69627c : #c2bad6;
+            font-size: 23 * root.unit;
+        }
+        if MediaView.timed: Rectangle {
+            y: 215 * root.v;
+            height: 62 * root.v;
+            property <length> reserve: (MediaView.length-seconds >= 3600 ? 114 : 78) * root.u;
+            Small {
+                x: 420 * root.u;
+                text: seek.selecting ? MediaView.clock(seek.left-time) : seek.held ? MediaView.clock(floor(seek.shown * MediaView.length-seconds)) : MediaView.position;
+                unit: root.unit;
+            }
+            seek := Slider {
+                timeline: true;
+                x: 420 * root.u + parent.reserve;
+                width: 891 * root.u - 2 * parent.reserve;
+                height: parent.height;
+                usable: MediaView.can-seek;
+                custom-track: true;
+                value: MediaView.progress;
+                settle: MediaView.settle;
+                released(place) => { MediaView.seek(place); }
+                Waveform { progress: seek.shown; v: root.v; }
+            }
+            Small {
+                x: 1320 * root.u - self.width;
+                text: seek.selecting ? MediaView.clock(seek.right-time) : MediaView.length;
+                unit: root.unit;
+            }
+        }
+        if !MediaView.editing && !MediaView.stream-only: Transport {
+            x: 436 * root.u - self.width / 2;
+            y: 325 * root.v - self.height / 2;
+            unit: root.unit;
+            action: 3;
+            available: MediaView.can-previous;
+            glyph: "M10-11V11L-6 0ZM-10-11H-7V11H-10Z";
+        }
+        if !MediaView.editing && !MediaView.stream-only: Transport {
+            x: 510 * root.u - self.width / 2;
+            y: 325 * root.v - self.height / 2;
+            unit: root.unit;
+            action: 1;
+            available: MediaView.can-toggle;
+            glyph: MediaView.playing ? "M-10-12H-3V12H-10ZM3-12H10V12H3Z" : "M-7-13V13L13 0Z";
+        }
+        if !MediaView.editing && !MediaView.stream-only: Transport {
+            x: 584 * root.u - self.width / 2;
+            y: 325 * root.v - self.height / 2;
+            unit: root.unit;
+            action: 2;
+            available: MediaView.can-next;
+            glyph: "M-10-11V11L6 0ZM7-11H10V11H7Z";
+        }
+        if MediaView.editing: RepeatControls {
+            x: 420 * root.u;
+            y: 325 * root.v - self.height / 2;
+            height: min(44px, 55 * root.v);
+            width: 900 * root.u;
+        }
+        if !MediaView.editing && MediaView.has-volume: Rectangle {
+            y: 295 * root.v;
+            height: 60 * root.v;
+            TouchArea {
+                x: 1086 * root.u;
+                width: 60 * root.u;
+                mouse-cursor: pointer;
+                clicked => { MediaView.act(4); }
+                Path {
+                    width: 32 * root.unit; height: self.width;
+                    viewbox-width: 24; viewbox-height: 24;
+                    commands: MediaView.muted ? "M3 9h4l5-5v16l-5-5H3ZM16 9l6 6M22 9l-6 6"
+                        : "M3 9h4l5-5v16l-5-5H3ZM16 8q4 4 0 8M19 5q6 7 0 14";
+                    stroke: Desktop.day ? #554565 : #e2dfff;
+                    stroke-width: 2.4 * root.unit;
+                }
+            }
+            loud := Slider {
+                x: 1155 * root.u; width: 160 * root.u; height: parent.height;
+                custom-track: true;
+                value: MediaView.volume;
+                settle: MediaView.settle;
+                dragged(place) => { MediaView.set-volume(place); }
+                released(place) => { MediaView.set-volume(place); }
+                Rectangle {
+                    height: 8 * root.v;
+                    border-radius: self.height / 2;
+                    background: #9589d344;
+                    Rectangle {
+                        x: 0px; width: parent.width * loud.shown;
+                        border-radius: parent.border-radius;
+                        background: MediaView.muted ? Pine.muted : Desktop.day ? #9477dc : #b5a7fa;
+                    }
+                }
+                Rectangle {
+                    x: parent.width * loud.shown - self.width / 2;
+                    width: 16 * root.u; height: self.width;
+                    border-radius: self.width / 2;
+                    background: Desktop.day ? #7156a8 : #e6ddff;
+                }
+            }
+        }
+        Cover {
+            widget-hovered: root.widget-hovered;
+            help-room: root.width - self.x - self.width;
+            x: parent.sleeve ? 45 * root.u : 209.5 * root.u - self.width / 2;
+            y: 235.5 * root.v - self.height / 2;
+            width: parent.sleeve ? 235 * root.u : min(329 * root.u, 235 * root.v * MediaView.aspect);
+            height: parent.sleeve ? 235 * root.v : self.width / max(0.001, MediaView.aspect);
+            border-radius: min(20 * root.unit, self.height * 0.12, self.width * 0.12);
+            square-sleeve: true;
+            background: Desktop.day ? #f5cda3 : #534467;
+        }
+    }
+}

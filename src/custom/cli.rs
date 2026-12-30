@@ -1497,6 +1497,9 @@ fn shoot(
 /// fetches the data again.
 fn live_preview(dir: &Path, mode: DataMode, data_file: Option<PathBuf>, variant: &str, (width, height): (f32, f32), scale: f32) -> Result<(), String> {
     let preview = crate::WidgetPreview::new().map_err(|error| format!("couldn't open the preview: {error}"))?;
+    // The standalone preview starts its own Slint context outside run_app.
+    #[cfg(not(windows))]
+    slint::set_xdg_app_id(crate::win::XDG_APP_ID).map_err(|error| error.to_string())?;
     preview.set_tile_width(width);
     preview.set_tile_height(height);
     let shared = Shared::new(Wake::new(|| {}));

@@ -555,6 +555,9 @@ mechanisms: docs/reference.md, *Platforms*.
   window, and a newly opened window is what compositors give the keyboard
   to, which a re-shown one can't ask for. "Always on top" doesn't exist for
   Wayland programs; a fullscreen window is stacked above the rest anyway.
+  Slint forgets the fullscreen request with the window it closes but not
+  the flag that says it was made, so each show clears the flag first;
+  without that every second show was an ordinary window.
 - **Cost:** each show builds the native window again (on Windows that cost
   a quarter second of blank screen with the GPU renderer; not measured on
   Linux hardware). The dashboard opens on the screen the compositor picks,
@@ -562,6 +565,24 @@ mechanisms: docs/reference.md, *Platforms*.
 - **Rejected:** layer-shell (not in GNOME, and winit doesn't offer it);
   XWayland forced by default (blurry on fractional scaling, and the session
   can lack it).
+
+### The other screens go dark (Linux)
+
+- **Decision:** while the dashboard is open, every other monitor shows a
+  plain dark fullscreen window (`src/unix/curtain.rs`). `Esc` and the right
+  mouse button work there too. Windows doesn't do this yet.
+- **Why:** one lit screen beside the dashboard defeats a calm one (owner
+  request, 2026-12-25). A second dashboard would mean two of everything the
+  host drives: focus, editors, drag state.
+- **How:** curtains open on all screens first, the dashboard last, then the
+  curtain under it goes. The compositor gives the keyboard to the newest
+  window and chooses the dashboard's screen, and a Wayland program can
+  change neither. Open the dashboard after the curtains' first redraw,
+  with an 80 ms fallback. GNOME can defer reporting which screen a
+  curtain is on until another window opens. Waiting for every such
+  notification previously delayed the dashboard by half a second.
+- **Cost:** with several screens the dashboard opens a few frames later,
+  and each dark screen holds its own pixel buffers while shown.
 
 ### "Covered" on Linux: lost the keyboard on a single screen
 
@@ -600,30 +621,34 @@ mechanisms: docs/reference.md, *Platforms*.
   GNOME D-Bus fallback (GNOME before 48) inhibitors don't apply, and the
   guide says so.
 
-### The hotkey: X11 only; Wayland users bind `dwell --show`
+### Dashboard shortcut registration
 
-- **Decision:** `Ctrl+Alt+Space` is grabbed on the X11 root window (with
-  the Caps Lock and Num Lock variants). Under Wayland there is no hotkey,
-  nothing is said about it at each start, and the documented way is a
-  desktop shortcut that runs `dwell --show`.
-- **Why:** Wayland has no global keys for ordinary programs. The
-  GlobalShortcuts portal exists on KDE and GNOME 48+, but needs a session
-  per start, a consent dialog and an app id from an installed .desktop
-  file, which a single file in `~/.local/bin` doesn't have. Every desktop
-  can bind a command to a key, and `dwell --show` already asks the running
-  Dwell to show.
-- **Rejected:** grabbing through XWayland (works only while an X11 app has
-  the keyboard).
+- Dwell reads `showShortcut` at startup and replaces the registration when
+  the preference changes. The default is `Ctrl+Alt+Space`. Windows uses
+  RegisterHotKey and X11 grabs the key with Caps Lock and Num Lock variants.
+- The Linux installer provides `dwell.desktop`. Wayland sessions use that
+  identity with the GlobalShortcuts portal and display the desktop's grant.
+  Each binding has a dedicated connection so changing or clearing the key
+  retires the previous session. Late callbacks from older sessions are ignored.
+- The desktop controls approval. On systems without portal support the
+  user can assign `dwell show` in desktop settings.
+- GNOME can approve identical bindings for multiple apps. Check actual
+  accelerator arrays when Settings opens. Only a fresh install records
+  pre-existing app conflicts. After a matching grant, consume that record
+  once and confirm before replacing any keys. Preserve other shortcuts,
+  skip system/custom keys and roll back failed live rebinds.
 
 ### The tray is the desktop's StatusNotifierItem; Dwell is usable without one
 
 - **Decision:** the tray icon is Slint's (`ksni`, StatusNotifierItem).
   Where no tray host runs (GNOME without the AppIndicator extension), Dwell
   starts and runs without an icon; `dwell --show` opens the dashboard and
-  `S` there opens the settings.
+  `S` there opens the settings. The icon is shown once a host answers,
+  however late: Dwell asks every second for the first minute, then every 15.
 - **Why:** it is the one tray protocol all current desktops but stock
   GNOME implement. The old XEmbed tray is X11-only and gone from most
-  panels.
+  panels. The wait is there because GNOME starts login apps before its
+  extensions, and Slint registers an icon once and never tries again.
 
 ### Secrets in the Secret Service; no keyring means no secret, never a file
 
@@ -785,13 +810,25 @@ docs/widgets.md, *Controls that act on something else*.
   change of device), which means the `windows` crate's `implement` macro
   and its proc-macro crate, for something a one-second look covers. The
   look costs nothing measurable.
-- **It is the PC's volume on Windows, the player's on Linux.** Windows has
-  one obvious volume (the default device's). On Linux the mixer belongs
-  to PipeWire or PulseAudio, neither of which can be moved over D-Bus;
-  linking their client libraries for one slider was not worth it, and
-  running `wpctl` or `pactl` would be the PowerShell mistake again. MPRIS
-  players offer their own `Volume`, so the slider moves that, and is
-  absent for players without one.
+- **Dragging updates system volume immediately.** On Linux the owner
+  chose the same scope as Windows, the current default output. A player
+  switch changes the transport controls only. The worker uses the Rust
+  `pulseaudio` protocol crate with the local PulseAudio or PipeWire socket.
+  It resolves the current device for each operation and preserves the
+  channel balance. This also works with Chromium's fixed MPRIS volume.
+  A private PipeWire test switches between two virtual outputs and reads
+  the mixer while dragging, checking that the application's own level
+  stays unchanged.
+
+### Linux players without MPRIS
+
+mpv can publish a title through its PipeWire playback stream while
+only paused browsers appear on the session bus. Now Playing reads that
+metadata on the visible tile's volume tick. It keeps a single entry
+when the player also offers MPRIS and retains the player interface for
+controls. An audio stream can only report status and metadata. Dwell
+keeps the volume controls available and sends no playback commands
+for that entry. This requires no changes to mpv or its sandbox.
 
 ### Not in any built-in layout, and no settings
 
@@ -885,8 +922,5 @@ Defaults in the code that the owner has not confirmed:
 8. **Now playing downloads Linux covers.** A player's `https://` cover
    address (Spotify) is fetched once per track (docs above, *Linux covers
    from the web are fetched*). Keep, or show no cover for such players?
-9. **Now playing moves the PC's volume on Windows.** The slider and the
-   speaker act on the default output device, like the taskbar's. Should
-   they act on the shown player's own volume in the mixer instead?
-10. **Now playing is in no built-in layout.** It is only in the grid
+9. **Now playing is in no built-in layout.** It is only in the grid
     editor's list. Should Everyday or Focus carry it?

@@ -1,0 +1,167 @@
+import { Numeral } from "numerals.slint";
+import { Desktop } from "../desktop.slint";
+import { PomodoroView } from "../widgets/pomodoro.slint";
+import { Pine, Scene, Digits, NumberPair, Small, Label, Words } from "common.slint";
+
+component TimerButton inherits Rectangle {
+    in property <string> label;
+    in property <int> action;
+    in property <length> unit;
+    property <bool> primary: root.action == 1;
+    border-radius: self.height / 2;
+    border-color: touch.has-hover ? #957695 : #957695b3;
+    border-width: root.primary ? 0px : 2 * root.unit;
+    background: root.primary ? (touch.has-hover ? #ffc5a7 : Pine.accent)
+        : touch.has-hover ? #95769526 : transparent;
+    if root.primary: Path {
+        x: 25 * root.unit;
+        width: 24 * root.unit;
+        height: self.width;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.label == "PAUSE" ? "M3 1h6v22H3ZM15 1h6v22h-6Z" : "M2 1v23l19-12Z";
+        fill: #432136;
+    }
+    Label {
+        x: root.primary ? 60 * root.unit : (parent.width - self.width) / 2;
+        unit: root.unit;
+        text: root.label;
+        font-size: (root.primary ? 20 : 19) * root.unit;
+        letter-spacing: (root.primary ? 2 : 3) * root.unit;
+        color: root.primary ? #432136 : Pine.ink;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { PomodoroView.act(root.action); }
+    }
+}
+
+export component PlayfulTimer inherits Scene {
+    columns: 933;
+    rows: 406;
+    heading: "POMODORO";
+    settings-id: "pomodoro";
+    Small {
+        x: 235 * root.u;
+        y: 59 * root.v - self.height / 2;
+        unit: root.unit;
+        text: PomodoroView.phase-state;
+        color: Desktop.day ? #ab483e : #ffb69c;
+    }
+    if PomodoroView.time.character-count == 5: Rectangle {
+        x: 36 * root.u;
+        y: (251.5 - 164 * 0.75) * root.v;
+        height: 164 * 0.8 * root.v;
+        // Digit advance is 0.564 em, the colon advances 0.246 em.
+        property <length> digit: 164 * 0.564 * root.u;
+        property <length> gap: -7 * root.u;
+        property <length> colon: 164 * 0.246 * root.u;
+        NumberPair {
+            value: floor(PomodoroView.seconds-left / 60);
+            x: 0px;
+            width: parent.digit * 2 + parent.gap;
+            height: 100%;
+            tracking: parent.gap;
+        }
+        NumberPair {
+            value: mod(PomodoroView.seconds-left, 60);
+            x: parent.digit * 2 + parent.colon + 3 * parent.gap;
+            width: parent.digit * 2 + parent.gap;
+            height: 100%;
+            tracking: parent.gap;
+        }
+        Numeral {
+            value: 10;
+            x: parent.digit * 2 + 2 * parent.gap;
+            width: parent.digit;
+            height: 100%;
+            fill: Pine.digits;
+        }
+    }
+    if PomodoroView.time.character-count > 5: Digits {
+        x: 36 * root.u;
+        y: 196 * root.v - self.height / 2;
+        text: PomodoroView.time;
+        font-size: 109 * root.unit;
+        letter-spacing: -0.043 * self.font-size;
+    }
+    if PomodoroView.caption-warn || PomodoroView.status != "": Words {
+        x: 45 * root.u;
+        y: 266 * root.v;
+        width: 476 * root.u;
+        height: 27 * root.v;
+        text: PomodoroView.status != "" ? PomodoroView.status : PomodoroView.caption;
+        color: Pine.alert;
+        font-size: 18 * root.unit;
+    }
+    HorizontalLayout {
+        x: 45 * root.u;
+        y: 296 * root.v;
+        height: 65 * root.v;
+        spacing: 18 * root.u;
+        alignment: start;
+        TimerButton {
+            width: (PomodoroView.primary.character-count > 6 ? 242 : 178) * root.u;
+            label: PomodoroView.primary;
+            action: 1;
+            unit: root.unit;
+        }
+        if PomodoroView.can-undo: TimerButton {
+            width: 122 * root.u;
+            label: "UNDO";
+            action: 4;
+            unit: root.unit;
+        }
+        if !PomodoroView.can-undo && PomodoroView.can-skip: TimerButton {
+            width: 122 * root.u;
+            label: "SKIP";
+            action: 2;
+            unit: root.unit;
+        }
+        if !PomodoroView.can-undo && PomodoroView.can-reset: TimerButton {
+            width: 132 * root.u;
+            label: "RESET";
+            action: 3;
+            unit: root.unit;
+        }
+    }
+    // The tomato and the unfilled track are part of the illustration.
+    // Only the live progress stroke changes each second.
+    if PomodoroView.progress > 0: Path {
+        x: 561 * root.u - self.stroke-width / 2;
+        y: 45 * root.v - self.stroke-width / 2;
+        width: 312 * root.u + self.stroke-width;
+        height: 312 * root.v + self.stroke-width;
+        viewbox-width: 312;
+        viewbox-height: 312;
+        fit: fill;
+        stroke: Desktop.day ? #ef7865 : #ffab8e;
+        stroke-width: 14 * root.unit;
+        stroke-line-cap: round;
+        property <angle> angle: min(0.9999, PomodoroView.progress) * 360deg;
+        MoveTo { x: 156; y: 7; }
+        ArcTo {
+            radius-x: 149;
+            radius-y: 149;
+            x: 156 + 149 * sin(angle);
+            y: 156 - 149 * cos(angle);
+            sweep: true;
+            large-arc: PomodoroView.progress > 0.5;
+        }
+    }
+    Words {
+        x: 717 * root.u - self.width / 2;
+        y: 255 * root.v - self.height / 2;
+        font-size: 28 * root.unit;
+        font-weight: 700;
+        text: PomodoroView.round + " / " + PomodoroView.rounds;
+    }
+    Label {
+        x: 717 * root.u - self.width / 2;
+        y: 288 * root.v - self.height / 2;
+        text: PomodoroView.phase;
+        unit: root.unit;
+        font-size: 15 * root.unit;
+        color: Desktop.day ? #8a4950 : #f3b9ad;
+    }
+}

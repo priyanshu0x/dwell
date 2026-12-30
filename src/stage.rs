@@ -46,6 +46,20 @@ pub struct Canvas {
     pub height: f32,
 }
 
+/// Unknown panel sizes retain the user's original layout.
+pub fn large_monitor(inches: Option<f32>) -> bool {
+    inches.is_some_and(|d| d.is_finite() && d >= 20.0)
+}
+
+/// The four-tile dashboard fills the display. Keep the same proportions at
+/// 1080p, 1440p and 4K, including on a monitor set to 100% desktop scaling.
+/// The Slint stage interpolates from this inset to its resting margin.
+pub fn desktop_scale(width: f32, height: f32, canvas: Canvas) -> f32 {
+    (width * WIDTH_SHARE / canvas.width)
+        .min(height * TALL_HEIGHT_SHARE / canvas.height)
+        .max(MIN_SCALE)
+}
+
 /// Stage scale in effective pixels for a screen of the given effective size.
 pub fn effective_scale(width: f32, height: f32, canvas: Canvas) -> f32 {
     let canvas_w = canvas.width.max(1.0);
@@ -67,6 +81,23 @@ pub fn window_scale(width: f32, height: f32, system_scale: f32, canvas: Canvas) 
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    #[test]
+    fn large_monitor_threshold_is_physical_and_inclusive() {
+        assert!(!large_monitor(None));
+        assert!(!large_monitor(Some(19.99)));
+        assert!(large_monitor(Some(20.0)));
+        assert!(large_monitor(Some(24.0)));
+    }
+
+    #[test]
+    fn desktop_projection_keeps_the_same_margins_at_4k() {
+        let canvas = Canvas { width: 1948.0, height: 1036.0 };
+        let hd = desktop_scale(1920.0, 1080.0, canvas);
+        let uhd = desktop_scale(3840.0, 2160.0, canvas);
+        assert_eq!(uhd, 2.0 * hd);
+        assert!(uhd > MAX_SCALE);
+    }
 
     /// Real displays: physical size and Windows display scale.
     pub struct Display {

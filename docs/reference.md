@@ -13,6 +13,12 @@ to the repository root.
 - Tray daemon with idle auto-show; a fullscreen app in the foreground
   suppresses it, and the dashboard opens once that app goes away if the
   machine is still idle.
+- Before an automatic show, a worker checks for video holding the display
+  awake. Windows reports display requests through `SystemExecutionState`.
+  GNOME reports per-application idle inhibitors, including Chromium's
+  `Video Wake Lock`. On other Wayland desktops the compositor handles
+  inhibition. The check applies even when Now Playing is absent and does
+  not inspect browser tabs. A manual show always works.
 - The dashboard is topmost only while it is the foreground window
   (`win::spawn_foreground_watch`, an `EVENT_SYSTEM_FOREGROUND` hook): when
   another window takes the foreground (Alt+Tab, the Windows key, a click on
@@ -30,10 +36,17 @@ to the repository root.
   machine (idle past the timeout) a shown dashboard that is not in front is
   brought to the front on every one-second tick, so a window that opened by
   itself meanwhile doesn't get the first keys of whoever comes back.
-- `Ctrl+Alt+Space` or a tray click opens the dashboard at any time, on the
+- The configured shortcut (default `Ctrl+Alt+Space`) or a tray click opens the dashboard at any time, on the
   monitor the pointer is on. If another program holds the shortcut, a
   notification says so once per start (not after a crash restart) and the
   tray item drops the shortcut from its label.
+- When the dashboard opens, it renders its own fitted widgets once and
+  fades in that frame over 240 ms. The temporary image stays in memory
+  and is released after the transition. A surface above 9,437,184 pixels
+  or an unavailable snapshot opens directly to the live scene.
+  On Wayland, Dwell waits up to 160 ms for the compositor to report
+  the fullscreen output and for Slint to adopt its pixel dimensions.
+  This keeps the temporary window size out of the opening animation.
 - The first start (the one that creates settings.json) says where Dwell
   went: a tray notification ("Dwell is running in the tray", how to open
   the dashboard, the idle time) and a welcome note on the dashboard with
@@ -378,10 +391,19 @@ files, nothing in the tray.
   for every read so a change of device is followed.
 - **Source, Linux** (`src/widgets/media/mpris.rs`): every
   `org.mpris.MediaPlayer2.*` name on the session bus; signals from
-  `/org/mpris/MediaPlayer2` and `NameOwnerChanged` trigger a re-read. The
-  volume is the shown player's MPRIS `Volume` (mute sets it to 0 and puts it
-  back); a player without one gets no volume row. Other systems: the tile
-  says "Not available on this system".
+  `/org/mpris/MediaPlayer2` and `NameOwnerChanged` trigger a re-read.
+  A visible tile checks again after five seconds without a fresh read
+  to catch missed signals. Showing a hidden tile refreshes it immediately.
+  The worker also checks playback streams on its existing one-second
+  wakeup (`src/widgets/media/system_audio.rs`). An mpv stream or a
+  stream with media tags can supply the title, artist and pause state.
+  A matching MPRIS player takes precedence. A stream alone provides
+  no transport commands, artwork or timeline, so the tile hides those
+  controls. Calls, alerts and unclassified desktop sounds are excluded.
+  Volume and mute follow the system's default output through the local
+  PulseAudio socket, including PipeWire's PulseAudio service. Dwell
+  resolves the current output for every read and write, preserving
+  channel balance and leaving application volume settings alone.
 - **Threads:** one worker owns the source. The system's callbacks only mark
   the state stale; the worker re-reads and wakes the UI. Commands are sent
   to the worker and run in order, so a player that is slow to answer never
@@ -400,15 +422,49 @@ files, nothing in the tray.
   guess; a guess nobody confirms within 2.5 s is dropped. A command the
   player refuses, or that fails, is shown in the tile for 6 s. Buttons a
   player doesn't offer are dimmed, not disabled.
-- **Which player:** the one the system calls current (Windows), else one
-  that plays, else the first. With more than one, PLAYER n/m in the header
-  cycles; the choice lasts until that player goes away.
+- **Which player** follows Windows' current session or the Linux player
+  most recently observed starting playback. A playing session takes priority
+  over paused ones. If all pause, Linux remembers the most recent start.
+  PLAYER n/m cycles through a stable list and overrides automatic selection
+  until the chosen player goes away.
 - **Cover:** the session's thumbnail stream (Windows) or `mpris:artUrl`
   (Linux: a local file, or an `https://` address fetched once per track with
-  a 4 MB cap), decoded in memory once per track, shrunk to at most 384 px,
-  never written to disk.
+  a 4 MB cap), decoded in memory and never written to disk. A missing
+  local file is retried on refresh. Changes to its size or modification
+  time invalidate the decoded image even if its URL stays the same.
+  The media worker resamples the long edge to between 512 and 768 pixels.
+  Video covers keep their aspect ratio, with rounded corners on the image
+  itself. Square album art keeps its sleeve.
+- **Local media on Linux.** A local `xesam:url` provides a filename when
+  the player omits the title. Dwell drops the directory, extension and
+  a trailing bracketed download ID. When a playing or paused player
+  reports a seekable track with duration but neither URI nor artwork,
+  Dwell checks the bus owner's open files for one unambiguous media file.
+  A supplied title or artist remains intact and does not prevent this
+  lookup. For static artwork, Dwell checks the freedesktop thumbnail cache against the URI
+  and file modification time. It prefers large previews of at least 512
+  pixels, then tries a local FFmpeg with `fd:` input, then smaller cached
+  previews. One background job at a time reads a frame 10% into the video
+  (at most 30 seconds) or an embedded album cover. Output is limited to
+  768 pixels on the long side, 4 MiB and a five-second decoding budget.
+  If exact seeking times out at one second, the worker retries using a
+  nearby keyframe and remembers that choice for the current local file.
+  Live mode also requests frames at the selected video's playback position
+  every five seconds while playing and visible. Only the Live/Still choice
+  persists across restarts. Generated thumbnails remain in memory.
 - **Tests:** a `test-hooks` build with `DWELL_TEST_MEDIA=<file.json>` uses a
   scripted source instead of the system (docs/recovery.md, Testing).
+  On Linux with `pipewire`, `pipewire-pulse`, WirePlumber 0.5 or newer,
+  `pacat` and `pactl` installed,
+  run the live drag test with
+  `cargo test --locked --features test-hooks --test desktop_cli system_volume_is_live -- --ignored`.
+  It uses two virtual outputs to check a held drag, mute, unmute and
+  output switching. With mpv installed, run
+  `cargo test --locked --features test-hooks --test desktop_cli mpv_without_mpris -- --ignored`
+  to test a silent mpv stream alongside a simulated browser. Both tests
+  use private audio servers and session buses. With FFmpeg and libvpx,
+  `cargo test --locked --features test-hooks --test desktop_cli vlc_local_video -- --ignored`
+  tests an untagged WebM on a private MPRIS session.
 
 ## Custom widgets
 
@@ -436,8 +492,8 @@ limits): [docs/custom-widgets.md](custom-widgets.md).
 
 ## Not ported yet
 
-Settings UI, expenses and the idle counter (not planned), the
-WeatherAPI.com provider, light theme, macOS. Linux: see
+Expenses and the idle counter (not planned), the
+WeatherAPI.com provider, an app-wide light theme, macOS. Linux: see
 [Platforms](#platforms) for what differs and what is missing.
 
 ## Platforms
@@ -453,23 +509,25 @@ reasons). For users: [guide, Dwell on Linux](guide.md#dwell-on-linux).
 | Run-time files (lock, socket, breadcrumb page) | named kernel objects, nothing on disk | `$XDG_RUNTIME_DIR/dwell/` (mode 0700): `instance.lock`, `control.sock`, `crumbs.<pid>`, `chime.wav`; `/tmp/dwell-<uid>` without a runtime directory |
 | Secrets | Credential Manager, `Dwell:<id>` | Secret Service (`org.freedesktop.secrets`), default collection, label `Dwell:<id>`, attributes `application=dwell`, `namespace=Dwell`, `id=<id>`. No service or a locked keyring is an error that says so; never a file. |
 | Window | sized to the monitor under the pointer, hidden natively, topmost while in front | compositor fullscreen (Wayland when offered, else X11), closed on hide, never topmost |
+| Other monitors | left as they are | a dark fullscreen window on each while the dashboard is open |
 | Idle time | `GetLastInputInfo` | ext-idle-notify-v1, else `org.gnome.Mutter.IdleMonitor`, else XScreenSaver (X11 session); none: never idle |
 | Fullscreen app in front | foreground window covers its monitor | X11: `_NET_WM_STATE_FULLSCREEN` on the active window. Wayland: not known; idle inhibitors hold idle back instead |
 | Presentation mode, quiet hours | `SHQueryUserNotificationState` | not asked; the notification service applies its own do-not-disturb |
-| Hotkey | `RegisterHotKey` Ctrl+Alt+Space | X11: key grab on the root window. Wayland: none (`dwell --show` bound in the desktop) |
-| Tray | notification area | StatusNotifierItem; runs without one |
+| Hotkey | `RegisterHotKey` with `showShortcut` | X11: key grab on the root window. Wayland: GlobalShortcuts portal with desktop approval |
+| Tray | notification area | StatusNotifierItem, shown once a tray host answers; runs without one |
 | Notifications | from the tray icon | `org.freedesktop.Notifications` |
 | Message boxes | `MessageBoxW` | `zenity`, `kdialog`, `xmessage`, else a notification; always also on stderr |
 | Chime | `PlaySound` from memory | `pw-play`, `paplay` or `aplay` on a file in the runtime directory |
 | Single instance | named mutex | `flock` on `instance.lock` |
 | Show / update signals | named events | datagrams `show` / `update` to `control.sock` |
 | Start at login | `HKCU\...\Run`, value `DwellRs` | `~/.config/autostart/dwell.desktop` |
+| Dock and switcher icon | Application icon | Slint desktop ID `dwell` matches `applications/dwell.desktop` and `icons/hicolor/512x512/apps/dwell.png` in the XDG data directory. Installation and removal update the icon theme directory timestamp. |
 | Screen locked | WTS session flags | logind's `LockedHint` |
 | Session end | `WM_ENDSESSION` | SIGTERM, SIGHUP, SIGINT |
 | Crash exit codes | exception codes, `0xD3E10001` panic, `0xD3E10002` stuck | 128 + signal, 101 panic, 102 stuck |
 | A widget's command | job object: 1 GB, killed as a tree | process group, killed as a tree; no memory cap |
 | Opening links and files | `ShellExecute` | `xdg-open` (links: http, https and mailto only) |
-| Now playing | System Media Transport Controls sessions; the PC's output volume (Core Audio) | MPRIS players on the session bus; the player's own volume |
+| Now playing | System Media Transport Controls sessions and Core Audio output volume | MPRIS players, media stream titles and system output volume through PulseAudio or PipeWire |
 | HTTPS | SChannel (native-tls), Windows certificate store | rustls + ring, system certificate store |
 | Network reachable (before an update check) | Windows' connectivity hint | not asked; always tried |
 | Update asset | `dwell-<v>-windows-x64.exe` | `dwell-<v>-linux-x64`, `dwell-<v>-linux-arm64` |
@@ -519,7 +577,8 @@ JSON and refuses comments.
   "idle": { "timeoutSeconds": 300, "suppressWhenFullscreen": true },
   "trayIcon": true,
   "rightClickHides": true,
-  "theme": "dark",                      // the only theme so far
+  "theme": "dark",
+  "desktopStyle": "classic",            // also playful (automatic), playfulDay, playfulNight
   "activeLayout": "everyday",           // last chosen by hand
   "activeSince": "2026-12-07T09:41:00", // when; the schedule takes over at its next boundary
   "layouts": [ /* your own, or edited copies of built-ins */ ],
@@ -674,6 +733,15 @@ the layout chosen by hand is shown. A switch by hand wins until the next
 boundary (any rule starting or ending), then the schedule decides again.
 
 ## Screen sizes
+
+The [four-tile desktop dashboard](guide.md#desktop-monitors) has its own
+projection on monitors with a known physical diagonal of at least 20 inches.
+It uses the same saved tiles, options and editor grid. The illustration and
+live controls use the available width and height independently within a
+bounded aspect ratio. The outer margin is the smaller of 1% of the width
+and 1.7% of the height. Entering the top or bottom four physical pixels
+reveals the controls over 300 ms. They retract 320 ms after the pointer
+leaves the band. Other layouts follow the rules below.
 
 The stage is the active layout's canvas (its tiles' bounding box, in design
 pixels) and is scaled as a whole. The scale is worked out in Windows

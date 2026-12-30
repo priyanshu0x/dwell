@@ -46,7 +46,9 @@ pub fn run(show: bool) -> u32 {
     let owner = Owner::create();
     os::listen_for_session_end();
     let mut launch = Launch { show, after_crash: false };
-    let mut trial = install::load(&data_dir).filter(|record| record.phase == Phase::Trial);
+    // The Store owns the installed package, including any rollback.
+    let trial_record = || if crate::STORE { None } else { install::load(&data_dir).filter(|record| record.phase == Phase::Trial) };
+    let mut trial = trial_record();
     loop {
         if let Some(owner) = &owner {
             owner.reset();
@@ -64,6 +66,13 @@ pub fn run(show: bool) -> u32 {
         let snapshot = owner.as_ref().map(Owner::read).unwrap_or_default();
         let uptime = started.elapsed();
         if ending() {
+            return 0;
+        }
+        // Wayland can disappear before the session manager sends SIGTERM.
+        // Check before recording a crash or rolling back a trial update.
+        #[cfg(unix)]
+        if !timed_out && os::display_lost(code, snapshot.ready, os::wayland_path().as_deref()) {
+            eprintln!("dwell: Wayland display went away, ending session");
             return 0;
         }
         let exit = if timed_out { Exit::Crash } else { policy::classify(code, snapshot.quitting) };
@@ -101,7 +110,7 @@ pub fn run(show: bool) -> u32 {
                 let mut state = super::load(&data_dir);
                 state.after_update();
                 let _ = super::save(&data_dir, &state);
-                trial = install::load(&data_dir).filter(|record| record.phase == Phase::Trial);
+                trial = trial_record();
                 launch = Launch { show: false, after_crash: false };
             }
             Exit::Crash => {
@@ -391,6 +400,55 @@ mod os {
     use std::process::Child;
     use std::sync::atomic::Ordering;
     use std::time::Duration;
+
+    pub(super) fn wayland_path() -> Option<std::path::PathBuf> {
+        #[cfg(feature = "test-hooks")]
+        if std::env::var_os(crate::recovery::headless::ENV).is_some() {
+            return None;
+        }
+        if std::env::var_os("WAYLAND_SOCKET").is_some() {
+            return None; // Inherited descriptor, no reliable path to probe.
+        }
+        let path = std::path::PathBuf::from(std::env::var_os("WAYLAND_DISPLAY").filter(|s| !s.is_empty())?);
+        if path.is_absolute() {
+            return Some(path);
+        }
+        let runtime = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+        runtime.is_absolute().then(|| runtime.join(path))
+    }
+
+    pub(super) fn display_lost(code: u32, ready: bool, path: Option<&std::path::Path>) -> bool {
+        use std::io::ErrorKind;
+        use std::os::unix::net::UnixStream;
+
+        // Slint startup and event-loop errors share code 3. Only probe after
+        // the daemon ran its first timer. A crashed compositor can leave a
+        // stale socket behind, so existence alone isn't enough.
+        if !ready || code != super::policy::code::STARTUP_FAILED {
+            return false;
+        }
+        path.is_some_and(|path| {
+            matches!(UnixStream::connect(path), Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused))
+        })
+    }
+
+    #[test]
+    fn only_a_running_ui_losing_its_display_skips_recovery() {
+        use super::policy::code::STARTUP_FAILED;
+        use std::os::unix::net::UnixListener;
+
+        let path = std::env::temp_dir().join(format!("dwell-wayland-test-{}", std::process::id()));
+        let listener = UnixListener::bind(&path).unwrap();
+        assert!(!display_lost(STARTUP_FAILED, true, Some(&path)));
+        drop(listener);
+        assert!(display_lost(STARTUP_FAILED, true, Some(&path)));
+        std::fs::remove_file(&path).unwrap();
+        assert!(display_lost(STARTUP_FAILED, true, Some(&path)));
+        assert!(!display_lost(STARTUP_FAILED, false, Some(&path)));
+        assert!(!display_lost(STARTUP_FAILED, true, None));
+        assert!(!display_lost(139, true, Some(&path)));
+        assert!(!display_lost(101, true, Some(&path)));
+    }
 
     /// True once the child has exited; otherwise returns after half a second.
     pub fn wait_a_while(child: &mut Child) -> bool {

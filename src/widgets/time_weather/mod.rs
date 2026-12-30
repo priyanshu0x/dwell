@@ -181,6 +181,11 @@ impl Widget for TimeWeather {
 
         let now = chrono::Local::now();
         let clock = view::clock(now.naive_local(), settings.clock.hour24, settings.clock.seconds);
+        data.set_full_date(now.format("%A, %-d %B").to_string().into());
+        data.set_night(!(6..18).contains(&chrono::Timelike::hour(&now)));
+        data.set_city(city.into());
+        data.set_hours(chrono::Timelike::hour(&now) as i32);
+        data.set_minutes(chrono::Timelike::minute(&now) as i32);
         data.set_time(clock.time.into());
         data.set_time_fit(clock.fit);
         let (font, weight, fit) = crate::win::clock_digits();

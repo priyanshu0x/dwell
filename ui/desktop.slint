@@ -1,0 +1,244 @@
+// Navigation belongs to the window, outside the saved layout. Only the
+// four-tile presentation uses these edge regions.
+import { Mono } from "widget_api.slint";
+import { LayoutView } from "layouts.slint";
+import { SettingsView } from "settings.slint";
+
+export global Desktop {
+    pure callback artwork(string, bool, int, int) -> image;
+    in property <bool> idle-available;
+    in property <string> idle-label;
+    in property <string> idle-normal;
+    in property <string> idle-detail;
+    in-out property <int> idle-edge;
+    callback choose-idle(int, bool);
+    public function idle-choice(minutes: int, snooze: bool) {
+        idle-edge = 0;
+        choose-idle(minutes, snooze);
+    }
+    in property <bool> playful;
+    in property <bool> night;
+    callback choose-night(bool);
+    out property <bool> day: playful && !night;
+}
+
+component EdgeButton inherits Rectangle {
+    in property <string> icon;
+    in property <string> label;
+    callback clicked();
+    height: 44px;
+    width: label == "" ? self.height : title.preferred-width + 70px;
+    border-width: 1.5px;
+    border-color: touch.has-hover ? #9990c9aa : #8981ad44;
+    border-radius: self.height / 2;
+    background: touch.has-hover ? #9589d333 : transparent;
+    Path {
+        x: root.label == "" ? (parent.width - self.width) / 2 : 19px;
+        width: 19px;
+        height: 19px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.icon;
+        stroke: title.color;
+        stroke-width: 1.7px;
+    }
+    title := Mono {
+        x: 50px;
+        text: root.label;
+        font-size: 16px;
+        font-weight: 436;
+        letter-spacing: 1.7px;
+        color: Desktop.day ? #35475a : #e4e0ff;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component EdgeBar inherits Rectangle {
+    in property <bool> bottom;
+    in property <bool> active;
+    in property <length> band;
+    out property <bool> hovered: touch.has-hover;
+    property <float> slide: root.active ? 1 : 0;
+    animate slide { duration: 300ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    // The full band stays live after entry, including the route from the
+    // trigger to the buttons. A hidden button must never intercept clicks.
+    height: root.active ? root.band + 8phx : 4phx;
+    touch := TouchArea {
+        Rectangle {
+            visible: root.slide > 0;
+            opacity: root.slide;
+            height: root.band;
+            y: (root.bottom ? parent.height - self.height : 0px) + (root.bottom ? 1 : -1) * (1 - root.slide) * root.band;
+            HorizontalLayout {
+                padding-left: root.band;
+                padding-right: root.band;
+                y: (parent.height - self.height) / 2;
+                height: 44px;
+                spacing: 15px;
+                EdgeButton {
+                    icon: "M2 3H22V21H2ZM12 3V21M2 14H12M12 9H22";
+                    label: "LAYOUTS";
+                    clicked => { LayoutView.open-picker(); }
+                }
+                EdgeButton {
+                    icon: "M3 16L16 3L21 8L8 21H3ZM13 6L18 11";
+                    label: "EDIT";
+                    clicked => { LayoutView.start-editing(); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                EdgeButton {
+                    icon: "M8 12a4 4 0 1 1 8 0 4 4 0 1 1-8 0ZM4 12a8 8 0 1 1 16 0 8 8 0 1 1-16 0ZM12 1V4M12 20V23M1 12H4M20 12H23M4 4L6 6M18 18L20 20M4 20L6 18M18 6L20 4";
+                    label: Desktop.playful ? "" : "SETTINGS";
+                    // In Playful, reveal the gear when approaching the
+                    // lighting button. Keep the resting edge bar uncluttered.
+                    opacity: !Desktop.playful || touch.mouse-x > root.width - root.band - 480px ? 1 : 0;
+                    animate opacity { duration: 120ms; }
+                    clicked => { SettingsView.request(); }
+                }
+                if Desktop.idle-available: EdgeButton {
+                    icon: "M12 2A10 10 0 1 0 12 22A10 10 0 1 0 12 2ZM12 6V12L16 15";
+                    label: Desktop.idle-label;
+                    clicked => { Desktop.idle-edge = root.bottom ? 2 : 1; }
+                }
+                if Desktop.playful: EdgeButton {
+                    icon: Desktop.day ? "M12 2A10 10 0 1 0 22 13A9 9 0 0 1 12 2Z"
+                        : "M7 12a5 5 0 1 1 10 0 5 5 0 1 1-10 0ZM12 0V4M12 20V24M0 12H4M20 12H24M3 3L6 6M18 18L21 21M3 21L6 18M18 6L21 3";
+                    label: Desktop.day ? "NIGHT" : "DAY";
+                    clicked => { Desktop.choose-night(Desktop.day); }
+                }
+            }
+        }
+    }
+}
+
+export component DesktopNavigation inherits Rectangle {
+    in property <bool> available;
+    private property <int> edge;
+    out property <length> band: max(52px, min(112px, root.height * 0.07));
+    private property <float> reveal: root.edge != 0 ? 1 : 0;
+    animate reveal { duration: 300ms; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    out property <length> margin: min(root.width * 0.01, root.height * 0.017);
+    out property <length> inset: root.margin + (root.band - root.margin) * root.reveal;
+    changed available => { if (!root.available) { root.edge = 0; } }
+    visible: root.available;
+    top := EdgeBar {
+        y: 0px;
+        band: root.band;
+        active: root.edge == 1;
+        changed hovered => { if (self.hovered) { root.edge = 1; } }
+    }
+    bottom := EdgeBar {
+        y: parent.height - self.height;
+        band: root.band;
+        bottom: true;
+        active: root.edge == 2;
+        changed hovered => { if (self.hovered) { root.edge = 2; } }
+    }
+    Timer {
+        interval: 320ms;
+        running: Desktop.idle-edge == 0 && root.edge != 0 && !top.hovered && !bottom.hovered;
+        triggered => { root.edge = 0; }
+    }
+}
+
+export component IdleCorner inherits Rectangle {
+    width: label.preferred-width + 22px;
+    border-radius: self.height / 2;
+    border-width: 1px;
+    border-color: tap.has-hover ? #969dad70 : #969dad38;
+    background: tap.has-hover ? #ffffff0d : transparent;
+    label := Mono {
+        text: Desktop.idle-label;
+        font-size: min(10px, root.height - 3px);
+        letter-spacing: 1.6px;
+        color: tap.has-hover ? #f3f7fc : #98a4b6;
+    }
+    tap := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Desktop.idle-edge = 1; }
+    }
+}
+
+component IdleChoice inherits Rectangle {
+    in property <string> label;
+    in property <int> minutes;
+    in property <bool> snooze;
+    in property <bool> selected;
+    height: 40px;
+    border-radius: 11px;
+    border-width: 1px;
+    border-color: root.selected ? (Desktop.day ? #499d88 : #91d9bc) : Desktop.day ? #283f561e : #d7dfff20;
+    background: root.selected ? (Desktop.day ? #d6f3e7 : #27423e)
+        : tap.has-hover ? (Desktop.day ? #e2eced : #343e53) : (Desktop.day ? #f2f5f4 : #232938);
+    Text {
+        color: Desktop.day ? #203852 : #e9eef8;
+        text: root.label;
+        font-size: 15px; font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    tap := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Desktop.idle-choice(root.minutes, root.snooze); }
+    }
+}
+
+export component IdleMenu inherits Rectangle {
+    in property <length> band;
+    property <color> ink: Desktop.day ? #203852 : #f1f4ff;
+    property <color> subtle: Desktop.day ? #526982 : #a9b6cc;
+    TouchArea { clicked => { Desktop.idle-edge = 0; } }
+    card := Rectangle {
+        width: min(430px, parent.width - 32px);
+        height: 304px;
+        x: max(12px, parent.width - self.width - root.band);
+        y: clamp(Desktop.idle-edge == 2 ? parent.height - root.band - self.height : root.band, 6px, parent.height - self.height - 6px);
+        border-radius: 20px;
+        border-width: 1px;
+        border-color: Desktop.day ? #a8c5bf : #475369;
+        background: Desktop.day ? #fffef7 : #161c29;
+        drop-shadow-blur: 20px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: #05091938;
+        TouchArea {}
+        Text {
+            x: 22px; y: 18px;
+            text: "Automatic opening"; color: root.ink;
+            font-size: 21px; font-weight: 700;
+        }
+        Text {
+            x: 22px; y: 49px; width: parent.width - 38px; overflow: elide;
+            text: Desktop.idle-detail; color: root.subtle; font-size: 14px;
+        }
+        Mono {
+            x: 22px; y: 86px; text: "IDLE DELAY  ·  FOR THE NEXT HOUR";
+            font-size: 12px; letter-spacing: 1.1px; color: root.subtle;
+        }
+        HorizontalLayout {
+            x: 22px; y: 109px; height: 40px; width: parent.width - 44px; spacing: 7px;
+            for m in [1, 2, 5, 10, 15, 30]: IdleChoice {
+                label: m + "m"; minutes: m;
+                selected: Desktop.idle-label == "IDLE " + m + "m";
+            }
+        }
+        Mono {
+            x: 22px; y: 167px; text: "SNOOZE AND HIDE";
+            font-size: 12px; letter-spacing: 1.1px; color: root.subtle;
+        }
+        HorizontalLayout {
+            x: 22px; y: 190px; height: 40px; width: parent.width - 44px; spacing: 7px;
+            for m in [15, 30, 60, 120]: IdleChoice {
+                label: m < 60 ? m + " min" : (m / 60) + " hr";
+                minutes: m; snooze: true;
+            }
+        }
+        IdleChoice {
+            x: 22px; y: 246px; width: parent.width - 44px;
+            label: "Use normal delay  ·  " + Desktop.idle-normal;
+            minutes: 0;
+        }
+    }
+}

@@ -98,14 +98,13 @@ pub struct View {
     /// The empty state's two lines.
     pub empty_title: String,
     pub empty_body: String,
-    /// The shown player, for `Msg::Watch`.
-    pub key: Option<String>,
     pub track: String,
     /// The artist, or the app when the player names none.
     pub who: String,
     pub album: String,
     pub cover: Option<Cover>,
     pub playing: bool,
+    pub stream_only: bool,
     pub can_toggle: bool,
     pub can_next: bool,
     pub can_previous: bool,
@@ -221,9 +220,8 @@ impl Model {
 
     /// Takes a press: shows its effect now and returns what to send.
     pub fn act(&mut self, action: Action, snapshot: &Snapshot, volume: Option<Volume>, now: Instant) -> Option<(Option<String>, Command)> {
-        let index = self.pick(snapshot);
-        let player = index.map(|index| &snapshot.players[index]);
-        let key = player.map(|player| player.key.clone());
+        // Output commands always target the desktop's current device,
+        // even when a different player is pinned.
         match action {
             Action::Volume(level) => {
                 volume?;
@@ -231,16 +229,20 @@ impl Model {
                 self.volume = Hope::new(level, now);
                 // Moving the slider is asking for sound, as in Windows' own.
                 self.muted = Hope::new(false, now);
-                return Some((key, Command::Volume(level)));
+                return Some((None, Command::Volume(level)));
             }
             Action::Mute => {
                 let muted = !self.shown_volume(volume)?.muted;
                 self.muted = Hope::new(muted, now);
-                return Some((key, Command::Mute(muted)));
+                return Some((None, Command::Mute(muted)));
             }
             _ => {}
         }
-        let (player, index) = (player?, index?);
+        let index = self.pick(snapshot)?;
+        let player = &snapshot.players[index];
+        if player.stream_only && action != Action::Switch {
+            return None;
+        }
         if !self.hopes_for(player) {
             self.forget_player_hopes();
             self.hoped = Some(player.key.clone());
@@ -276,12 +278,12 @@ impl Model {
             }
             Action::Volume(_) | Action::Mute => return None,
         };
-        Some((key, command))
+        Some((Some(player.key.clone()), command))
     }
 
     pub fn view(&self, snapshot: &Snapshot, volume: Option<Volume>, now: Instant) -> View {
-        let status = self.status.as_ref().map(|(message, _)| message.clone()).unwrap_or_default();
-        if let Some(reason) = &snapshot.unavailable {
+        let mut status = self.status.as_ref().map(|(message, _)| message.clone()).unwrap_or_default();
+        if let Some(reason) = snapshot.unavailable.as_ref().filter(|_| snapshot.players.is_empty()) {
             return View {
                 state: STATE_UNAVAILABLE,
                 subtitle: "NOT AVAILABLE".into(),
@@ -302,6 +304,11 @@ impl Model {
         };
         let player = &snapshot.players[index];
         let playing = self.shown_playing(player);
+        // A paused browser can otherwise hide a second browser that the
+        // desktop blocked. Keep working controls and explicit choices intact.
+        if !playing && self.chosen.is_none() && status.is_empty() {
+            status = snapshot.unavailable.clone().unwrap_or_default();
+        }
         let timeline = self.shown_timeline(player).filter(|timeline| timeline.length >= 1.0);
         let at = timeline.map_or(0.0, |timeline| position(&timeline, playing, now));
         let length = timeline.map_or(0.0, |timeline| timeline.length);
@@ -312,12 +319,18 @@ impl Model {
             subtitle: if player.app.is_empty() { state.to_string() } else { format!("{state} · {}", player.app.to_uppercase()) },
             empty_title: String::new(),
             empty_body: String::new(),
-            key: Some(player.key.clone()),
             track: if player.title.is_empty() { "Unknown title".into() } else { player.title.clone() },
-            who: if player.artist.is_empty() { player.app.clone() } else { player.artist.clone() },
+            who: if !player.artist.is_empty() {
+                player.artist.clone()
+            } else if player.stream_only {
+                format!("Playback controls in {}", player.app)
+            } else {
+                player.app.clone()
+            },
             album: player.album.clone(),
             cover: player.cover.clone(),
             playing,
+            stream_only: player.stream_only,
             can_toggle: player.can_toggle,
             can_next: player.can_next,
             can_previous: player.can_previous,
@@ -353,6 +366,8 @@ mod tests {
             artist: "Artist".into(),
             album: String::new(),
             playing,
+            stream_only: false,
+            local_video: false,
             can_toggle: true,
             can_next: true,
             can_previous: true,
@@ -424,6 +439,39 @@ mod tests {
         let off = Snapshot { unavailable: Some("Not available on this system".into()), ..Snapshot::default() };
         let view = Model::default().view(&off, None, now);
         assert_eq!((view.state, view.empty_title.as_str()), (STATE_UNAVAILABLE, "Not available on this system"));
+    }
+
+    #[test]
+    fn a_system_stream_keeps_volume_and_player_switching_without_transport_commands() {
+        let now = Instant::now();
+        let mut stream = player("mpv", true, now);
+        stream.stream_only = true;
+        stream.timeline = None;
+        let sources = Snapshot { players: vec![stream, player("Browser", false, now)], current: Some(0), ..Default::default() };
+        let mut model = Model::default();
+        for action in [Action::Toggle, Action::Previous, Action::Next, Action::Seek(0.5)] {
+            assert_eq!(model.act(action, &sources, LOUD, now), None);
+        }
+        let view = model.view(&sources, LOUD, now);
+        assert!(view.stream_only && view.playing && view.has_volume && !view.timed);
+        assert_eq!(model.act(Action::Volume(0.3), &sources, LOUD, now), Some((None, Command::Volume(0.3))));
+        assert_eq!(model.act(Action::Mute, &sources, LOUD, now), Some((None, Command::Mute(true))));
+        model.act(Action::Switch, &sources, LOUD, now);
+        assert_eq!(model.act(Action::Toggle, &sources, LOUD, now), Some((Some("Browser".into()), Command::Toggle)));
+    }
+
+    #[test]
+    fn a_paused_session_does_not_hide_a_blocked_browser() {
+        let now = Instant::now();
+        let mut snapshot = one(false, now);
+        snapshot.unavailable = Some("Access to Vivaldi was blocked.".into());
+        let model = Model::default();
+        let view = model.view(&snapshot, None, now);
+        assert_eq!(view.state, STATE_PLAYER);
+        assert_eq!(view.status, "Access to Vivaldi was blocked.");
+        assert!(view.can_toggle);
+        snapshot.players[0].playing = true;
+        assert!(model.view(&snapshot, None, now).status.is_empty());
     }
 
     #[test]
@@ -567,19 +615,21 @@ mod tests {
         let now = Instant::now();
         let two = Snapshot { unavailable: None, players: vec![player("Spotify", true, now), player("Chrome", false, now)], current: Some(0) };
         let mut model = Model::default();
-        assert_eq!(model.view(&two, LOUD, now).key.as_deref(), Some("Spotify"));
+        assert_eq!(model.view(&two, LOUD, now).subtitle, "PLAYING · SPOTIFY");
         assert_eq!(model.act(Action::Switch, &two, LOUD, now), None);
         let view = model.view(&two, LOUD, now);
-        assert_eq!((view.key.as_deref(), view.player_index, view.players), (Some("Chrome"), 1, 2));
-        // Commands go to the chosen one.
+        assert_eq!((view.subtitle.as_str(), view.player_index, view.players), ("PAUSED · CHROME", 1, 2));
+        // Only transport commands go to the chosen player.
         assert_eq!(model.act(Action::Next, &two, LOUD, now), Some((Some("Chrome".into()), Command::Next)));
+        assert_eq!(model.act(Action::Volume(0.3), &two, LOUD, now), Some((None, Command::Volume(0.3))));
+        assert_eq!(model.act(Action::Mute, &two, LOUD, now), Some((None, Command::Mute(true))));
         model.act(Action::Switch, &two, LOUD, now);
-        assert_eq!(model.view(&two, LOUD, now).key.as_deref(), Some("Spotify"));
+        assert_eq!(model.view(&two, LOUD, now).subtitle, "PLAYING · SPOTIFY");
         model.act(Action::Switch, &two, LOUD, now);
         // Chrome closes.
         let left = one(true, now);
         model.settle(&left, LOUD, now);
-        assert_eq!(model.view(&left, LOUD, now).key.as_deref(), Some("Spotify"));
+        assert_eq!(model.view(&left, LOUD, now).subtitle, "PLAYING · SPOTIFY");
         assert!(model.chosen.is_none());
     }
 

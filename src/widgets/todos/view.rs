@@ -138,6 +138,28 @@ pub fn list_rows(tasks: &[Task], cx: &Context) -> Vec<Row> {
     rows
 }
 
+/// Playful has no date headers. Keep today's label on each task and keep
+/// pending completions in the open list until the undo window expires.
+pub struct PlayfulList {
+    pub open: Vec<Row>,
+    pub done: Vec<Row>,
+    pub done_count: usize,
+}
+
+pub fn playful_list(tasks: &[Task], cx: &Context) -> PlayfulList {
+    let laid_out = as_laid_out(tasks, cx);
+    let mut list = PlayfulList { open: Vec::new(), done: Vec::new(), done_count: 0 };
+    for group in model::arrange(&laid_out, cx.today, cx.hide_done, cx.sort) {
+        if group.section == Section::Done {
+            list.done_count = group.items.len();
+            list.done.extend(group.items.iter().take(DONE_SHOWN).map(|item| row(item, cx, false)));
+        } else {
+            list.open.extend(group.items.iter().map(|item| row(item, cx, false)));
+        }
+    }
+    list
+}
+
 /// The focus variant: the one task to do next, then a few more.
 pub fn focus_rows(tasks: &[Task], cx: &Context, then: usize) -> (Option<Row>, Vec<Row>) {
     let laid_out = as_laid_out(tasks, cx);
@@ -279,6 +301,29 @@ mod tests {
     }
 
     #[test]
+    fn playful_keeps_dates_and_undo_without_group_headers() {
+        let none = HashSet::new();
+        let undo = HashSet::from(["a".to_string()]);
+        let mut tasks = vec![
+            task("a", "Recent", 1, None),
+            task("b", "Due", 1, Some("2026-12-07")),
+            task("c", "Complete", 1, None),
+        ];
+        tasks[0].done = true;
+        tasks[2].done = true;
+        let context = cx(&undo, &none);
+        let list = playful_list(&tasks, &context);
+        assert_eq!(titles(&list.open), ["Due", "Recent"]);
+        assert_eq!(list.open[0].meta, "Today");
+        assert!(list.open[1].undoable);
+        assert_eq!(list.done_count, 1);
+        assert_eq!(titles(&list.done), ["Complete"]);
+        let hidden = playful_list(&tasks, &Context { hide_done: true, ..context });
+        assert_eq!(hidden.done_count, 0);
+        assert!(hidden.done.is_empty());
+    }
+
+    #[test]
     fn a_long_done_history_draws_only_the_latest() {
         let none = HashSet::new();
         let mut tasks: Vec<Task> = (0..5000)
@@ -293,6 +338,8 @@ mod tests {
         let started = std::time::Instant::now();
         let rows = list_rows(&tasks, &cx(&none, &none));
         assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+        let list = playful_list(&tasks, &cx(&none, &none));
+        assert_eq!((list.done_count, list.done.len()), (5000, DONE_SHOWN));
         assert_eq!(rows.len(), 1 + 1 + DONE_SHOWN);
         assert_eq!((rows[1].title.as_str(), rows[1].meta.as_str()), ("DONE", "5000"));
         assert_eq!(rows[2].id, "d4999", "most recent first");

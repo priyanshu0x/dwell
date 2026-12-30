@@ -411,6 +411,21 @@ pub struct Snapshot {
     pub fault: Option<u32>,
 }
 
+/// The status command reads a copy of the running child's version without
+/// attaching a page or taking ownership of the supervisor's resources.
+#[cfg(unix)]
+pub fn live_version(bytes: &[u8]) -> Option<String> {
+    use std::mem::offset_of;
+    let field = |at: usize| Some(u32::from_ne_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+    if field(offset_of!(Page, magic))? != MAGIC {
+        return None;
+    }
+    let len = field(offset_of!(Page, version_len))?;
+    let start = offset_of!(Page, version);
+    let raw = bytes.get(start..start + ID_LEN)?;
+    (len > 0).then(|| text(raw, len))
+}
+
 /// Supervisor side: the page, created before each daemon starts.
 pub struct Owner {
     page: *mut Page,

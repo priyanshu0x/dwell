@@ -1,0 +1,5 @@
+# Bootstrap the Rust CLI before an installed copy is on PATH.
+[alias]
+dwell = "run --locked --release --"
+setup = "dwell setup"
+register = "setup"

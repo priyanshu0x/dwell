@@ -2,10 +2,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod alerts;
+mod cli;
 mod custom;
+mod desktop;
 mod editor;
 mod fallback;
 mod host;
+mod hotkey;
+mod idle_delay;
 mod layout;
 mod layout_ui;
 mod net;
@@ -41,6 +45,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 const WINDOW_TITLE: &str = "Dwell";
 const SETTINGS_POLL_TICKS: u32 = 5;
+const STORE: bool = cfg!(all(windows, feature = "microsoft-store"));
+const STORE_UPDATES: &str = "ms-windows-store://downloadsandupdates";
+const PRIVACY_URL: &str = "https://github.com/priyanshu0x/dwell/blob/main/PRIVACY.md";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LaunchMode {
@@ -96,6 +103,10 @@ struct Launch {
 
 impl Launch {
     fn parse(args: &[String], executable: &str) -> Launch {
+        Self::parse_for(args, executable, STORE)
+    }
+
+    fn parse_for(args: &[String], executable: &str, store: bool) -> Launch {
         let flag = |name: &str| args.iter().any(|arg| arg.eq_ignore_ascii_case(name));
         let (child, after_crash) = (flag("--child"), flag("--after-crash"));
         let args: Vec<String> = args.iter().filter(|arg| !arg.eq_ignore_ascii_case("--child") && !arg.eq_ignore_ascii_case("--after-crash")).cloned().collect();
@@ -109,6 +120,7 @@ impl Launch {
             Some(arg) if arg == "/c" || arg.starts_with("/c:") => LaunchMode::Screensaver,
             Some("/p") => LaunchMode::Preview,
             None if executable.to_lowercase().ends_with(".scr") => LaunchMode::Screensaver,
+            None if store && !child => LaunchMode::Show,
             _ => LaunchMode::Daemon,
         };
         let layout = match mode {
@@ -129,29 +141,7 @@ impl Launch {
     }
 }
 
-const USAGE: &str = "\
-Dwell - a calm dashboard for the moments your PC is idle.
-
-  dwell                  Start Dwell in the tray. If it is already running,
-                         open the dashboard instead.
-  dwell --show           Start Dwell (if needed) and open the dashboard now.
-  dwell --daemon         Start Dwell in the tray; do nothing if it already
-                         runs (what Start at login uses).
-  dwell --dev [layout]   Try the dashboard in an ordinary window. Saves
-                         nothing: no settings, secrets or caches.
-  dwell widget ...       Custom widgets: create, check, install, update.
-                         `dwell widget help` lists the commands.
-  dwell update ...       Check for and install a new version.
-                         `dwell update help` lists the commands.
-  dwell version          Print the version.
-  dwell --help           This text.
-  /s /c /p               Screen-saver modes, when installed as a .scr.
-
-Once it runs: Ctrl+Alt+Space or a click on the tray icon opens the
-dashboard, Esc hides it, F1 lists the keys, S opens Settings (also in the
-tray menu). Everything is kept in settings.json, which you can edit too.
-User guide: docs/guide.md in https://github.com/priyanshu0x/dwell
-";
+use cli::USAGE;
 
 /// The first `--option` this build doesn't know, if any. Bare words and
 /// `/x` screen-saver arguments are left alone, as the Kotlin launcher did.
@@ -190,6 +180,9 @@ pub struct App {
     /// Set once the dashboard has auto-opened for the current idle stretch,
     /// so dismissing it doesn't immediately reopen it.
     idle_handled: Cell<bool>,
+    idle_delay: RefCell<idle_delay::Delay>,
+    /// A desktop may have to answer over D-Bus before an automatic show.
+    display_check_pending: Cell<bool>,
     /// Seconds the dashboard has been covered by another app on its screen.
     covered_secs: Cell<u32>,
     ticks: Cell<u32>,
@@ -212,8 +205,7 @@ pub struct App {
     exit_code: Cell<u32>,
     /// This start created settings.json: say once where Dwell went.
     first_run: Cell<bool>,
-    /// False once another program turned out to hold Ctrl+Alt+Space.
-    hotkey_ok: Cell<bool>,
+    hotkey: hotkey::State,
     /// The settings screen, while it is open.
     form: RefCell<Option<settings_ui::Form>>,
     /// Bumped when the screen opens or closes, so a city lookup that
@@ -251,6 +243,17 @@ impl App {
 }
 
 fn main() {
+    // A minimal Windows installation may have none of the generic font
+    // families Slint probes. Load an application-local default before the
+    // renderer (or any worker thread) starts.
+    if STORE && std::env::var_os("SLINT_DEFAULT_FONT").is_none() {
+        if let Ok(exe) = std::env::current_exe() {
+            let font = exe.with_file_name("Assets").join("InterTight-Regular.ttf");
+            if font.is_file() {
+                std::env::set_var("SLINT_DEFAULT_FONT", font);
+            }
+        }
+    }
     std::process::exit(run() as i32);
 }
 
@@ -271,12 +274,17 @@ fn run() -> u32 {
     // quietly, never behind a Windows fault dialog (src/recovery/fault.rs).
     recovery::fault::install();
     recovery::install_panic_hook();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
     // `dwell widget|update|version ...` are command-line tools, not app launches.
     match args.first().map(|arg| arg.to_lowercase()).as_deref() {
         Some("widget") => return custom::cli::main(&args[1..]) as u32,
+        Some("update") if STORE => {
+            custom::cli::attach_console();
+            say("Microsoft Store manages Dwell updates. Open the Store and select Downloads.\n");
+            return 0;
+        }
         Some("update") => return update::cli::main(&args[1..]) as u32,
-        Some("version") | Some("--version") => return update::cli::version_main(&args[1..]) as u32,
+        Some("version") | Some("--version") | Some("-v") => return update::cli::version_main(&args[1..]) as u32,
         // Without this, `--help` would start the tray daemon in silence.
         Some("help") | Some("--help") | Some("-h") | Some("/?") => {
             custom::cli::attach_console();
@@ -284,6 +292,9 @@ fn run() -> u32 {
             return 0;
         }
         _ => {}
+    }
+    if let Some(code) = cli::dispatch(&mut args) {
+        return code;
     }
     if let Some(option) = unknown_option(&args) {
         custom::cli::attach_console();
@@ -300,7 +311,7 @@ fn run() -> u32 {
         if !win::claim_single_instance() {
             if single == WhenAlreadyRunning::ShowThenExit {
                 // A newer exe opened by hand: the running one updates itself.
-                if launch.bare && update::handover::run() {
+                if !STORE && launch.bare && update::handover::run() {
                     return 0;
                 }
                 win::signal_show();
@@ -332,7 +343,11 @@ fn run() -> u32 {
 }
 
 fn run_app(launch: Launch) -> Result<u32, slint::PlatformError> {
-
+    win::watch_screens();
+    // Set the identity after backend selection and before the first window.
+    // GNOME uses it to resolve the dock and switcher icon for every surface.
+    #[cfg(not(windows))]
+    slint::set_xdg_app_id(win::XDG_APP_ID)?;
     let persist = launch.mode != LaunchMode::Dev;
     let data_dir = settings::store::data_dir();
     let secrets: Box<dyn SecretStore> =
@@ -346,7 +361,7 @@ fn run_app(launch: Launch) -> Result<u32, slint::PlatformError> {
     });
     let daemon = matches!(launch.mode, LaunchMode::Daemon | LaunchMode::Show);
     let recovery = if persist && daemon { recovery::load(&data_dir) } else { recovery::policy::State::default() };
-    let updater = update::Updater::new(&data_dir, persist && daemon, wake.clone());
+    let updater = update::Updater::new(&data_dir, !STORE && persist && daemon, wake.clone());
     let after_crash = launch.after_crash;
     let app = Rc::new(App {
         launch,
@@ -369,6 +384,8 @@ fn run_app(launch: Launch) -> Result<u32, slint::PlatformError> {
         visible: Cell::new(false),
         tray: RefCell::new(None),
         idle_handled: Cell::new(false),
+        idle_delay: RefCell::default(),
+        display_check_pending: Cell::new(false),
         covered_secs: Cell::new(0),
         ticks: Cell::new(0),
         beat_clocks: Cell::new(None),
@@ -379,7 +396,7 @@ fn run_app(launch: Launch) -> Result<u32, slint::PlatformError> {
         notice: RefCell::new(None),
         exit_code: Cell::new(recovery::policy::code::QUIT),
         first_run: Cell::new(false),
-        hotkey_ok: Cell::new(true),
+        hotkey: hotkey::State::default(),
         form: RefCell::new(None),
         form_epoch: Cell::new(0),
         layouts: layout_ui::State::default(),
@@ -412,16 +429,25 @@ fn run_app(launch: Launch) -> Result<u32, slint::PlatformError> {
             },
             Duration::from_secs(4),
         );
-        win::spawn_show_hotkey(|| on_ui_thread(show_dashboard), |registered| on_ui_thread(move |app| hotkey_result(app, registered)));
+        hotkey::sync(&app);
+        win::spawn_control_listeners(
+            || on_ui_thread(settings_ui::open),
+            || on_ui_thread(|_| {
+                recovery::crumb::quitting();
+                let _ = slint::quit_event_loop();
+            }),
+        );
         win::spawn_show_listener(|| on_ui_thread(show_dashboard));
         // Other apps can come in front of the dashboard (Alt+Tab and the rest).
         win::spawn_foreground_watch(WINDOW_TITLE);
-        win::spawn_update_listener(|| {
-            on_ui_thread(|app| {
-                app.updater.borrow_mut().adopt_staged();
-                tray::sync(app);
-            })
-        });
+        if !STORE {
+            win::spawn_update_listener(|| {
+                on_ui_thread(|app| {
+                    app.updater.borrow_mut().adopt_staged();
+                    tray::sync(app);
+                })
+            });
+        }
         announce_startup(&app);
     }
     // Widgets load their saved state (a running timer) and fill the tray now,
@@ -492,6 +518,9 @@ fn announce_startup(app: &Rc<App>) {
     if let Some((title, body)) = no_idle {
         win::tray_notification(title, body, true);
     }
+    if STORE {
+        return;
+    }
     if let Ok(exe) = std::env::current_exe() {
         update::install::cleanup(&exe);
     }
@@ -516,21 +545,22 @@ fn announce_startup(app: &Rc<App>) {
 /// The hotkey thread's answer. A first start says where Dwell went (it has
 /// no window of its own); a taken hotkey is said once, or the shortcut
 /// would just silently do nothing.
-fn hotkey_result(app: &Rc<App>, registered: bool) {
-    app.hotkey_ok.set(registered);
+fn hotkey_result(app: &Rc<App>, label: String) {
+    app.hotkey.active.replace(label.clone());
+    if let Some(ui) = app.dashboard() { ui.set_show_shortcut(label.as_str().into()); }
     tray::sync(app);
-    if app.first_run.get() {
+    if app.first_run.replace(false) {
         let minutes = app.config.borrow().settings.idle.timeout_seconds.div_ceil(60);
-        let (title, body) = win::first_run_notice(registered, u64::from(minutes));
+        let (title, body) = win::first_run_notice(&label, u64::from(minutes));
         win::tray_notification(title, &body, true);
-    } else if let Some((title, body)) = win::hotkey_refused_notice().filter(|_| !registered && !app.launch.after_crash) {
-        win::tray_notification(title, body, true);
+    } else if label.is_empty() && !app.launch.after_crash && !app.config.borrow().settings.show_shortcut.trim().is_empty() {
+        win::tray_notification("Dwell shortcut unavailable", "Open Dwell from the tray or launcher. Check Show shortcut in General settings.", true);
     }
 }
 
 /// "Updated to vX.Y.Z", once, when the new version has proved it starts.
 fn announce_update(app: &Rc<App>) {
-    if !app.persist || !app.keeps_running() {
+    if STORE || !app.persist || !app.keeps_running() {
         return;
     }
     let Some(record) = update::install::load(&app.data_dir) else { return };
@@ -621,13 +651,16 @@ fn tick(app: &Rc<App>) {
     host::pulse_widgets(app, &beat(app));
     if app.visible.get() {
         fit_to_window(app);
+        if let Some(ui) = app.dashboard() { sync_idle_control(app, &ui); }
         host::pump_widgets(app, false, false);
     }
     if app.keeps_running() {
         recovery::crumb::beat();
         watch_idle(app);
         hide_covered_dashboard(app);
-        update_tick(app);
+        if !STORE {
+            update_tick(app);
+        }
     }
     #[cfg(feature = "test-hooks")]
     {
@@ -655,6 +688,14 @@ fn test_invoke(app: &Rc<App>, invocation: &str) {
         ("open-widgets-folder", Some(tray)) => tray.invoke_open_widgets_folder(),
         ("open-crash-log", Some(tray)) => tray.invoke_open_crash_log(),
         ("show", _) => show_dashboard(app),
+        ("lighting", _) => {
+            if let Some(ui) = app.dashboard() {
+                let _ = std::fs::write(arg.trim(), if ui.global::<Desktop>().get_day() { "day" } else { "night" });
+            }
+        }
+        ("idle-delay", _) => {
+            let _ = std::fs::write(arg.trim(), format!("{:?}", app.idle_delay.borrow().threshold()));
+        }
         ("hide", _) => {
             if let Some(ui) = app.dashboard() {
                 ui.invoke_dismiss();
@@ -689,6 +730,21 @@ fn test_invoke(app: &Rc<App>, invocation: &str) {
             let (picker, editing, settings) = view.unwrap_or_default();
             let text = format!("visible {} picker {picker} editing {editing} settings {settings} layout {}", app.visible.get(), app.shown_layout.borrow());
             let _ = std::fs::write(arg.trim(), text);
+        }
+        ("media-state" | "media-track" | "media-art" | "media-range", _) => {
+            if let Some(ui) = app.dashboard() {
+                let media = ui.global::<MediaView>();
+                let text = match action {
+                    "media-track" => media.get_track(),
+                    "media-range" => format!("{}-{}", media.get_repeat_start(), media.get_repeat_end()).into(),
+                    "media-art" => {
+                        let size = media.get_art().size();
+                        format!("{}x{}", size.width, size.height).into()
+                    }
+                    _ => media.get_subtitle(),
+                };
+                let _ = std::fs::write(arg.trim(), text.as_str());
+            }
         }
         (_, _) => {
             if let Some(ui) = app.dashboard() {
@@ -765,10 +821,14 @@ mod drive {
                     window.dispatch_event(WindowEvent::KeyReleased { text });
                 }
             }
-            // `mouse down|move|up|click <x> <y>`
+            // `mouse down|move|up|click <x> <y> [shift]`
             "mouse" => {
                 let position = at(window, number(1), number(2));
                 let button = PointerEventButton::Left;
+                let shift = words.get(3) == Some(&"shift");
+                if shift {
+                    window.dispatch_event(WindowEvent::KeyPressed { text: Key::Shift.into() });
+                }
                 match words.first().copied() {
                     Some("down") => {
                         window.dispatch_event(WindowEvent::PointerMoved { position });
@@ -782,6 +842,9 @@ mod drive {
                         window.dispatch_event(WindowEvent::PointerReleased { position, button });
                     }
                     _ => {}
+                }
+                if shift {
+                    window.dispatch_event(WindowEvent::KeyReleased { text: Key::Shift.into() });
                 }
             }
             // `sweep <x0> <y0> <x1> <y1> <period ms> <seconds>`: a held drag
@@ -874,14 +937,47 @@ fn split(before: (Duration, Duration), now: (Duration, Duration)) -> (Duration, 
 }
 
 fn watch_idle(app: &Rc<App>) {
-    let (threshold_ms, suppress_fullscreen) = {
-        let config = app.config.borrow();
-        (config.settings.idle.timeout_seconds * 1000, config.settings.idle.suppress_when_fullscreen)
-    };
-    if win::idle_millis() < threshold_ms {
-        app.idle_handled.set(false);
+    if !idle_show_due(app) || app.display_check_pending.get() {
         return;
     }
+    // Probe only at the point of opening, independently of the Now Playing
+    // tile. A slow session bus must never stall the UI or a manual show.
+    static PROBE: std::sync::OnceLock<std::sync::mpsc::Sender<()>> = std::sync::OnceLock::new();
+    let worker = PROBE.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = std::thread::Builder::new().name("dwell-display".into()).spawn(move || {
+            while rx.recv().is_ok() {
+                let busy = win::display_requested();
+                on_ui_thread(move |app| {
+                    app.display_check_pending.set(false);
+                    // Re-check idle time, focus and dismissal after the reply.
+                    if !busy && idle_show_due(app) {
+                        app.idle_handled.set(true);
+                        open_dashboard(app, true);
+                    }
+                });
+            }
+        });
+        tx
+    });
+    app.display_check_pending.set(worker.send(()).is_ok());
+}
+
+fn idle_show_due(app: &Rc<App>) -> bool {
+    let (normal, suppress_fullscreen) = {
+        let config = app.config.borrow();
+        (config.settings.idle.timeout_seconds, config.settings.idle.suppress_when_fullscreen)
+    };
+    let threshold = {
+        let mut delay = app.idle_delay.borrow_mut();
+        delay.sync(normal, win::monotonic().0);
+        delay.threshold()
+    };
+    if win::idle_millis() < threshold.unwrap_or(normal) * 1000 {
+        app.idle_handled.set(false);
+        return false;
+    }
+    if threshold.is_none() { return false; }
     // While nobody is at the machine a shown dashboard is the front window,
     // every tick: whatever took the keyboard from it (a window that opened
     // by itself, a show that Windows refused the foreground) would otherwise
@@ -889,22 +985,18 @@ fn watch_idle(app: &Rc<App>) {
     // switched away on purpose.
     if app.visible.get() {
         if !dashboard_left_behind(app) {
-            return;
+            return false;
         }
     } else if app.idle_handled.get() {
-        return;
+        return false;
     }
     // Safe mode after crashes with the dashboard up and no known cause.
     if app.recovery.borrow().safe.as_ref().is_some_and(|safe| safe.no_auto_show) {
-        return;
+        return false;
     }
     // Don't interrupt fullscreen video, games or presentations. Keep
     // polling: the dashboard opens once fullscreen ends if still idle.
-    if suppress_fullscreen && win::foreground_is_fullscreen() {
-        return;
-    }
-    app.idle_handled.set(true);
-    show_dashboard(app);
+    !(suppress_fullscreen && win::foreground_is_fullscreen())
 }
 
 /// Shown, but another app was brought in front of it (`win::spawn_foreground_watch`).
@@ -936,7 +1028,22 @@ fn hide_covered_dashboard(app: &Rc<App>) {
     }
 }
 
+fn sync_idle_control(app: &App, ui: &Dashboard) {
+    let now = win::monotonic().0;
+    let mut delay = app.idle_delay.borrow_mut();
+    delay.sync(app.config.borrow().settings.idle.timeout_seconds, now);
+    let (button, detail, normal) = delay.labels(now);
+    let desktop = ui.global::<Desktop>();
+    if desktop.get_idle_label().as_str() != button { desktop.set_idle_label(button.into()); }
+    if desktop.get_idle_detail().as_str() != detail { desktop.set_idle_detail(detail.into()); }
+    if desktop.get_idle_normal().as_str() != normal { desktop.set_idle_normal(normal.into()); }
+}
+
 fn show_dashboard(app: &Rc<App>) {
+    open_dashboard(app, false);
+}
+
+fn open_dashboard(app: &Rc<App>, automatic: bool) {
     host::reload_settings_if_changed(app);
 
     if app.visible.get() {
@@ -956,21 +1063,42 @@ fn show_dashboard(app: &Rc<App>) {
             let Ok(ui) = Dashboard::new() else {
                 return;
             };
+            ui.set_show_shortcut(app.hotkey.active.borrow().as_str().into());
             wire_dashboard(app, &ui);
             *app.dashboard.borrow_mut() = Some(ui.clone_strong());
             ui
         }
     };
 
+    sync_idle_control(app, &ui);
+    app.idle_delay.borrow_mut().shown(automatic, win::monotonic().0);
     app.visible.set(true);
     recovery::crumb::set_visible(true);
+    ui.set_preparing(true);
     host::push_to_dashboard(app);
     host::pump_widgets(app, false, true);
-    if app.launch.mode != LaunchMode::Dev {
-        cover_pointer_monitor(&ui);
+    if app.launch.mode == LaunchMode::Dev {
+        open_window(app, &ui, first_show);
+        return;
     }
+    cover_pointer_monitor(&ui);
+    let right_click_hides = app.config.borrow().settings.right_click_hides;
+    let dismiss = {
+        let ui = ui.as_weak();
+        move || {
+            if let Some(ui) = ui.upgrade() {
+                ui.invoke_user_dismiss();
+            }
+        }
+    };
+    let app = app.clone();
+    win::darken_other_screens(right_click_hides, dismiss, move || open_window(&app, &ui, first_show));
+}
+
+fn open_window(app: &Rc<App>, ui: &Dashboard, first_show: bool) {
     if first_show {
         if ui.show().is_err() {
+            win::clear_dark_screens();
             app.dashboard.borrow_mut().take();
             app.visible.set(false);
             return;
@@ -983,14 +1111,18 @@ fn show_dashboard(app: &Rc<App>) {
         win::raise_own_window(WINDOW_TITLE);
     }
     win::focus_own_window(WINDOW_TITLE);
-    // The real window size is only known once the window is mapped.
-    Timer::single_shot(Duration::from_millis(30), {
+    // Wayland supplies the fullscreen size asynchronously. Start checking
+    // it on the next turn. Other backends keep their normal mapping delay.
+    let delay = Duration::from_millis(30);
+    #[cfg(not(windows))]
+    let delay = if win::wayland_session() && app.launch.mode != LaunchMode::Dev { Duration::ZERO } else { delay };
+    Timer::single_shot(delay, {
         let app = Rc::downgrade(app);
         move || {
             if let Some(app) = app.upgrade() {
                 // A freshly created window is not findable until it is mapped.
                 win::cap_own_window_size(WINDOW_TITLE);
-                fit_to_window(&app);
+                prepare_opening(&app, 20);
                 win::focus_own_window(WINDOW_TITLE);
                 confirm_front(&app, 0);
             }
@@ -1008,6 +1140,50 @@ fn show_dashboard(app: &Rc<App>) {
             }
         });
     }
+}
+
+fn prepare_opening(app: &Rc<App>, _remaining: u8) {
+    let Some(ui) = app.dashboard().filter(|ui| app.visible.get() && ui.get_preparing() && ui.get_shown()) else {
+        return;
+    };
+    // Fall back to the current dimensions after 160 ms if the compositor
+    // never reports the output. The ordinary resize checks still run.
+    #[cfg(not(windows))]
+    if app.launch.mode != LaunchMode::Dev && _remaining > 0 && !win::fullscreen_ready(ui.window().size()) {
+        let weak = Rc::downgrade(app);
+        Timer::single_shot(Duration::from_millis(8), move || {
+            if let Some(app) = weak.upgrade() {
+                prepare_opening(&app, _remaining - 1);
+            }
+        });
+        return;
+    }
+    apply_window_size(app, &ui);
+    fade_in(&ui);
+    app.idle_delay.borrow_mut().presented(win::monotonic().0);
+}
+
+/// The software renderer cannot redraw every gradient, path and glyph
+/// smoothly at desktop resolutions. Flatten the freshly fitted scene once
+/// per opening. The temporary image stays in memory only for the fade.
+fn fade_in(ui: &Dashboard) {
+    ui.set_preparing(false);
+    let size = ui.window().size();
+    // Keep the two temporary RGBA buffers below 72 MiB. On an oversized
+    // surface or a renderer without snapshots the live scene is ready.
+    if u64::from(size.width) * u64::from(size.height) > 4096 * 2304 {
+        return;
+    }
+    let Ok(frame) = ui.window().take_snapshot() else { return };
+    // Start the animation clock on the next turn, after rasterization.
+    ui.set_preparing(true);
+    let weak = ui.as_weak();
+    Timer::single_shot(Duration::ZERO, move || {
+        let Some(ui) = weak.upgrade().filter(|ui| ui.get_preparing() && ui.get_shown()) else { return };
+        // The window has a solid background, so every pixel is opaque.
+        ui.set_opening_frame(slint::Image::from_rgba8_premultiplied(frame));
+        ui.set_preparing(false);
+    });
 }
 
 /// Checks after a show that the dashboard really got the keyboard, and asks
@@ -1043,9 +1219,14 @@ fn confirm_front(app: &Rc<App>, attempt: usize) {
 /// so the UI's design-pixel layout is rasterised directly at the final size
 /// (scaling it with a transform instead clips small text).
 fn fit_to_window(app: &Rc<App>) {
-    let Some(ui) = app.dashboard() else {
-        return;
-    };
+    // A tick can coincide with the first configure. Avoid replacing the
+    // intended layout with one calculated for a placeholder window.
+    if let Some(ui) = app.dashboard().filter(|ui| !ui.get_preparing()) {
+        apply_window_size(app, &ui);
+    }
+}
+
+fn apply_window_size(app: &Rc<App>, ui: &Dashboard) {
     let size = ui.window().size();
     if size.width == 0 || size.height == 0 {
         return;
@@ -1053,14 +1234,31 @@ fn fit_to_window(app: &Rc<App>) {
     // The window may have moved to a monitor with a different scale.
     let system_scale = win::window_display_scale(WINDOW_TITLE).unwrap_or(1.0);
     let system_scale = if system_scale.is_finite() && system_scale > 0.0 { system_scale } else { 1.0 };
-    app.screen.set(Some(fallback::Screen { width: size.width as f32 / system_scale, height: size.height as f32 / system_scale }));
-    if host::refit(app) {
+    let inches = win::monitor_inches(WINDOW_TITLE);
+    #[cfg(feature = "test-hooks")]
+    let inches = if std::env::var_os(recovery::headless::ENV).is_some() {
+        std::env::var("DWELL_TEST_INCHES").ok().and_then(|v| v.parse().ok())
+    } else { inches };
+    let screen = fallback::Screen {
+        width: size.width as f32 / system_scale,
+        height: size.height as f32 / system_scale,
+        large_monitor: stage::large_monitor(inches),
+    };
+    let previous = app.screen.replace(Some(screen));
+    let changed = previous.is_some_and(|old| old.large_monitor) != screen.large_monitor;
+    if host::refit(app) || changed {
         host::push_to_dashboard(app);
         host::pump_widgets(app, false, true);
         tray::sync(app);
     }
+    desktop::update_lighting(ui, app.config.borrow().settings.desktop_style);
     let canvas = host::canvas(app);
-    let scale = stage::window_scale(size.width as f32, size.height as f32, system_scale, canvas);    if (scale - ui.window().scale_factor()).abs() > 0.004 {
+    let scale = if ui.global::<Host>().get_wide() {
+        stage::desktop_scale(size.width as f32, size.height as f32, canvas)
+    } else {
+        stage::window_scale(size.width as f32, size.height as f32, system_scale, canvas)
+    };
+    if (scale - ui.window().scale_factor()).abs() > 0.004 {
         use slint::platform::WindowEvent;
         ui.window().dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: scale });
         // The pixel size is unchanged, but the layout works in logical
@@ -1080,6 +1278,36 @@ fn cover_pointer_monitor(ui: &Dashboard) {
 
 fn wire_dashboard(app: &Rc<App>, ui: &Dashboard) {
     ui.set_windowed(app.launch.mode == LaunchMode::Dev);
+    desktop::wire(ui);
+    let desktop = ui.global::<Desktop>();
+    desktop.on_choose_night({
+        let app = Rc::downgrade(app);
+        move |night| {
+            if let Some(app) = app.upgrade() {
+                host::choose_lighting(&app, night);
+            }
+        }
+    });
+    desktop.set_idle_available(app.keeps_running());
+    desktop.on_choose_idle({
+        let app = Rc::downgrade(app);
+        move |minutes, snooze| {
+            let Some(app) = app.upgrade() else { return };
+            app.idle_delay.borrow_mut().choose(minutes, snooze, win::monotonic().0);
+            if let Some(ui) = app.dashboard() {
+                sync_idle_control(&app, &ui);
+                if minutes > 0 { ui.invoke_dismiss(); }
+            }
+        }
+    });
+    ui.on_user_dismissed({
+        let app = Rc::downgrade(app);
+        move || {
+            if let Some(app) = app.upgrade() {
+                app.idle_delay.borrow_mut().dismissed(win::monotonic().0);
+            }
+        }
+    });
 
     let cycle = {
         let app = Rc::downgrade(app);
@@ -1172,7 +1400,7 @@ fn wire_dashboard(app: &Rc<App>, ui: &Dashboard) {
         let ui = ui.as_weak();
         move || {
             if let Some(ui) = ui.upgrade() {
-                ui.invoke_dismiss();
+                ui.invoke_user_dismiss();
             }
             CloseRequestResponse::KeepWindowShown
         }
@@ -1199,6 +1427,7 @@ fn finish_hide(app: &Rc<App>) {
     settings_ui::close(app);
     layout_ui::closed(app);
     app.visible.set(false);
+    win::clear_dark_screens();
     recovery::crumb::set_visible(false);
     recovery::crumb::custom_on_screen(&[]);
     if app.keeps_running() {
@@ -1216,7 +1445,17 @@ mod tests {
     use super::*;
 
     fn parse(args: &[&str], executable: &str) -> Launch {
-        Launch::parse(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>(), executable)
+        Launch::parse_for(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>(), executable, false)
+    }
+
+    #[test]
+    fn store_opens_from_start_but_login_and_recovery_stay_quiet() {
+        let mode = |args: &[&str]| Launch::parse_for(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>(), "Dwell.exe", true).mode;
+        assert_eq!(mode(&[]), LaunchMode::Show);
+        assert_eq!(mode(&["--daemon"]), LaunchMode::Daemon);
+        assert_eq!(mode(&["--child"]), LaunchMode::Daemon);
+        assert_eq!(mode(&["--child", "--after-crash"]), LaunchMode::Daemon);
+        assert_eq!(mode(&["--child", "--show"]), LaunchMode::Show);
     }
 
     #[test]

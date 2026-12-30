@@ -3,7 +3,7 @@
 // so a widget stays "a tile that is given a rectangle and data".
 // All sizes are design pixels; the host scales the whole stage.
 
-// Appearance. Only the dark look exists; a light one would switch these.
+// Shared colours for the regular grid, Classic, sheets and custom widgets.
 export global T {
     out property <color> bg: #050507;
     out property <color> panel: #101014;
@@ -127,25 +127,28 @@ export component ToolButton inherits Rectangle {
 // A rounded text button for actions inside a tile ("Retry", "Add").
 // Never disable it for invalid input: let it run and show the error.
 export component PillButton inherits Rectangle {
+    in property <bool> enabled: true;
     in property <string> text;
+    in property <bool> wide;
     in property <bool> primary: false;
     callback clicked();
-    height: 32px;
-    width: label.preferred-width + 28px;
-    border-radius: 16px;
+    height: root.wide ? 46px : 32px;
+    width: label.preferred-width + (root.wide ? 40px : 28px);
+    border-radius: root.wide ? 12px : 16px;
     border-width: 1px;
     border-color: root.primary ? (ta.has-hover ? #a9dfad99 : #a9dfad5c) : (ta.has-hover ? #969dad5c : #969dad38);
-    background: root.primary ? (ta.has-hover ? #a9dfad2b : #a9dfad17) : (ta.has-hover ? #ffffff0d : #ffffff05);
+    background: root.wide && root.primary ? (ta.has-hover ? #cffad6 : T.mint) : root.primary ? (ta.has-hover ? #a9dfad2b : #a9dfad17) : (ta.has-hover ? #ffffff0d : #ffffff05);
     animate background, border-color { duration: 160ms; }
     label := Text {
         text: root.text;
         font-family: T.mono;
-        font-size: 11px;
+        font-size: root.wide ? 15px : 11px;
         font-weight: 700;
         letter-spacing: 1.1px;
-        color: root.primary ? T.mint : T.text;
+        color: root.wide && root.primary ? #132719 : root.primary ? T.mint : T.text;
     }
     ta := TouchArea {
+        enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
@@ -207,15 +210,23 @@ export component Field inherits Rectangle {
 // The panel every tile sits on: dark card, soft outline, one scope corner.
 // `blue` is the console tint. Fills its parent unless sized.
 export component Panel inherits Rectangle {
+    in property <bool> wide;
+    in property <brush> surface: @linear-gradient(135deg, #161a20, #101217);
+    if wide: Rectangle {
+        border-radius: 25px;
+        background: root.surface;
+        border-width: 1px;
+        border-color: #36404a;
+    }
     in property <bool> blue: false;
-    Rectangle {
+    if !wide: Rectangle {
         border-radius: 18px;
         background: T.panel;
         drop-shadow-offset-y: 24px;
         drop-shadow-blur: 80px;
         drop-shadow-color: #00000061;
     }
-    if !blue: Rectangle {
+    if !wide && !blue: Rectangle {
         border-radius: 18px;
         background: @linear-gradient(180deg, #ffffff06 0%, #ffffff00 36%);
         Rectangle {
@@ -227,7 +238,7 @@ export component Panel inherits Rectangle {
             background: @linear-gradient(180deg, #315f7400 70%, #315f741a 100%);
         }
     }
-    if blue: Rectangle {
+    if !wide && blue: Rectangle {
         border-radius: 18px;
         background: @linear-gradient(180deg, #8ab4ff0e 0%, #8ab4ff00 34%);
         Rectangle {
@@ -243,7 +254,7 @@ export component Panel inherits Rectangle {
             background: @linear-gradient(90deg, #8ab4ff0e 0%, #8ab4ff00 38%);
         }
     }
-    Rectangle {
+    if !wide: Rectangle {
         border-radius: 18px;
         border-width: 2px;
         border-color: blue ? T.stroke-blue : T.stroke-soft;
@@ -265,6 +276,8 @@ export component Panel inherits Rectangle {
 // Eyebrow + subtitle on the left, the settings gear on the right: the
 // standard tile header.
 export component Topbar inherits Rectangle {
+    in property <bool> wide;
+    in property <bool> show-tools: true;
     in property <string> eyebrow;
     in property <string> place;
     in property <color> tint: T.mint;
@@ -273,8 +286,8 @@ export component Topbar inherits Rectangle {
     // HostApi.widget-settings); "" for a tile with nothing to set: no gear.
     in property <string> settings-id;
     height: 36px;
-    PulseDot { x: 0px; y: 4px; tint: root.tint; glow: root.glow; }
-    Mono {
+    PulseDot { x: 0px; y: root.wide ? 15px : 4px; tint: root.tint; glow: root.glow; }
+    if !root.wide: Mono {
         x: 15px;
         y: 0px;
         width: parent.width - 55px;
@@ -282,7 +295,7 @@ export component Topbar inherits Rectangle {
         text: root.eyebrow;
         letter-spacing: 3.96px;
     }
-    Mono {
+    if !root.wide: Mono {
         x: 0px;
         y: 21px;
         // A custom widget's subtitle comes from data: it must not run past the tile.
@@ -292,7 +305,27 @@ export component Topbar inherits Rectangle {
         color: T.faint;
         letter-spacing: 3.08px;
     }
-    if root.settings-id != "": ToolButton {
+    if root.wide: HorizontalLayout {
+        x: 15px;
+        width: parent.width - 101px;
+        spacing: 17px;
+        Mono {
+            text: root.eyebrow;
+            font-size: 16px;
+            letter-spacing: 2.5px;
+            color: #d5dce6;
+            vertical-alignment: center;
+        }
+        Mono {
+            text: root.place;
+            horizontal-stretch: 1;
+            font-size: 14px;
+            letter-spacing: 1px;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+    }
+    if root.show-tools && root.settings-id != "": ToolButton {
         x: parent.width - self.width;
         y: 0px;
         glyph: 2;

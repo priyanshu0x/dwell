@@ -34,6 +34,8 @@ export struct ForecastDay {
 // widget: there is one location, so all tiles show the same data.
 export global TimeWeatherView {
     in property <string> time: "00:00";
+    in property <int> hours;
+    in property <int> minutes;
     // 1.0 for a five-glyph "HH:MM"; smaller when seconds / AM-PM widen the text.
     in property <float> time-fit: 1.0;
     // The heavy clock digits are Impact, which Windows ships and Linux
@@ -45,6 +47,9 @@ export global TimeWeatherView {
     in property <float> digits-fit: 1.0;
     in property <string> weekday: "";
     in property <string> date: "";
+    in property <string> full-date;
+    in property <bool> night;
+    in property <string> city;
     in property <string> date-pretty: "";
     in property <bool> show-date: true;
     in property <string> place: "";
@@ -859,12 +864,317 @@ component WeatherOnly inherits Shell {
     }
 }
 
+// Classic uses the original 1142 × 672 artboard. The two axes follow the
+// panel as the navigation slides in. Type and symbols keep their aspect.
+component Reading inherits Rectangle {
+    in property <length> unit;
+    in property <string> label;
+    in property <string> value;
+    in property <string> icon;
+    horizontal-stretch: 1;
+    preferred-width: 0px;
+    HorizontalLayout {
+        alignment: center;
+        spacing: 20 * root.unit;
+        Rectangle {
+            width: 28 * root.unit;
+            Path {
+                width: 28 * root.unit;
+                height: 28 * root.unit;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                commands: root.icon;
+                stroke: #95b7cd;
+                stroke-width: 1.8 * root.unit;
+            }
+        }
+        Text { font-family: "Noto Sans"; text: root.label; font-size: 20 * root.unit; color: #becbd7; vertical-alignment: center; }
+        Mono { text: root.value; font-size: 24 * root.unit; font-weight: 558; color: T.text; vertical-alignment: center; }
+    }
+}
+
+// Normalised shapes also scale on the software renderer, where an item
+// transform cannot enlarge the small-grid weather icons.
+export component WeatherDetail inherits Path {
+    in property <int> kind;
+    in property <color> tint: #a9dfad;
+    viewbox-width: 76;
+    viewbox-height: 24;
+    stroke: kind == 6 ? transparent : kind == 5 ? #a3c9ff : tint;
+    fill: kind == 6 ? #ffb74e : transparent;
+    stroke-width: self.width * (kind == 5 ? 0.1 : 0.062);
+    stroke-line-cap: round;
+    // Fog, rain, snow and thunder.
+    commands: kind == 3 ? "M12 2H52M4 12H72M12 22H43"
+        : kind == 4 ? "M21 6l-5 12M41 6l-5 12M61 6l-5 12"
+        : kind == 5 ? "M19 9v1M38 15v1M57 9v1"
+        : "M39 0h13l-10 10h6L29 24l5-10h-7Z";
+}
+
+component DesktopCondition inherits Rectangle {
+    in property <int> kind;
+    if root.kind <= 1: Rectangle {
+        width: root.height * (root.kind == 1 ? 0.56 : 0.9);
+        height: self.width;
+        x: root.kind == 1 ? parent.width * 0.48 : (parent.width - self.width) / 2;
+        y: root.kind == 1 ? 0px : (parent.height - self.height) / 2;
+        border-radius: self.width / 2;
+        background: @radial-gradient(circle self.width / 2, #ffd46d 43%, #ff913e 48%);
+    }
+    if root.kind != 0 && root.kind != 3: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        y: root.kind >= 4 ? -0.14 * parent.height : 0px;
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: 72;
+            viewbox-height: 54;
+            commands: "M19 46a14 14 0 1 1 1-28 19 19 0 0 1 37 2 13 13 0 1 1 0 26Z";
+            fill: #9aacc3;
+        }
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: 72;
+            viewbox-height: 54;
+            commands: "M17 46a11 11 0 0 1 0-22 16 16 0 0 1 31 4 9 9 0 0 1 0 18Z";
+            fill: #c1cfe0;
+        }
+    }
+    if root.kind >= 3: WeatherDetail {
+        kind: root.kind;
+        width: 90%;
+        height: 40%;
+        y: (kind == 3 ? 0.3 : 0.64) * parent.height;
+    }
+}
+
+component Sky inherits Rectangle {
+    property <length> u: self.width / 1142;
+    property <length> v: self.height / 384;
+    property <length> unit: min(u, v);
+    Rectangle {
+        border-top-left-radius: 24px;
+        border-top-right-radius: 24px;
+        background: @radial-gradient(circle 327 * root.unit at 824 * root.u 177 * root.v, #9bbfe870, #6996ca00);
+    }
+    if TimeWeatherView.night: Rectangle {
+        for i in 92: Rectangle {
+            x: (430 + mod(i * 137.35, 930)) * parent.width / 1360;
+            y: (11 + mod(i * i * 29.7, 323)) * parent.height / 459;
+            width: (1 + mod(i, 4) * 0.65) * 1px;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: #ddefff;
+            opacity: 0.14 + mod(i, 5) * 0.1;
+        }
+    }
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 1142;
+        viewbox-height: 384;
+        fit: fill;
+        commands: "M1 360 Q378 385 605 302 T857 293 Q941 318 1141 295 V384 H1Z";
+        fill: #344958;
+    }
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 1142;
+        viewbox-height: 384;
+        fit: fill;
+        commands: "M1 343 Q579 297 795 320 T1141 311 V384 H1Z";
+        fill: #243646;
+    }
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 1142;
+        viewbox-height: 384;
+        fit: fill;
+        commands: "M1 343 Q269 343 571 343 T1141 321 V384 H1Z";
+        fill: #192735;
+    }
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 1142;
+        viewbox-height: 384;
+        fit: fill;
+        commands: "M1 356 Q353 394 655 340 T1141 368 V384 H1Z";
+        fill: #121b24;
+    }
+    Rectangle {
+        x: 1px;
+        width: 756 * root.u;
+        border-top-left-radius: 24px;
+        background: @linear-gradient(90deg, #121a22, #121a2200);
+    }
+    Rectangle {
+        x: 823 * root.u - self.width / 2;
+        y: 180 * root.v - self.height / 2;
+        width: 128 * root.unit;
+        height: 128 * root.unit;
+        if TimeWeatherView.night && TimeWeatherView.weather.kind == 0: Path {
+            width: 112 * root.unit;
+            height: 112 * root.unit;
+            viewbox-width: 112;
+            viewbox-height: 112;
+            commands: "M66 2 A55 55 0 1 0 109 78 A59 59 0 0 1 66 2";
+            fill: #ffe4ae;
+        }
+        if !TimeWeatherView.night || TimeWeatherView.weather.kind != 0: DesktopCondition {
+            kind: TimeWeatherView.weather.kind;
+            width: 124 * root.unit;
+            height: 108 * root.unit;
+        }
+    }
+}
+
+component DesktopWeather inherits Rectangle {
+    property <length> u: self.width / 1142;
+    property <length> v: self.height / 672;
+    property <length> unit: min(u, v);
+    in property <bool> show-tools;
+    Panel {
+        wide: true;
+        surface: @linear-gradient(180deg, #172634, #141c26 50%, #11151b 72%);
+        if TimeWeatherView.weather.live: Sky { y: 0px; height: 384 * root.v; }
+        Topbar {
+            wide: true;
+            show-tools: root.show-tools;
+            settings-id: "time-weather";
+            eyebrow: "TIME + WEATHER";
+            x: 36 * root.u;
+            y: 33 * root.v;
+            width: parent.width - 2 * self.x;
+        }
+        Mono {
+            x: 24 * root.u;
+            y: (TimeWeatherView.show-date ? 95 : 115) * root.v;
+            height: 204 * root.v;
+            vertical-alignment: center;
+            text: TimeWeatherView.time;
+            font-size: 171 * root.unit * TimeWeatherView.time-fit;
+            // The bundled JetBrains Mono Bold face declares weight 558.
+            // Higher values can resolve to ExtraBold in the software renderer.
+            font-weight: 558;
+            letter-spacing: -0.069 * self.font-size;
+            color: #f1f4f6;
+        }
+        if TimeWeatherView.show-date: Mono {
+            x: 36 * root.u;
+            y: 309 * root.v;
+            font-weight: 436;
+            letter-spacing: 0.8 * root.unit;
+            text: TimeWeatherView.full-date;
+            font-size: 22 * root.unit;
+            color: #c6d2de;
+        }
+        if TimeWeatherView.notice == "": Rectangle {
+            Mono {
+                x: 894 * root.u;
+                y: 138 * root.v;
+                font-weight: 436;
+                letter-spacing: -5 * root.unit;
+                height: 120 * root.v;
+                width: 188 * root.u;
+                vertical-alignment: center;
+                horizontal-alignment: right;
+                text: TimeWeatherView.weather.temp;
+                font-size: (self.text.character-count > 3 ? 70 : 90) * root.unit;
+                color: T.mint;
+            }
+            Text {
+                x: 694 * root.u;
+                y: 258 * root.v;
+                font-family: "Noto Sans";
+                width: 388 * root.u;
+                horizontal-alignment: right;
+                text: TimeWeatherView.weather.condition + " · " + TimeWeatherView.city;
+                font-size: 20 * root.unit;
+                color: #e0ebf4;
+                overflow: elide;
+            }
+        }
+        Rectangle {
+            y: 384 * root.v;
+            height: parent.height - self.y - 1px;
+            x: 1px;
+            width: parent.width - 2px;
+            border-bottom-left-radius: 24px;
+            border-bottom-right-radius: 24px;
+            background: #11151b;
+            if TimeWeatherView.notice != "": LocationNotice {
+                x: 36 * root.u;
+                width: parent.width - 2 * self.x;
+                height: parent.height - 48px;
+            }
+            if TimeWeatherView.notice == "": Rectangle {
+                y: 0px;
+                height: 98 * root.v;
+                background: #ffffff03;
+                Rectangle { y: 0px; height: 1px; background: T.stroke-line; }
+                Rectangle { y: parent.height - 1px; height: 1px; background: T.stroke-line; }
+                HorizontalLayout {
+                    padding-left: 48 * root.u;
+                    padding-right: 28 * root.u;
+                    Reading { unit: root.unit; label: "Feels like"; value: TimeWeatherView.weather.feels; icon: "M9 14V5a3 3 0 0 1 6 0v9a5 5 0 1 1-6 0M12 17V9"; }
+                    Rectangle { width: 1px; Rectangle { height: 32 * root.unit; background: T.stroke-line; } }
+                    Reading { unit: root.unit; label: "Humidity"; value: TimeWeatherView.weather.humidity; icon: "M12 2Q5 11 5 15a7 7 0 0 0 14 0Q19 11 12 2Z"; }
+                    Rectangle { width: 1px; Rectangle { height: 32 * root.unit; background: T.stroke-line; } }
+                    Reading { unit: root.unit; label: "Wind"; value: TimeWeatherView.weather.wind; icon: "M3 8h10a3 3 0 1 0-3-3M2 12h17a3 3 0 1 0-3-3M4 16h10a3 3 0 1 1-3 3"; }
+                }
+            }
+            HorizontalLayout {
+                y: 121 * root.v;
+                height: 138 * root.v;
+                padding-left: 36 * root.u;
+                padding-right: 36 * root.u;
+                for day[i] in TimeWeatherView.days: Rectangle {
+                    preferred-width: 0px;
+                    horizontal-stretch: 1;
+                    if i > 0: Rectangle { x: 0px; width: 1px; height: 124 * root.v; background: T.stroke-line; }
+                    Mono { y: 11 * root.v; font-weight: 436; text: day.name; font-size: 14 * root.unit; letter-spacing: 2.5 * root.unit; color: day.today ? #ade4ba : #b0bccc; }
+                    DesktopCondition {
+                        kind: day.kind;
+                        width: 60 * root.unit;
+                        height: 45 * root.unit;
+                    }
+                    HorizontalLayout {
+                        y: 108 * root.v;
+                        height: 30 * root.v;
+                        alignment: center;
+                        spacing: 12 * root.unit;
+                        Mono { text: day.high; color: T.text-strong; font-size: 21 * root.unit; font-weight: 558; }
+                        Mono { text: day.low; font-size: 19 * root.unit; font-weight: 436; color: #99a6b7; }
+                    }
+                }
+            }
+            if TimeWeatherView.status != "": Text {
+                x: 36 * root.u;
+                width: parent.width - 2 * self.x;
+                y: TimeWeatherView.days.length == 0 ? 178px : parent.height - 22px;
+                text: TimeWeatherView.status;
+                font-size: TimeWeatherView.days.length == 0 ? 17px : 12px;
+                color: T.amber;
+                overflow: elide;
+            }
+        }
+    }
+}
+
 // The tile: the chosen variant, filling whatever rectangle the host gives
 // it (at least the variant's minimum).
 // variant: 0 sidecar · 1 console · 2 clock · 3 weather (SPEC order).
 export component TimeWeatherTile inherits Rectangle {
+    in property <bool> wide;
+    in property <bool> show-tools: true;
     in property <int> variant;
-    if variant == 0: Sidecar { }
+    if wide: DesktopWeather { show-tools: root.show-tools; }
+    if !wide && variant == 0: Sidecar { }
     if variant == 1: Console { }
     if variant == 2: ClockOnly { }
     if variant == 3: WeatherOnly { }

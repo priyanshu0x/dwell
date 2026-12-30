@@ -77,7 +77,13 @@ impl Out {
 pub fn version_main(args: &[String]) -> i32 {
     crate::custom::cli::attach_console();
     let json = args.iter().any(|arg| arg == "--json");
-    let text = if json { json!({ "ok": true, "version": version::current() }).to_string() } else { format!("Dwell {}", version::current()) };
+    let text = if json {
+        json!({ "ok": true, "version": version::current() }).to_string()
+    } else if let Some(commit) = option_env!("DWELL_COMMIT") {
+        format!("Dwell {}\n  commit: {commit}\n  branch: {}", version::current(), option_env!("DWELL_BRANCH").unwrap_or("detached"))
+    } else {
+        format!("Dwell {}", version::current())
+    };
     crate::say(&text);
     crate::say("\n");
     0

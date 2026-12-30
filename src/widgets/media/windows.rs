@@ -203,6 +203,8 @@ impl Held {
             artist: self.track.artist.clone(),
             album: self.track.album.clone(),
             playing,
+            stream_only: false,
+            local_video: false,
             can_toggle: available_transport(&info).is_some(),
             can_next: can(controls.IsNextEnabled()),
             can_previous: can(controls.IsPreviousEnabled()),
@@ -265,7 +267,7 @@ impl Source for Windows {
         Snapshot { unavailable: None, players, current }
     }
 
-    fn volume(&mut self, _: Option<&str>) -> Option<Volume> {
+    fn volume(&mut self) -> Option<Volume> {
         let endpoint = self.endpoint()?;
         let level = unsafe { endpoint.GetMasterVolumeLevelScalar() }.ok()?;
         let muted = unsafe { endpoint.GetMute() }.ok()?.as_bool();
@@ -302,6 +304,8 @@ impl Source for Windows {
                 };
                 (request, refusal)
             }
+            Command::Play => (session.TryPlayAsync(), format!("{app} did not play.")),
+            Command::Pause => (session.TryPauseAsync(), format!("{app} did not pause.")),
             Command::Next => (session.TrySkipNextAsync(), format!("{app} has no next track to skip to.")),
             Command::Previous => (session.TrySkipPreviousAsync(), format!("{app} has no previous track to go back to.")),
             Command::Seek(seconds) => {
@@ -418,7 +422,7 @@ mod tests {
             );
         }
         let started = Instant::now();
-        let volume = source.volume(None);
+        let volume = source.volume();
         println!("volume read in {:?}: {}", started.elapsed(), if volume.is_some() { "ok" } else { "none" });
         drop(source);
         println!("events while reading: {}", rx.try_iter().count());

@@ -505,7 +505,13 @@ impl Widget for Pomodoro {
         let plan = &self.options.plan;
         let tile = view::tile(&self.timer, plan, now.naive_local(), self.hour24);
         out.set_tone(tile.tone);
+        out.set_phase_state(match self.timer.run {
+            Run::Running => "RUNNING",
+            Run::Paused { .. } => "PAUSED",
+            Run::Ready | Run::Idle => "READY",
+        }.into());
         out.set_subtitle(tile.subtitle.into());
+        out.set_seconds_left(view::seconds_left(self.timer.remaining()) as i32);
         out.set_time(tile.time.into());
         out.set_progress(tile.progress);
         out.set_caption(tile.caption.into());
@@ -515,6 +521,8 @@ impl Widget for Pomodoro {
         out.set_can_reset(tile.can_reset);
         out.set_can_undo(self.undo.is_some());
         out.set_rounds(plan.rounds as i32);
+        out.set_round(view::round(&self.timer, plan) as i32);
+        out.set_phase(view::phase_name(self.timer.phase).to_uppercase().into());
         out.set_done(self.timer.done.min(plan.rounds) as i32);
         out.set_in_focus(self.timer.phase == engine::Phase::Focus && self.timer.run != Run::Idle);
         let today = now.date_naive();

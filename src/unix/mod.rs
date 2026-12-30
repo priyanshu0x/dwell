@@ -3,8 +3,15 @@
 //! docs/decisions.md why) returns the harmless answer here, so no caller
 //! needs to know the platform.
 
+mod commands;
+mod conflicts;
+pub use conflicts::{shortcut_owners, snapshot_install};
+pub use commands::*;
+mod curtain;
+mod display;
 pub(crate) mod dbus;
 mod idle;
+mod shortcuts;
 pub(crate) mod secret_service;
 mod x11;
 
@@ -17,6 +24,9 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
+
+/// Matches the installed dwell.desktop launcher and its themed icon.
+pub(crate) const XDG_APP_ID: &str = "dwell";
 
 /// Wayland when the compositor offers it, as winit chooses for the window.
 pub(crate) fn wayland_session() -> bool {
@@ -57,6 +67,8 @@ pub fn idle_millis() -> u64 {
     idle::idle_millis()
 }
 
+pub use idle::display_requested;
+
 /// True when the window in front is fullscreen. X11 only: a Wayland
 /// compositor tells no program about another's windows. Video players and
 /// games there hold an idle inhibitor instead, which the idle count obeys.
@@ -64,18 +76,15 @@ pub fn foreground_is_fullscreen() -> bool {
     !wayland_session() && x11::active_window_is_fullscreen()
 }
 
-/// Ctrl+Alt+Space from any app, in an X11 session. Wayland has no global
-/// keys for ordinary programs: `on_registered(false)`, and the user binds
-/// `dwell --show` to a key in the desktop's own settings.
-pub fn spawn_show_hotkey(on_press: impl Fn() + Send + 'static, on_registered: impl FnOnce(bool) + Send + 'static) {
-    let spawned = std::thread::Builder::new().name("dwell-hotkey".into()).spawn(move || {
-        if wayland_session() {
-            on_registered(false);
-        } else {
-            x11::hotkey_loop(on_press, on_registered);
+pub fn hotkey_loop(chord: crate::hotkey::Chord, worker: crate::hotkey::Worker) {
+    if headless() && std::env::var_os("DWELL_TEST_SHORTCUTS").is_none() { return; }
+    if wayland_session() {
+        if let Err(error) = shortcuts::run(chord, worker) {
+            eprintln!("Dwell shortcut: {error}");
         }
-    });
-    drop(spawned);
+    } else {
+        x11::hotkey_loop(chord, worker);
+    }
 }
 
 /// The face for the big clock digits: `(family, weight, width factor)`.
@@ -125,13 +134,13 @@ fn tray_host_present() -> bool {
 
 /// The first start's notification: where Dwell went and how to open it,
 /// naming only the ways this desktop has.
-pub fn first_run_notice(hotkey: bool, minutes: u64) -> (&'static str, String) {
+pub fn first_run_notice(hotkey: &str, minutes: u64) -> (&'static str, String) {
     let tray = tray_host_present();
-    let way_in = match (hotkey, tray) {
-        (true, true) => "Press Ctrl+Alt+Space or click the tray icon",
-        (true, false) => "Press Ctrl+Alt+Space",
-        (false, true) => "Click the tray icon",
-        (false, false) => "Run \"dwell --show\"",
+    let way_in = match (!hotkey.is_empty(), tray) {
+        (true, true) => format!("Press {hotkey} or click the tray icon"),
+        (true, false) => format!("Press {hotkey}"),
+        (false, true) => "Click the tray icon".into(),
+        (false, false) => "Run \"dwell --show\"".into(),
     };
     let by_itself = match idle::source() {
         idle::Source::None => String::new(),
@@ -139,15 +148,6 @@ pub fn first_run_notice(hotkey: bool, minutes: u64) -> (&'static str, String) {
     };
     let rest = if tray { " Right-click the icon for layouts and settings." } else { " This desktop shows no tray icons: press S on the dashboard for settings." };
     (if tray { "Dwell is running in the tray" } else { "Dwell is running" }, format!("{way_in} to open the dashboard.{by_itself}{rest}"))
-}
-
-/// What to say when the hotkey isn't there. Nothing under Wayland: that
-/// is how every start is, not something that went wrong with this one.
-pub fn hotkey_refused_notice() -> Option<(&'static str, &'static str)> {
-    (!wayland_session()).then_some((
-        "Ctrl+Alt+Space is taken",
-        "Another program holds this shortcut, so it won't open Dwell. Click the tray icon instead, or free the shortcut and restart Dwell.",
-    ))
 }
 
 /// Said once at startup when nothing reports idle time: Dwell then only
@@ -245,8 +245,13 @@ fn in_front() -> bool {
 /// rule) and takes panels and docks out of the way; a window sized to the
 /// monitor by hand, as on Windows, would sit under them.
 pub fn cover_screen(window: &slint::Window) {
+    // Hiding destroyed the last native window, but Slint still counts it as
+    // fullscreen and would open the next one at its ordinary size.
+    window.set_fullscreen(false);
     window.set_fullscreen(true);
 }
+
+pub use curtain::{clear as clear_dark_screens, darken_other_screens, watch_screens};
 
 /// Asks for the keyboard. A Wayland compositor may refuse a window the user
 /// didn't just open; there is no stronger way to ask.
@@ -305,6 +310,12 @@ pub fn clamp_window_size(width: i32, height: i32) -> (i32, i32) {
 /// Compositors size a fullscreen window to its screen and nothing else can
 /// resize it, so there is no request to refuse.
 pub fn cap_own_window_size(_title: &str) {}
+
+pub(crate) use display::fullscreen_ready;
+
+pub fn monitor_inches(_title: &str) -> Option<f32> {
+    display::diagonal()
+}
 
 pub fn window_display_scale(_title: &str) -> Option<f32> {
     with_native(|window| window.scale_factor() as f32)
@@ -447,6 +458,33 @@ pub fn signal_show() {
 
 pub fn spawn_show_listener(on_show: impl Fn() + Send + 'static) {
     spawn_listener(b"show", on_show);
+}
+
+/// A tray that takes icons is running.
+pub fn tray_host_ready() -> bool {
+    dbus::session().is_some_and(|bus| {
+        dbus::property(bus, "org.kde.StatusNotifierWatcher", "/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher", "IsStatusNotifierHostRegistered")
+            == Some(true)
+    })
+}
+
+/// Calls `on_ready` (on a worker thread) once a tray takes icons. At login
+/// Dwell can start before the desktop's tray has, and Slint asks only once.
+pub fn spawn_tray_host_wait(on_ready: impl FnOnce() + Send + 'static) {
+    if dbus::session().is_none() {
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("dwell-tray-wait".into()).spawn(move || {
+        // Often while a login settles, then seldom: some desktops have no
+        // tray until the user installs one.
+        let mut asked = 0;
+        while !tray_host_ready() {
+            asked += 1;
+            std::thread::sleep(Duration::from_secs(if asked < 60 { 1 } else { 15 }));
+        }
+        on_ready();
+    });
+    drop(spawned);
 }
 
 /// Calls `on_exit` (on a worker thread) when process `pid` ends. Polled:
@@ -701,13 +739,11 @@ pub fn tray_notification(title: &str, body: &str, silent: bool) -> bool {
 
 /// The About box doubles as "where is everything": the way in and the
 /// settings file, for someone who has lost track of both.
-pub fn show_about(settings_path: &Path, hotkey: bool) {
-    let way_in = if hotkey {
-        "Ctrl+Alt+Space, or click the tray icon"
-    } else if wayland_session() {
-        "click the tray icon, or run \"dwell --show\" (bind it to a key in your desktop's keyboard settings)"
+pub fn show_about(settings_path: &Path, hotkey: &str) {
+    let way_in = if hotkey.is_empty() {
+        "click the tray icon or run dwell show".to_string()
     } else {
-        "click the tray icon (Ctrl+Alt+Space is taken by another program)"
+        format!("{hotkey}, or click the tray icon")
     };
     let by_itself = match idle::source() {
         idle::Source::None => "No: this desktop doesn't report idle time.",

@@ -4,7 +4,12 @@
 checked and installed, and the owner publishing a release. The short
 version for users is in the guide: [Updates](guide.md#updates).
 
-Dwell updates itself from this project's GitHub releases
+The [Microsoft Store edition](../packaging/microsoft-store/README.md)
+uses Store-managed updates. Its desktop app ignores standalone update
+records, never schedules a release check, and opens the Store from the
+Updates tab and tray menu.
+
+Standalone Dwell updates itself from this project's GitHub releases
 (`priyanshu0x/dwell`, named once, in `src/update/github.rs`). A new version
 is downloaded, checked against its signature, installed and started without
 a click, at a moment when it disturbs nothing. With `updates.autoInstall`

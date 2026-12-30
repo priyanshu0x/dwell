@@ -1,0 +1,16 @@
+{
+  "desktopStyle": "playful",
+  "activeLayout": "desk",
+  "layouts": [
+    {
+      "id": "desk",
+      "name": "Desk",
+      "tiles": [
+        { "widget": "todos", "col": 22, "row": 0, "cols": 20, "rows": 11, "options": { "variant": "list" } },
+        { "widget": "pomodoro", "col": 22, "row": 11, "cols": 20, "rows": 11 },
+        { "widget": "media", "col": 0, "row": 16, "cols": 22, "rows": 6, "options": { "variant": "card" } },
+        { "widget": "time-weather", "col": 0, "row": 0, "cols": 22, "rows": 16, "options": { "variant": "sidecar" } }
+      ]
+    }
+  ]
+}

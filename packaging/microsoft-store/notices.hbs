@@ -1,0 +1,19 @@
+Dwell Interactive Screensaver
+Third-party software notices
+
+The Rust crates below are distributed under their respective terms.
+The Slint license and font licenses are included alongside this file.
+Source packages for each version are available at https://crates.io.
+
+{{#each licenses}}
+======================================================================
+{{{name}}} ({{{id}}})
+{{#each used_by}}
+{{#unless (eq crate.name "dwell")}}
+  {{crate.name}} {{crate.version}}   https://crates.io/crates/{{crate.name}}/{{crate.version}}
+{{/unless}}
+{{/each}}
+
+{{{text}}}
+
+{{/each}}

@@ -19,6 +19,28 @@ pub const LEGIBLE: f32 = 0.75;
 pub struct Screen {
     pub width: f32,
     pub height: f32,
+    pub large_monitor: bool,
+}
+
+impl Screen {
+    /// Recognise the dashboard by its two stacked columns, independent of
+    /// its saved name, tile order and grid origin. Other variants keep
+    /// their own presentation.
+    pub fn wide_dashboard(self, layout: &Layout) -> bool {
+        if !self.large_monitor || layout.tiles.len() != 4 {
+            return false;
+        }
+        let find = |name: &str, variant: &str| layout.tiles.iter().find(|tile| {
+            tile.widget == name && tile.variant_id().is_none_or(|id| id == variant)
+        });
+        let (Some(clock), Some(media), Some(todos), Some(timer)) =
+            (find("time-weather", "sidecar"), find("media", "card"), find("todos", "list"), find("pomodoro", "timer"))
+        else { return false };
+        clock.col == media.col && clock.cols == media.cols && clock.row + clock.rows == media.row
+            && todos.col == timer.col && todos.cols == timer.cols && todos.row + todos.rows == timer.row
+            && clock.row == todos.row && clock.col + clock.cols == todos.col
+            && media.row + media.rows == timer.row + timer.rows
+    }
 }
 
 pub fn scale_on(layout: &Layout, screen: Screen) -> f32 {
@@ -29,7 +51,8 @@ pub fn scale_on(layout: &Layout, screen: Screen) -> f32 {
 pub fn fits(layout: &Layout, screen: Screen) -> bool {
     // A hair of tolerance so a layout exactly at the floor isn't swapped
     // back and forth by rounding.
-    scale_on(layout, screen) >= LEGIBLE - 0.002
+    // The desktop arrangement has its own larger type and compact metrics.
+    screen.wide_dashboard(layout) || scale_on(layout, screen) >= LEGIBLE - 0.002
 }
 
 /// What to show instead of `chosen` on `screen`; `None` when it fits.
@@ -81,7 +104,7 @@ mod tests {
     use serde_json::json;
 
     fn screen(width: f32, height: f32, scale: f32) -> Screen {
-        Screen { width: width / scale, height: height / scale }
+        Screen { width: width / scale, height: height / scale, large_monitor: false }
     }
 
     fn tile(widget: &str, col: u32, row: u32, cols: u32, rows: u32) -> Tile {

@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="266" height="266" viewBox="-133 -133 266 266">
+  <defs>
+    <g id="face" stroke="#502d3b" stroke-width="5" fill="none" stroke-linecap="round">
+      <path d="M-24-4v5M24-4v5M-7 4q7 10 14 0"/>
+      <g fill="#fc8588" stroke="none">
+        <ellipse cx="-33" cy="6" rx="7" ry="4"/>
+        <ellipse cx="33" cy="6" rx="7" ry="4"/>
+      </g>
+    </g>
+    <linearGradient id="orb" x2=".5" y2="1">
+      <stop stop-color="#ffe575"/>
+      <stop offset=".65" stop-color="#ffd256"/>
+      <stop offset="1" stop-color="#ffa235"/>
+    </linearGradient>
+  </defs>
+  <g>
+    <rect transform="rotate(0.0)" x="-6" y="-132" width="12" height="29" rx="6" fill="#ffac47"/>
+    <rect transform="rotate(22.5)" x="-6" y="-132" width="12" height="29" rx="6" fill="#ffac47"/>
+    <rect transform="rotate(45.0)" x="-6" y="-132" width="12" height="29" rx="6" fill="#ffac47"/>
+    <rect transform="rotate(67.5)" x="-6" y="-132" width="12" height="29" rx="6" fill="#ffac47"/>
+    <rect transform="rotate(90.0)" x="-6" y="-132" width="12" height="29" rx="6" fill="#ffac47"/>
+    <rect transform="rotate(112.5)" x="-6" y="-132" width="12" height="29" rx="6" fill="#ffac47"/>
+    <rect transform="rotate(135.0)" x="-6" y="-132" width="12" height="29" rx="6" fill="#ffac47"/>
+    <rect transform="rotate(157.5)" x="-6" y="-132" width="12" height="29" rx="6" fill="#ffac47"/>
+    <rect transform="rotate(180.0)" x="-6" y="-132" width="12" height="29" rx="6" fill="#ffac47"/>
+    <rect transform="rotate(202.5)" x="-6" y="-132" width="12" height="29" rx="6" fill="#ffac47"/>
+    <rect transform="rotate(225.0)" x="-6" y="-132" width="12" height="29" rx="6" fill="#ffac47"/>
+    <rect transform="rotate(247.5)" x="-6" y="-132" width="12" height="29" rx="6" fill="#ffac47"/>
+    <rect transform="rotate(270.0)" x="-6" y="-132" width="12" height="29" rx="6" fill="#ffac47"/>
+    <rect transform="rotate(292.5)" x="-6" y="-132" width="12" height="29" rx="6" fill="#ffac47"/>
+    <rect transform="rotate(315.0)" x="-6" y="-132" width="12" height="29" rx="6" fill="#ffac47"/>
+    <rect transform="rotate(337.5)" x="-6" y="-132" width="12" height="29" rx="6" fill="#ffac47"/>
+    <circle r="89" fill="url(#orb)"/>
+    <use transform="scale(1.48)" xlink:href="#face"/>
+  </g>
+</svg>

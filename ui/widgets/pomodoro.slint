@@ -10,6 +10,7 @@ export global PomodoroView {
     in property <int> tone;
     in property <string> subtitle: "READY";
     in property <string> time: "25:00";
+    in property <int> seconds-left;
     // Share of the phase gone, 0..1.
     in property <float> progress;
     in property <string> caption;
@@ -20,6 +21,9 @@ export global PomodoroView {
     in property <bool> can-reset;
     // Skip or Reset was just pressed and can be taken back.
     in property <bool> can-undo;
+    in property <int> round;
+    in property <string> phase;
+    in property <string> phase-state;
     in property <int> rounds: 4;
     // Focus rounds done in this cycle.
     in property <int> done;
@@ -120,25 +124,81 @@ component WeekBars inherits Rectangle {
     }
 }
 
+component PhaseRing inherits Rectangle {
+    in property <length> unit;
+    in property <color> accent;
+    width: 200 * root.unit;
+    height: 200 * root.unit;
+    border-radius: 100 * root.unit;
+    border-width: 8 * root.unit;
+    border-color: #393632;
+    if PomodoroView.progress > 0: Path {
+        viewbox-width: 200;
+        viewbox-height: 200;
+        width: parent.width + self.stroke-width;
+        height: parent.height + self.stroke-width;
+        stroke: root.accent;
+        stroke-width: 8 * root.unit;
+        property <angle> angle: min(0.9999, PomodoroView.progress) * 360deg;
+        MoveTo { x: 100; y: 4; }
+        ArcTo {
+            radius-x: 96;
+            radius-y: 96;
+            x: 100 + 96 * sin(angle);
+            y: 100 - 96 * cos(angle);
+            sweep: true;
+            large-arc: PomodoroView.progress > 0.5;
+        }
+    }
+    Mono {
+        y: 54 * root.unit;
+        text: PomodoroView.phase;
+        font-size: 13 * root.unit;
+        letter-spacing: 2 * root.unit;
+        color: #c8bbab;
+    }
+    Mono {
+        text: PomodoroView.round + " / " + PomodoroView.rounds;
+        font-size: 32 * root.unit;
+        color: root.accent;
+    }
+    Mono {
+        y: 128 * root.unit;
+        text: "ROUND";
+        font-size: 13 * root.unit;
+        letter-spacing: 2 * root.unit;
+        color: #c8bbab;
+    }
+}
+
 // The tile. One fluid variant ("timer").
 export component PomodoroTile inherits Rectangle {
+    in property <bool> wide;
+    in property <bool> show-tools: true;
     in property <int> variant;
+    // The reference panel is 781 × 340 design pixels.
+    property <length> v: root.height / 340;
+    property <length> unit: min(root.width / 781, root.v);
     property <color> accent: Tone.accent(PomodoroView.tone);
     property <bool> running: PomodoroView.tone == 1 || PomodoroView.tone == 2;
     // Words on Skip / Reset once the row has room for them.
     property <bool> roomy: root.width >= 380px;
     property <bool> footer: root.height >= 330px || PomodoroView.status != "";
     Panel {
+        wide: root.wide;
+        surface: @radial-gradient(circle 410px at 660px 195px, #25211b, #14161b);
         VerticalLayout {
-            padding-top: 24px;
-            padding-left: 22px;
-            padding-right: 22px;
-            padding-bottom: 22px;
+            padding-top: root.wide ? 30px : 24px;
+            padding-left: root.wide ? 36px : 22px;
+            padding-right: root.wide ? 36px : 22px;
+            padding-bottom: root.wide ? 30px : 22px;
             spacing: 14px;
             Topbar {
+                wide: root.wide;
+                show-tools: root.show-tools;
                 settings-id: "pomodoro";
                 eyebrow: "POMODORO";
-                place: PomodoroView.subtitle;
+                place: root.wide ? PomodoroView.phase-state : PomodoroView.subtitle;
                 tint: root.accent;
                 glow: Tone.glow(PomodoroView.tone);
             }
@@ -153,8 +213,8 @@ export component PomodoroTile inherits Rectangle {
                 property <float> ems: PomodoroView.time.character-count > 5 ? 4.3 : 3.0;
                 // Small tiles spend the air on the digits instead.
                 property <length> air: self.height > 260px ? 24px : 4px;
-                property <length> size: max(40px, min(200px, min(self.width / ems, (self.height - self.below - self.air) / 0.73)));
-                property <length> top: max(0px, (self.height - (self.size * 0.73 + self.below)) / 2);
+                property <length> size: root.wide ? (self.ems > 3 ? 83 : 102) * root.unit : max(40px, min(200px, min(self.width / ems, (self.height - self.below - self.air) / 0.73)));
+                property <length> top: root.wide ? 102 * root.v - self.y : max(0px, (self.height - (self.size * 0.73 + self.below)) / 2);
                 property <length> bar-y: self.top + self.size * 0.73 + 18px;
                 time := Text {
                     x: -0.04 * hero.size;
@@ -164,9 +224,15 @@ export component PomodoroTile inherits Rectangle {
                     font-weight: 800;
                     font-size: hero.size;
                     letter-spacing: -0.075 * hero.size;
-                    color: root.running ? #f5f6f8 : T.muted;
+                    color: root.wide || root.running ? #f5f6f8 : T.muted;
                 }
-                Rectangle {
+                if root.wide: PhaseRing {
+                    x: parent.width - self.width - 6px;
+                    unit: root.unit;
+                    y: 190 * root.v - parent.y - self.height / 2;
+                    accent: root.accent;
+                }
+                if !root.wide: Rectangle {
                     x: 0px;
                     y: hero.bar-y;
                     height: 4px;
@@ -181,14 +247,16 @@ export component PomodoroTile inherits Rectangle {
                     }
                 }
                 dots := RoundDots {
+                    visible: !root.wide;
                     x: parent.width - self.width;
                     y: hero.bar-y + 4px + 12px + (18px - self.height) / 2;
                     accent: root.accent;
                 }
                 Text {
                     x: 0px;
-                    y: hero.bar-y + 4px + 12px;
-                    width: dots.x - 16px;
+                    visible: !root.wide || PomodoroView.caption-warn;
+                    y: root.wide ? 188 * root.v - hero.y : hero.bar-y + 4px + 12px;
+                    width: root.wide ? parent.width - 220 * root.unit : dots.x - 16px;
                     height: 18px;
                     text: PomodoroView.caption;
                     font-family: T.sans;
@@ -199,25 +267,29 @@ export component PomodoroTile inherits Rectangle {
                 }
                 HorizontalLayout {
                     x: 0px;
-                    y: hero.bar-y + 4px + 12px + 18px + 22px;
+                    y: root.wide ? 220 * root.v - hero.y : hero.bar-y + 4px + 12px + 18px + 22px;
                     width: parent.width;
-                    height: 32px;
+                    height: root.wide ? 46px : 32px;
                     spacing: 10px;
                     alignment: start;
                     PillButton {
+                        wide: root.wide;
                         text: PomodoroView.primary;
                         primary: PomodoroView.primary != "PAUSE";
                         clicked => { PomodoroView.act(1); }
                     }
                     if PomodoroView.can-undo: PillButton {
+                        wide: root.wide;
                         text: "UNDO";
                         clicked => { PomodoroView.act(4); }
                     }
                     if !PomodoroView.can-undo && PomodoroView.can-skip && root.roomy: PillButton {
+                        wide: root.wide;
                         text: "SKIP";
                         clicked => { PomodoroView.act(2); }
                     }
                     if !PomodoroView.can-undo && PomodoroView.can-reset && root.roomy: PillButton {
+                        wide: root.wide;
                         text: "RESET";
                         clicked => { PomodoroView.act(3); }
                     }
@@ -231,7 +303,7 @@ export component PomodoroTile inherits Rectangle {
                     }
                 }
             }
-            if root.footer: Rectangle {
+            if root.footer && (!root.wide || PomodoroView.status != ""): Rectangle {
                 height: 18px;
                 if PomodoroView.status == "": Mono {
                     x: 0px;

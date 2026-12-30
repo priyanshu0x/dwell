@@ -1,0 +1,307 @@
+import { Desktop } from "../desktop.slint";
+import { HostApi } from "../widget_api.slint";
+import { TodosView, TodoRow, AddRow } from "../widgets/todos.slint";
+import { Action, Pine, Scene, Label, Small, Words } from "common.slint";
+
+component Tick inherits Rectangle {
+    border-radius: self.width / 2;
+    background: Desktop.day ? #7ecdb1 : #84dabb;
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 26;
+        viewbox-height: 26;
+        commands: "M7 13l5 5 8-10";
+        stroke: #193e40;
+        stroke-width: parent.width * 0.14;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+    }
+}
+
+component OpenTask inherits Rectangle {
+    in property <TodoRow> item;
+    in property <length> unit;
+    in property <length> v;
+    property <length> u: root.width / 842;
+    property <bool> long: title.preferred-width > title.width;
+    height: (root.long ? 151 : 99) * root.v;
+    Rectangle { y: parent.height - 1px; height: 1.5px; background: #8397b14a; }
+    Rectangle {
+        x: 0.5 * root.u;
+        y: (root.long ? 67 : 49) * root.v - self.height / 2;
+        width: 35 * root.u;
+        height: 35 * root.v;
+        border-radius: self.width / 2;
+        border-width: root.item.done || root.item.note ? 0px : 3 * root.unit;
+        border-color: root.item.tone == 2 ? #ff9f91 : #7b95b0;
+        background: tick.has-hover && !root.item.note ? #80bea944 : transparent;
+        if root.item.note: Rectangle { width: parent.width / 3; height: 2px; background: Pine.muted; }
+        if root.item.done && !root.item.deleted: Tick { }
+        if root.item.deleted: Words { text: "×"; font-size: root.unit * 31; color: Pine.alert; }
+    }
+    tick := TouchArea {
+        x: 0px;
+        width: 54 * root.u;
+        enabled: !root.item.note && !root.item.deleted;
+        mouse-cursor: pointer;
+        clicked => {
+            if (root.item.undoable) { TodosView.undo(root.item.id); }
+            else { TodosView.complete(root.item.id); }
+        }
+    }
+    title := Words {
+        x: 61 * root.u;
+        y: (root.long ? 68.5 : 45.5) * root.v - self.height / 2;
+        height: (root.long ? 94 : 54) * root.v;
+        width: parent.width - self.x - max(70 * root.u, meta.preferred-width + 24 * root.u);
+        font-size: 28 * root.unit;
+        text: root.item.title;
+        wrap: word-wrap;
+        line-height-factor: clamp(1.24 * root.v / max(root.unit, 0.1px), 1.1, 1.5);
+        max-lines: 2;
+        opacity: root.item.rich ? 0 : 1;
+        color: root.item.done || root.item.note ? Pine.muted : Pine.ink;
+    }
+    if root.item.rich: StyledText {
+        x: title.x;
+        y: title.y;
+        width: title.width;
+        height: title.height;
+        max-lines: 2;
+        default-font-family: title.font-family;
+        default-font-size: title.font-size;
+        default-color: title.color;
+        link-color: Desktop.day ? #247a62 : #a1e5cb;
+        text: root.item.styled;
+        vertical-alignment: center;
+    }
+    if root.item.done: Rectangle {
+        x: title.x;
+        width: min(title.preferred-width, title.width);
+        height: 1.5px;
+        background: Pine.muted;
+    }
+    meta := Small {
+        x: parent.width - self.width - 2 * root.u;
+        y: (root.long ? 67 : 47) * root.v - self.height / 2;
+        unit: root.unit;
+        text: root.item.undoable ? "UNDO" : root.item.meta;
+        font-size: 22 * root.unit;
+        letter-spacing: 0px;
+        color: root.item.tone == 2 ? Pine.alert : Pine.muted;
+    }
+    TouchArea {
+        x: tick.width;
+        width: parent.width - self.x;
+        mouse-cursor: pointer;
+        clicked => {
+            if (root.item.undoable) { TodosView.undo(root.item.id); }
+            else { TodosView.open-detail(root.item.id, false); }
+        }
+    }
+}
+
+component Completed inherits Rectangle {
+    in property <length> unit;
+    in property <length> v;
+    property <length> u: root.width / 842;
+    property <bool> collapsed;
+    property <bool> expanded;
+    property <int> count: collapsed ? 0 : expanded ? TodosView.completed.length : min(6, TodosView.completed.length);
+    property <bool> more: !collapsed && count < TodosView.completed.length;
+    height: (78 + 66 * ceil(root.count / 2) + (root.more ? 53 : 0)) * root.v;
+    heading := Label {
+        x: 2 * root.u;
+        y: 47 * root.v - self.height / 2;
+        unit: root.unit;
+        text: "DONE · " + TodosView.done-count;
+        color: Desktop.day ? #247a62 : #a1e5cb;
+    }
+    Path {
+        x: heading.x + heading.width + 15 * root.u;
+        y: 39 * root.v;
+        width: 22 * root.u;
+        height: 20 * root.v;
+        viewbox-width: 22;
+        viewbox-height: 20;
+        commands: root.collapsed ? "M6 1l9 9-9 9" : "M2 5l9 9 9-9";
+        stroke: #80bea9;
+        stroke-width: 3 * root.unit;
+    }
+    TouchArea {
+        y: 0px;
+        height: 78 * root.v;
+        mouse-cursor: pointer;
+        clicked => { root.collapsed = !root.collapsed; }
+    }
+    for i in root.count: Rectangle {
+        property <TodoRow> item: TodosView.completed[i];
+        x: mod(i, 2) * 433 * root.u;
+        y: (76 + floor(i / 2) * 66) * root.v;
+        width: 409 * root.u;
+        height: 66 * root.v;
+        Tick { x: 2 * root.u; width: 26 * root.u; height: self.width; }
+        done := Words {
+            x: 43 * root.u;
+            width: parent.width - self.x;
+            text: parent.item.title;
+            font-size: 22 * root.unit;
+            color: Desktop.day ? #657e7b : #a5aec6;
+        }
+        Rectangle {
+            x: done.x;
+            width: min(done.preferred-width, done.width);
+            height: 1.4 * root.unit;
+            background: done.color;
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { TodosView.open-detail(parent.item.id, false); }
+        }
+    }
+    if root.more: TouchArea {
+        y: parent.height - self.height;
+        height: 53 * root.v;
+        mouse-cursor: pointer;
+        clicked => { root.expanded = true; }
+        Small {
+            x: 43 * root.u;
+            text: "+ " + (TodosView.completed.length - root.count) + " more";
+            unit: root.unit;
+        }
+    }
+}
+
+// Provider errors use the same Retry and Settings actions as the list.
+component NoticeButton inherits Rectangle {
+    in property <string> label;
+    in property <int> action;
+    in property <length> unit;
+    width: caption.preferred-width + 38 * unit;
+    height: 51 * unit;
+    border-radius: self.height / 2;
+    background: Pine.accent;
+    caption := Words { text: root.label; color: #432136; font-size: 21 * root.unit; }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            if (root.action == 2) { HostApi.widget-settings("todos"); }
+            else { TodosView.act(root.action); }
+        }
+    }
+}
+
+export component PlayfulTasks inherits Scene {
+    in property <int> slot;
+    property <bool> adding: TodosView.adding-slot == root.slot && TodosView.state != 2;
+    columns: 933;
+    rows: 803;
+    heading: TodosView.eyebrow;
+    settings-id: "todos";
+    if root.show-tools && TodosView.state != 2: Action {
+        x: parent.width - 54 * root.u - self.width - 8px;
+        y: 22 * root.v;
+        glyph: root.adding ? 1 : 0;
+        clicked => {
+            if (root.adding) {
+                TodosView.cancel-add();
+                HostApi.return-focus();
+            } else { TodosView.open-add(root.slot); }
+        }
+    }
+    count := Words {
+        x: 45 * root.u;
+        y: 129 * root.v - self.height / 2;
+        text: TodosView.state == 1 ? "Loading…" : TodosView.state == 2 ? "Check settings" : TodosView.open-count + " open";
+        font-size: (self.text.character-count > 8 ? 36 : 51) * root.unit;
+        font-weight: 700;
+    }
+    if TodosView.late-count > 0 && TodosView.state == 0: Rectangle {
+        x: count.x + count.width + 28 * root.u;
+        y: 107 * root.v;
+        width: max(116 * root.u, late.preferred-width + 32 * root.u);
+        height: 47 * root.v;
+        border-radius: self.height / 2;
+        background: #ff9a8e24;
+        late := Words {
+            text: TodosView.late-count + " late";
+            font-weight: 700;
+            font-size: 23 * root.unit;
+            color: Pine.alert;
+        }
+    }
+    VerticalLayout {
+        x: 45 * root.u;
+        y: 200 * root.v;
+        width: 842 * root.u;
+        height: 588 * root.v;
+        Rectangle { height: 1.5px; background: #8397b14a; }
+        if root.adding: Rectangle {
+            height: add.preferred-height + 20px;
+            background: #202639;
+            border-radius: 14px;
+            add := AddRow {
+                x: 10px;
+                width: parent.width - 20px;
+                height: self.preferred-height;
+            }
+        }
+        if TodosView.state == 0: Rectangle {
+            vertical-stretch: 1;
+            flick := Flickable {
+                content-height: list.preferred-height;
+                list := VerticalLayout {
+                    width: flick.width;
+                    height: self.preferred-height;
+                    for row in TodosView.rows: OpenTask { item: row; unit: root.unit; v: root.v; }
+                    if TodosView.completed.length > 0: Completed { unit: root.unit; v: root.v; }
+                }
+            }
+            if flick.content-height > flick.height: Rectangle {
+                x: parent.width + 12px;
+                width: 3px;
+                height: max(18px, flick.height * flick.height / flick.content-height);
+                y: (0px - flick.content-y) / (flick.content-height - flick.height) * (flick.height - self.height);
+                background: #8498aa80;
+            }
+        }
+        if TodosView.state != 0: VerticalLayout {
+            alignment: center;
+            spacing: 15 * root.v;
+            Words {
+                text: TodosView.state == 1 ? "Loading tasks…" : TodosView.state == 2 ? TodosView.notice.title : TodosView.empty-title;
+                font-weight: 700;
+                font-size: 32 * root.unit;
+                wrap: word-wrap;
+            }
+            Words {
+                text: TodosView.state == 1 ? "" : TodosView.state == 2 ? TodosView.notice.body : TodosView.empty-body;
+                color: Pine.muted;
+                font-size: 23 * root.unit;
+                wrap: word-wrap;
+            }
+            if TodosView.state == 2: HorizontalLayout {
+                spacing: 16 * root.u;
+                alignment: start;
+                if TodosView.notice.action != "": NoticeButton {
+                    unit: root.unit; label: TodosView.notice.action; action: TodosView.notice.action-id;
+                }
+                if TodosView.notice.second != "": NoticeButton {
+                    unit: root.unit; label: TodosView.notice.second; action: TodosView.notice.second-id;
+                }
+            }
+        }
+        if TodosView.status != "": HorizontalLayout {
+            height: 54 * root.v;
+            spacing: 12px;
+            Words {
+                horizontal-stretch: 1;
+                text: TodosView.status;
+                color: Pine.alert;
+                font-size: 18 * root.unit;
+            }
+            if TodosView.status-action == 1: NoticeButton { label: "Retry"; unit: root.unit; action: 1; }
+        }
+    }
+}

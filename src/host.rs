@@ -55,6 +55,12 @@ fn first_run(app: &Rc<App>) -> (Settings, Option<String>) {
         .and_then(|text| serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')).ok());
     let Some(root) = kotlin_root else {
         let settings = Settings::default();
+        // Only a new Store installation chooses its initial layout from
+        // the display. Existing configurations, including imports, win.
+        #[cfg(all(windows, feature = "microsoft-store"))]
+        let settings = if stage::large_monitor(win::initial_monitor_inches()) {
+            Settings { active_layout: "desk".into(), ..settings }
+        } else { settings };
         let problem = if app.persist {
             write_first(app, &settings, &["No Kotlin settings found; started from defaults.".to_string()])
         } else {
@@ -136,6 +142,7 @@ fn reject(app: &Rc<App>, problems: Vec<String>) {
 }
 
 fn settings_changed(app: &Rc<App>) {
+    crate::hotkey::sync(app);
     crate::layout_ui::settings_reloaded(app);
     refresh_custom(app);
     apply_layout(app, true);
@@ -236,6 +243,39 @@ pub fn choose_layout(app: &Rc<App>, id: &str) {
     apply_layout(app, false);
 }
 
+/// The edge buttons pin the same choice offered in Settings > Desktop style.
+pub fn choose_lighting(app: &Rc<App>, night: bool) {
+    let style = if night { settings::DesktopStyle::PlayfulNight } else { settings::DesktopStyle::PlayfulDay };
+    if !app.persist {
+        app.config.borrow_mut().settings.desktop_style = style;
+        if let Some(ui) = app.dashboard() {
+            crate::desktop::update_lighting(&ui, style);
+        }
+        return;
+    }
+    reload_settings_if_changed(app);
+    let result = if app.file_invalid.get() {
+        Err(std::io::Error::other("Fix the errors in settings.json first."))
+    } else if app.settings_path.exists() {
+        store::patch(&app.settings_path, |root| {
+            root.insert("desktopStyle".into(), serde_json::json!(style));
+        })
+    } else {
+        let mut settings = app.config.borrow().settings.clone();
+        settings.desktop_style = style;
+        store::write_new(&app.settings_path, &settings)
+    };
+    match result {
+        Ok(()) => settings_written(app),
+        Err(error) => {
+            *app.notice.borrow_mut() = Some(("Could not save Day/Night".into(), error.to_string(), true));
+            if let Some(ui) = app.dashboard() {
+                ui.global::<Host>().set_notice(notice(app));
+            }
+        }
+    }
+}
+
 /// Next layout in tray-menu order, after the one on screen.
 pub fn cycle_layout(app: &Rc<App>) {
     step_layout(app, false);
@@ -298,9 +338,15 @@ pub fn canvas(app: &Rc<App>) -> stage::Canvas {
     if let Some((width, height, _)) = crate::layout_ui::edit_canvas(app) {
         return stage::Canvas { width, height };
     }
-    let rect = on_screen(app).unwrap_or_else(|| Layout { id: String::new(), name: String::new(), tiles: Vec::new(), fallback: None }).canvas();
+    let layout = on_screen(app).unwrap_or_else(|| Layout { id: String::new(), name: String::new(), tiles: Vec::new(), fallback: None });
+    let rect = layout.canvas();
+    let canvas = if app.screen.get().is_some_and(|screen| screen.wide_dashboard(&layout)) {
+        WIDE
+    } else {
+        stage::Canvas { width: rect.width, height: rect.height }
+    };
     // The picker's strip takes the bottom of the window: fit above it.
-    stage::Canvas { width: rect.width, height: rect.height + crate::layout_ui::strip(app) }
+    stage::Canvas { height: canvas.height + crate::layout_ui::strip(app), ..canvas }
 }
 
 /// A tile as the dashboard draws it.
@@ -368,6 +414,27 @@ pub fn placements(layout: &Layout) -> Vec<Placement> {
         .collect()
 }
 
+// A presentation of the two-column dashboard only. Keep the persisted
+// grid, variant choices, slots, and editor coordinates independent of it.
+// Same proportions as the artwork (2327 × 1238). The window interpolates
+// each axis between the compact margin and the revealed navigation bar.
+const WIDE: stage::Canvas = stage::Canvas { width: 1948.0, height: 1036.0 };
+
+fn align_dashboard(tiles: &mut [Placement]) {
+    let left = WIDE.width * 1365.0 / 2327.0;
+    let top = WIDE.height * 803.0 / 1238.0;
+    let gutter_x = WIDE.width * 29.0 / 2327.0;
+    let gutter_y = WIDE.height * 29.0 / 1238.0;
+    for tile in tiles {
+        let right = tile.x > 0.0;
+        let bottom = tile.y > 0.0;
+        tile.x = if right { left + gutter_x } else { 0.0 };
+        tile.y = if bottom { top + gutter_y } else { 0.0 };
+        tile.width = if right { WIDE.width - tile.x } else { left };
+        tile.height = if bottom { WIDE.height - tile.y } else { top };
+    }
+}
+
 /// Pushes the layout, banner and display settings into the dashboard.
 pub fn push_to_dashboard(app: &Rc<App>) {
     let Some(ui) = app.dashboard() else {
@@ -386,10 +453,17 @@ pub fn push_to_dashboard(app: &Rc<App>) {
     let canvas = layout.canvas();
     // While editing: the larger grid, with the tiles inset by its margin.
     let (canvas_width, canvas_height, inset) = crate::layout_ui::edit_canvas(app).unwrap_or((canvas.width, canvas.height, 0.0));
-    host.set_canvas_width(canvas_width);
-    host.set_canvas_height(canvas_height);
+    let mut tiles = placements(layout);
+    let wide = !app.layouts.editing() && app.screen.get().is_some_and(|screen| screen.wide_dashboard(layout));
+    if wide {
+        align_dashboard(&mut tiles);
+    }
+    host.set_wide(wide);
+    crate::desktop::apply(&ui, wide, config.settings.desktop_style);
+    host.set_canvas_width(if wide { WIDE.width } else { canvas_width });
+    host.set_canvas_height(if wide { WIDE.height } else { canvas_height });
     crate::layout_ui::sync(app, &ui, &layout.id);
-    let (placed, paused) = pause_crashed(placements(layout), &app.recovery.borrow());
+    let (placed, paused) = pause_crashed(tiles, &app.recovery.borrow());
     ui.global::<RecoveryView>().set_tiles(ModelRc::new(VecModel::from(paused)));
     host.set_notice(notice(app));
     let custom_uses: Vec<_> = placed.iter().filter_map(|tile| tile.custom.clone()).collect();
@@ -923,6 +997,29 @@ mod tests {
 
     fn builtin(id: &str) -> Layout {
         crate::layout::builtins().into_iter().find(|layout| layout.id == id).unwrap()
+    }
+
+    #[test]
+    fn wide_projection_aligns_rows_without_changing_saved_tiles_or_variants() {
+        let settings: Settings = serde_json::from_str(include_str!("../examples/desktop/settings.json")).unwrap();
+        let config = Config::validate(settings).unwrap();
+        let layout = config.layout(&config.settings.active_layout).unwrap().layout.clone();
+        let mut tiles = placements(&layout);
+        let screen = crate::fallback::Screen { width: 1366.0, height: 768.0, large_monitor: true };
+        assert!(screen.wide_dashboard(&layout));
+        assert!(crate::fallback::substitute(&layout, &[], screen).is_none());
+        assert!(!crate::fallback::Screen { large_monitor: false, ..screen }.wide_dashboard(&layout));
+        align_dashboard(&mut tiles);
+        assert_eq!(tiles[0].height, tiles[3].height);
+        assert_eq!(tiles[1].y, tiles[2].y);
+        assert_eq!(tiles[1].x + tiles[1].width, WIDE.width);
+        assert_eq!(tiles[1].y + tiles[1].height, WIDE.height);
+        let original = placements(&layout);
+        assert_ne!(original[1].y, original[2].y);
+        let mut other = layout;
+        other.tiles[0].options.insert("variant".into(), "focus".into());
+        assert!(!screen.wide_dashboard(&other));
+        assert!(!screen.wide_dashboard(&builtin("developer")));
     }
 
     #[test]

@@ -61,6 +61,10 @@ export global TodosView {
     // 0 live · 1 showing an older list · 2 needs attention
     in property <int> dot;
     in property <[TodoRow]> rows;
+    in property <[TodoRow]> completed;
+    in property <int> open-count;
+    in property <int> late-count;
+    in property <int> done-count;
     in property <bool> has-next;
     in property <TodoRow> next;
     in property <[TodoRow]> then;
@@ -209,6 +213,7 @@ component UndoChip inherits Rectangle {
 
 // One task: priority mark, check, title, and the due label (or Undo).
 component TaskLine inherits Rectangle {
+    in property <bool> wide;
     in property <TodoRow> item;
     in property <length> text-size: 15px;
     in property <length> check-size: 18px;
@@ -304,12 +309,15 @@ component TaskLine inherits Rectangle {
         x: 12px + root.check-size + 12px;
         width: parent.width - self.x - root.right-width - (root.right-width > 0 ? 12px : 0px);
         text: item.title;
+        height: parent.height;
+        wrap: root.wide && !item.done && !item.rich ? word-wrap : no-wrap;
+        max-lines: root.wide && !item.done ? 2 : 1;
         // Still measures for the strike and the sub-task count when the
         // styled title is drawn instead.
         opacity: item.rich ? 0 : 1;
         font-family: T.sans;
         font-size: root.text-size;
-        color: item.done ? T.faint : (item.note ? T.muted : T.text);
+        color: item.done ? (root.wide ? #909baa : T.faint) : (item.note ? T.muted : T.text);
         overflow: elide;
         vertical-alignment: center;
     }
@@ -330,7 +338,7 @@ component TaskLine inherits Rectangle {
         visible: !item.undoable && root.show-meta;
         text: item.meta;
         color: Tones.due(item.tone);
-        font-size: 11.5px;
+        font-size: root.wide ? 16px : 11.5px;
         vertical-alignment: center;
     }
     undo := UndoChip {
@@ -342,6 +350,7 @@ component TaskLine inherits Rectangle {
 }
 
 component HeaderLine inherits Rectangle {
+    in property <bool> wide;
     in property <string> label;
     in property <string> count;
     in property <int> tone;
@@ -350,8 +359,8 @@ component HeaderLine inherits Rectangle {
         x: 0px;
         y: parent.height - self.height - 6px;
         text: root.label;
-        color: root.tone == 2 ? T.rose : (root.tone == 1 ? T.mint : T.faint);
-        font-size: 10px;
+        color: root.tone == 2 ? T.rose : (root.tone == 1 ? T.mint : root.wide ? #acb7c6 : T.faint);
+        font-size: root.wide ? 14px : 10px;
         letter-spacing: 2.2px;
     }
     count := Mono {
@@ -359,7 +368,7 @@ component HeaderLine inherits Rectangle {
         y: label.y;
         text: root.count;
         color: T.faint;
-        font-size: 10px;
+        font-size: root.wide ? 14px : 10px;
     }
     Rectangle {
         x: count.x + count.preferred-width + 12px;
@@ -371,16 +380,25 @@ component HeaderLine inherits Rectangle {
 }
 
 component ListLine inherits Rectangle {
+    in property <bool> wide;
     in property <TodoRow> item;
     // A header with nothing visible under it is left blank.
     in property <bool> orphan;
     height: 36px;
     if item.kind == 1 && !root.orphan: HeaderLine {
+        wide: root.wide;
+        height: parent.height;
         label: root.item.title;
         count: root.item.meta;
         tone: root.item.tone;
     }
-    if item.kind == 0: TaskLine { item: root.item; }
+    if item.kind == 0: TaskLine {
+        item: root.item;
+        height: parent.height;
+        wide: root.wide;
+        check-size: root.wide ? 23 * root.height / 56 : 18px;
+        text-size: root.wide ? (root.item.done ? 18 : 19) * root.height / 56 : 15px;
+    }
 }
 
 // ── LIST ────────────────────────────────────────────────────────────
@@ -388,7 +406,8 @@ component ListLine inherits Rectangle {
 // Every line is one step high, and the viewport is a whole number of steps,
 // so at rest no row is ever cut in half. The wheel scrolls the rest.
 component ListBody inherits Rectangle {
-    property <length> step: 36px;
+    in property <bool> wide;
+    property <length> step: root.wide ? max(54px, floor(root.height / 10px) * 1px) : 36px;
     flick := Flickable {
         y: 0px;
         height: max(root.step, floor(root.height / root.step) * root.step);
@@ -397,6 +416,8 @@ component ListBody inherits Rectangle {
             width: flick.width;
             alignment: start;
             for row[index] in TodosView.rows: ListLine {
+                height: root.step;
+                wide: root.wide;
                 item: row;
                 orphan: abs((index + 1) * root.step + flick.content-y - flick.height) < 1px;
             }
@@ -825,7 +846,7 @@ component ClearBody inherits VerticalLayout {
     }
 }
 
-component AddRow inherits VerticalLayout {
+export component AddRow inherits VerticalLayout {
     spacing: 6px;
     HorizontalLayout {
         spacing: 8px;
@@ -890,26 +911,31 @@ component StatusLine inherits Rectangle {
 
 // The tile. variant: 0 list · 1 focus · 2 matrix (SPEC order).
 export component TodosTile inherits Rectangle {
+    in property <bool> wide;
+    in property <bool> show-tools: true;
     in property <int> variant;
     in property <int> slot;
     property <bool> adding: TodosView.adding-slot == root.slot;
     Panel {
+        wide: root.wide;
         VerticalLayout {
-            padding-top: 24px;
-            padding-left: 22px;
-            padding-right: 22px;
-            padding-bottom: 22px;
+            padding-top: root.wide ? 30px : 24px;
+            padding-left: root.wide ? 36px : 22px;
+            padding-right: root.wide ? 36px : 22px;
+            padding-bottom: root.wide ? 30px : 22px;
             spacing: 14px;
             Rectangle {
                 height: 36px;
                 Topbar {
+                    wide: root.wide;
+                    show-tools: root.show-tools;
                     settings-id: "todos";
                     eyebrow: TodosView.eyebrow;
                     place: TodosView.subtitle;
                     tint: TodosView.dot == 0 ? T.mint : (TodosView.dot == 1 ? T.amber : T.faint);
                     glow: TodosView.dot == 0 ? T.mint-glow : (TodosView.dot == 1 ? #f7b35d55 : transparent);
                 }
-                if TodosView.state != 2: ToolButton {
+                if root.show-tools && TodosView.state != 2: ToolButton {
                     x: parent.width - 68px;
                     y: 0px;
                     glyph: root.adding ? 1 : 0;
@@ -927,7 +953,7 @@ export component TodosTile inherits Rectangle {
             if root.adding && TodosView.state != 2: AddRow { }
             Rectangle {
                 vertical-stretch: 1;
-                if TodosView.state == 0 && root.variant == 0: ListBody { }
+                if TodosView.state == 0 && root.variant == 0: ListBody { wide: root.wide; }
                 if TodosView.state == 0 && root.variant == 1 && TodosView.has-next: FocusBody { }
                 if TodosView.state == 0 && root.variant == 1 && !TodosView.has-next: ClearBody { }
                 if TodosView.state == 0 && root.variant == 2: MatrixBody { slot: root.slot; }

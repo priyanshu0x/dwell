@@ -3,7 +3,7 @@
 // one line. Nothing animates: the host pushes the position once a second
 // while something plays. Filled by src/widgets/media.
 
-import { T, Mono, Panel, Topbar } from "../widget_api.slint";
+import { T, Mono, Panel, Topbar, Field, PillButton, HostApi } from "../widget_api.slint";
 
 export global MediaView {
     // 0 not available on this system · 1 nothing is playing · 2 a player
@@ -17,7 +17,13 @@ export global MediaView {
     in property <string> album;
     in property <image> art;
     in property <bool> has-art;
+    in property <bool> local-video;
+    in property <bool> dynamic-preview;
+    callback toggle-preview();
+    out property <float> aspect: has-art && art.height > 0 ? art.width / art.height : 1;
     in property <bool> playing;
+    // Linux may expose just the track via the system audio server.
+    in property <bool> stream-only;
     in property <bool> can-previous;
     in property <bool> can-next;
     in property <bool> can-toggle;
@@ -40,9 +46,63 @@ export global MediaView {
     in property <int> settle;
     // 1 play / pause · 2 next · 3 previous · 4 mute · 5 switch player
     callback act(int);
+    in property <string> player-name;
+    in property <bool> repeat-here;
+    pure callback time-seconds(string) -> int;
+    in property <string> repeat-start;
+    in property <string> repeat-end;
+    in property <string> countdown;
+    in property <string> sleep-target;
+    in-out property <bool> sleep-open;
+    in-out property <bool> editing;
+    in-out property <string> draft-start;
+    in-out property <string> draft-end;
+    in-out property <string> edit-error;
+    out property <int> a: time-seconds(draft-start);
+    out property <int> b: time-seconds(draft-end);
+    out property <string> invalid: editing ? range-error(draft-start, draft-end, length-seconds) : "";
+    out property <string> edit-status: invalid != "" ? invalid : edit-error != "" ? edit-error
+        : listening == 1 ? "Previewing start…" : listening == 2 ? "Previewing end…"
+        : status != "" ? status : clock(b - a) + " LOOP";
+    callback begin-schedule();
+    in property <int> listening;
+    callback listen(int, string, string);
+    pure callback range-error(string, string, int) -> string;
+    callback configure(bool, bool, string, string, bool) -> string;
+    public function edit-loop() {
+        if (!timed || !can-seek) {
+            configure(true, true, "", "", false);
+            return;
+        }
+        begin-schedule();
+        edit-error = "";
+        draft-start = repeat-here ? repeat-start : clock(min(time-seconds(position), length-seconds - 1));
+        draft-end = repeat-here ? repeat-end : length;
+        editing = true;
+    }
+    public function cancel-loop() {
+        if (editing) {
+            listen(0, "", "");
+            editing = false;
+            HostApi.return-focus();
+        }
+    }
+    public function apply-loop(clear: bool) {
+        if (!clear && invalid != "") { return; }
+        edit-error = configure(true, clear, draft-start, draft-end, false);
+        if (edit-error == "") { cancel-loop(); }
+    }
+    public function preview(which: int) {
+        listen(listening == which ? 0 : which, draft-start, draft-end);
+    }
     // Both 0..1.
     callback seek(float);
     callback set-volume(float);
+
+    public pure function clock(seconds: int) -> string {
+        return (seconds >= 3600 ? floor(seconds / 3600) + ":" + (Math.mod(floor(seconds / 60), 60) < 10 ? "0" : "") : "")
+            + Math.mod(floor(seconds / 60), 60) + ":" + (Math.mod(seconds, 60) < 10 ? "0" : "") + Math.mod(seconds, 60);
+    }
 }
 
 // glyph: 0 previous · 1 play · 2 pause · 3 next. `dim` says the player
@@ -51,25 +111,27 @@ export global MediaView {
 component IconButton inherits Rectangle {
     in property <int> glyph;
     in property <bool> strong;
+    in property <bool> wide;
+    in property <bool> solid;
     in property <bool> dim;
     in property <length> size: 40px;
     callback clicked();
     width: root.size;
     height: root.size;
     border-radius: root.size / 2;
-    background: touch.has-hover ? #ffffff16 : (root.strong ? #ffffff0c : transparent);
+    background: root.solid ? (touch.has-hover ? #cffad6 : #ade4ba) : touch.has-hover ? #ffffff16 : (root.strong ? #ffffff0c : transparent);
     border-width: root.strong ? 1px : 0px;
     border-color: T.stroke-line;
     Path {
-        width: root.size * 0.42;
-        height: root.size * 0.42;
+        width: root.wide ? 22px : root.size * 0.42;
+        height: root.wide ? 22px : root.size * 0.42;
         viewbox-width: 24;
         viewbox-height: 24;
         commands: root.glyph == 0 ? "M 6 5 L 8 5 L 8 19 L 6 19 Z M 19 5 L 19 19 L 9 12 Z"
             : (root.glyph == 1 ? "M 7 4 L 20 12 L 7 20 Z"
             : (root.glyph == 2 ? "M 6 4 L 10 4 L 10 20 L 6 20 Z M 14 4 L 18 4 L 18 20 L 14 20 Z"
             : "M 16 5 L 18 5 L 18 19 L 16 19 Z M 5 5 L 15 12 L 5 19 Z"));
-        fill: root.dim ? T.faint : (root.strong ? T.mint : T.text);
+        fill: root.dim ? T.faint : root.solid ? #15261b : (root.strong ? T.mint : T.text);
     }
     touch := TouchArea {
         mouse-cursor: pointer;
@@ -80,7 +142,40 @@ component IconButton inherits Rectangle {
 // A bar to drag. While held it shows the pointer's place; after letting go
 // it keeps that place until the host has it (`settle` changes), so it never
 // jumps back to the old value for a frame.
-component Slider inherits Rectangle {
+export component Slider inherits Rectangle {
+    // The timeline and the repeat editor share one range gesture. Volume
+    // sliders never enter range mode, even when Shift is held.
+    in property <bool> timeline;
+    private property <bool> editor: root.timeline && MediaView.editing;
+    in property <int> seconds: MediaView.length-seconds;
+    private property <int> start-time: root.editor ? MediaView.a : MediaView.repeat-here ? MediaView.time-seconds(MediaView.repeat-start) : -1;
+    private property <int> end-time: root.editor ? MediaView.b : MediaView.repeat-here ? MediaView.time-seconds(MediaView.repeat-end) : -1;
+    private property <int> anchor: -1;
+    private property <int> cursor-time;
+    private property <length> grip-offset;
+    // Separate the grips when a short loop is only a pixel wide.
+    private property <length> grip-width: root.editor ? 16px : 11px;
+    private property <length> spread: max(0px, (root.grip-width + 1px - (root.right-x - root.left-x)) / 2);
+    private property <int> side; // -1 start, 1 end, 0 new selection
+    out property <bool> selecting: root.anchor >= 0;
+    out property <int> left-time: root.selecting ? min(root.anchor, root.cursor-time) : root.start-time;
+    out property <int> right-time: root.selecting ? max(root.anchor, root.cursor-time) : root.end-time;
+    private property <bool> marked: root.timeline && root.left-time >= 0 && root.right-time > root.left-time && root.right-time <= root.seconds;
+    private property <length> left-x: root.width * (root.left-time / max(1, root.seconds));
+    private property <length> right-x: root.width * (root.right-time / max(1, root.seconds));
+    pure function time-at(x: length) -> int {
+        return round(clamp(x / max(1px, root.width), 0, 1) * root.seconds);
+    }
+    function move-endpoint(x: length) {
+        let t = root.time-at(x + root.grip-offset);
+        root.cursor-time = root.side < 0 ? min(t, root.anchor - 1) : root.side > 0 ? max(t, root.anchor + 1) : t;
+        if (root.editor && root.left-time < root.right-time) {
+            MediaView.draft-start = MediaView.clock(root.left-time);
+            MediaView.draft-end = MediaView.clock(root.right-time);
+        }
+    }
+    in property <bool> custom-track;
+    in property <length> thickness: 4px;
     in property <float> value;
     in property <color> tint: T.mint;
     in property <bool> usable: true;
@@ -93,21 +188,49 @@ component Slider inherits Rectangle {
     property <float> pending: -1;
     changed settle => { root.pending = -1; }
     height: 18px;
-    Rectangle {
-        y: (parent.height - 4px) / 2;
-        height: 4px;
-        border-radius: 2px;
+    if !root.custom-track: Rectangle {
+        y: (parent.height - self.height) / 2;
+        height: root.thickness;
+        border-radius: self.height / 2;
         background: #ffffff16;
     }
-    Rectangle {
+    if !root.custom-track: Rectangle {
         x: 0px;
-        y: (parent.height - 4px) / 2;
+        y: (parent.height - self.height) / 2;
         width: parent.width * clamp(root.shown, 0, 1);
-        height: 4px;
-        border-radius: 2px;
+        height: root.thickness;
+        border-radius: self.height / 2;
         background: root.tint;
     }
-    if root.usable && (touch.has-hover || root.held): Rectangle {
+    @children
+    if root.marked: Rectangle {
+        x: root.left-x;
+        width: max(1px, root.right-x - root.left-x);
+        height: root.custom-track ? parent.height : 8px;
+        border-radius: 4px;
+        background: root.custom-track ? #9374ec35 : #88dfb7;
+    }
+    if root.marked: Rectangle {
+        x: parent.width * clamp(root.shown, 0, 1) - self.width / 2;
+        width: 5px; height: root.custom-track ? parent.height * 0.8 : 16px;
+        background: #ffffff;
+        border-color: #293348;
+        border-width: 1px;
+        border-radius: 3px;
+    }
+    if root.marked: Rectangle {
+        for end in [false, true]: Rectangle {
+            x: (end ? root.right-x + root.spread : root.left-x - root.spread) - self.width / 2;
+            width: root.grip-width;
+            height: root.editor ? 26px : root.custom-track ? min(36px, root.height) : min(24px, root.height);
+            border-radius: 5px;
+            background: end ? #ffd09a : #a6efce;
+            border-color: #1e2b3a;
+            border-width: 1px;
+            Rectangle { width: 2px; height: parent.height * 0.45; background: #244154; }
+        }
+    }
+    if !root.custom-track && root.usable && !root.editor && !root.marked && (touch.has-hover || root.held): Rectangle {
         x: (parent.width - 12px) * clamp(root.shown, 0, 1);
         y: (parent.height - 12px) / 2;
         width: 12px;
@@ -116,60 +239,178 @@ component Slider inherits Rectangle {
         background: T.text-strong;
     }
     touch := TouchArea {
+        // At the ends the grips extend past the track. Keep their full area draggable.
+        x: root.editor ? -16px : 0px;
+        width: parent.width - 2 * self.x;
+        height: root.editor ? max(30px, parent.height) : parent.height;
         enabled: root.usable;
         mouse-cursor: pointer;
         pointer-event(event) => {
             if (event.button == PointerEventButton.left && event.kind == PointerEventKind.down) {
-                root.drag = clamp(self.mouse-x / self.width, 0, 1);
+                let near-start = abs(self.mouse-x + self.x - root.left-x + root.spread);
+                let near-end = abs(self.mouse-x + self.x - root.right-x - root.spread);
+                if (root.timeline && root.seconds > 0 && (root.editor || event.modifiers.shift || (root.marked && min(near-start, near-end) <= 9px))) {
+                    let adjust = !event.modifiers.shift && root.marked && root.start-time < root.end-time;
+                    root.side = !adjust ? 0 : near-start <= near-end ? -1 : 1;
+                    root.grip-offset = adjust && min(near-start, near-end) <= 9px
+                        ? (root.side < 0 ? root.left-x : root.right-x) - self.mouse-x - self.x : 0px;
+                    root.anchor = root.side < 0 ? root.end-time : root.side > 0 ? root.start-time : root.time-at(self.mouse-x + self.x);
+                    if (!root.editor) { MediaView.begin-schedule(); }
+                    root.move-endpoint(self.mouse-x + self.x);
+                    return;
+                }
+                root.drag = clamp((self.mouse-x + self.x) / root.width, 0, 1);
                 root.dragged(root.drag);
+            } else if (event.kind == PointerEventKind.up && root.selecting) {
+                root.move-endpoint(self.mouse-x + self.x);
+                if (!root.editor && root.right-time > root.left-time) {
+                    MediaView.configure(true, false, MediaView.clock(root.left-time), MediaView.clock(root.right-time), false);
+                }
+                root.anchor = -1;
             } else if (event.kind == PointerEventKind.up && root.drag >= 0) {
                 root.pending = root.drag;
                 root.drag = -1;
                 root.released(root.pending);
             } else if (event.kind == PointerEventKind.cancel) {
+                root.anchor = -1;
                 root.drag = -1;
             }
         }
         moved => {
-            if (root.drag >= 0) {
-                root.drag = clamp(self.mouse-x / self.width, 0, 1);
+            if (root.selecting) { root.move-endpoint(self.mouse-x + self.x); }
+            else if (root.drag >= 0) {
+                root.drag = clamp((self.mouse-x + self.x) / root.width, 0, 1);
                 root.dragged(root.drag);
             }
         }
     }
 }
 
-component Cover inherits Rectangle {
-    border-radius: 12px;
-    clip: true;
-    background: #ffffff0a;
-    if MediaView.has-art: Image {
-        width: parent.width;
+// The whole widget reveals the control. Only the switch toggles it
+// or starts the delayed explanation.
+component LiveSwitch inherits Rectangle {
+    in property <bool> show;
+    in property <bool> compact;
+    in property <length> help-room;
+    private property <bool> hovering: root.show && hit.has-hover;
+    private property <bool> help;
+    out property <bool> explaining: root.help && root.hovering;
+    changed hovering => { if (!root.hovering) { root.help = false; } }
+    Timer {
+        interval: 1s;
+        running: root.hovering && !root.help;
+        triggered => { root.help = root.hovering; }
+    }
+    width: root.compact ? 63px : 100px;
+    height: root.compact ? 24px : 36px;
+    border-radius: self.height / 2;
+    border-width: 1px;
+    border-color: root.hovering ? #effaffaa : #e0f5ff45;
+    background: #101620f5;
+    opacity: root.show || hit.pressed ? 1 : 0;
+    animate opacity { duration: 130ms; }
+    Text {
+        x: root.compact ? 6px : 12px;
         height: parent.height;
-        source: MediaView.art;
-        image-fit: cover;
+        vertical-alignment: center;
+        text: "Live";
+        font-family: T.sans;
+        font-size: root.compact ? 11px : 15px;
+        font-weight: 650;
+        color: #f5f9ff;
     }
-    // No cover from the player: a note, so the square isn't just empty.
-    if !MediaView.has-art: Path {
-        width: parent.width * 0.34;
-        height: parent.width * 0.34;
-        viewbox-width: 24;
-        viewbox-height: 24;
-        commands: "M 9 4 L 19 2 L 19 15 A 3 3 0 1 1 17 12.2 L 17 6.5 L 11 7.7 L 11 17 A 3 3 0 1 1 9 14.2 Z";
-        fill: T.faint;
+    rail := Rectangle {
+        width: root.compact ? 26px : 40px;
+        height: root.compact ? 15px : 22px;
+        x: parent.width - self.width - (root.compact ? 5px : 9px);
+        border-radius: self.height / 2;
+        background: MediaView.dynamic-preview ? #92e4b8 : #586475;
+        animate background { duration: 140ms; }
+        Rectangle {
+            width: parent.height - 4px; height: self.width;
+            x: MediaView.dynamic-preview ? parent.width - self.width - 2px : 2px;
+            border-radius: self.height / 2;
+            background: MediaView.dynamic-preview ? #103629 : #ffffff;
+            animate x, background { duration: 140ms; easing: ease-out; }
+        }
     }
-    Rectangle {
-        border-radius: 12px;
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { MediaView.toggle-preview(); }
+    }
+    if root.explaining: Rectangle {
+        x: root.width + 19px;
+        width: min(336px, root.help-room - 24px);
+        height: body.preferred-height + 57px;
+        y: root.height - self.height + (root.compact ? 12px : 0px);
+        border-radius: 14px;
         border-width: 1px;
-        border-color: T.stroke-line;
+        border-color: #475565;
+        background: #151d28;
+        drop-shadow-blur: 14px;
+        drop-shadow-color: #00000055;
+        Text {
+            x: 16px; y: 12px;
+            text: "Live thumbnails";
+            font-family: T.sans; font-size: 16px; font-weight: 700; color: #eef4ff;
+        }
+        body := Text {
+            x: 16px; y: 40px; width: parent.width - 32px;
+            wrap: word-wrap;
+            font-family: T.sans; font-size: 14px; color: #c5d2e1;
+            text: "See the current scene every 5 seconds while the video plays and Dwell is visible. Turn Live off for a still image and lower CPU use.";
+        }
+    }
+}
+
+export component Cover inherits Rectangle {
+    in property <bool> square-sleeve;
+    in property <bool> wide;
+    border-radius: root.wide ? 15px : 12px;
+    in property <bool> widget-hovered;
+    in property <length> help-room;
+    background: #ffffff0a;
+    Rectangle {
+        border-radius: root.border-radius;
+        clip: true;
+        if MediaView.has-art: Image {
+            width: parent.width;
+            height: parent.height;
+            source: MediaView.art;
+            // Video frames get their native aspect ratio from the deck.
+            image-fit: root.square-sleeve && MediaView.art.width == MediaView.art.height ? fill : cover;
+        }
+        // No cover from the player: a note, so the square isn't just empty.
+        if !MediaView.has-art: Path {
+            width: parent.width * 0.34;
+            height: parent.width * 0.34;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            commands: "M 9 4 L 19 2 L 19 15 A 3 3 0 1 1 17 12.2 L 17 6.5 L 11 7.7 L 11 17 A 3 3 0 1 1 9 14.2 Z";
+            fill: T.faint;
+        }
+        Rectangle {
+            border-radius: root.border-radius;
+            border-width: 1px;
+            border-color: T.stroke-line;
+        }
+    }
+    if MediaView.local-video: LiveSwitch {
+        x: parent.width - self.width - (root.width < 110px ? 3px : 9px);
+        y: parent.height - self.height - (root.height < 55px ? 3px : 9px);
+        compact: root.width < 110px || root.height < 55px;
+        show: root.widget-hovered;
+        help-room: root.help-room;
     }
 }
 
 component Controls inherits Rectangle {
+    in property <bool> wide;
     in property <length> size: 40px;
-    width: root.size * 3 + 20px;
+    width: root.size * 3 + (root.wide ? 30px : 20px);
     height: root.size + 4px;
     IconButton {
+        wide: root.wide;
         x: 0px;
         y: 2px;
         size: root.size;
@@ -178,16 +419,19 @@ component Controls inherits Rectangle {
         clicked => { MediaView.act(3); }
     }
     IconButton {
-        x: root.size + 8px;
+        wide: root.wide;
+        x: root.size + (root.wide ? 13px : 8px);
         y: 0px;
         size: root.size + 4px;
         strong: true;
+        solid: root.wide;
         glyph: MediaView.playing ? 2 : 1;
         dim: !MediaView.can-toggle;
         clicked => { MediaView.act(1); }
     }
     IconButton {
-        x: root.size * 2 + 20px;
+        wide: root.wide;
+        x: root.size * 2 + (root.wide ? 30px : 20px);
         y: 2px;
         size: root.size;
         glyph: 3;
@@ -198,6 +442,7 @@ component Controls inherits Rectangle {
 
 // The mute speaker, the volume bar and its percentage.
 component VolumeRow inherits Rectangle {
+    in property <bool> wide;
     height: 30px;
     Rectangle {
         x: 0px;
@@ -206,14 +451,18 @@ component VolumeRow inherits Rectangle {
         border-radius: 15px;
         background: speaker.has-hover ? #ffffff16 : transparent;
         Path {
-            width: 16px;
-            height: 16px;
+            width: root.wide ? 23px : 16px;
+            height: root.wide ? 23px : 16px;
             viewbox-width: 24;
             viewbox-height: 24;
-            commands: MediaView.muted
+            commands: root.wide && !MediaView.muted
+                ? "M3 9h4l5-5v16l-5-5H3ZM16 8q4 4 0 8M19 5q6 7 0 14"
+                : MediaView.muted
                 ? "M 3 9 L 7 9 L 12 4 L 12 20 L 7 15 L 3 15 Z M 15 9.4 L 16.4 8 L 18.5 10.1 L 20.6 8 L 22 9.4 L 19.9 11.5 L 22 13.6 L 20.6 15 L 18.5 12.9 L 16.4 15 L 15 13.6 L 17.1 11.5 Z"
                 : "M 3 9 L 7 9 L 12 4 L 12 20 L 7 15 L 3 15 Z M 15 8 A 5 5 0 0 1 15 16 L 15 14 A 3 3 0 0 0 15 10 Z";
-            fill: MediaView.muted ? T.amber : T.muted;
+            fill: MediaView.muted ? T.amber : root.wide ? transparent : T.muted;
+            stroke: root.wide && !MediaView.muted ? #c6d1df : transparent;
+            stroke-width: root.wide && !MediaView.muted ? 1.6px : 0px;
         }
         speaker := TouchArea {
             mouse-cursor: pointer;
@@ -221,16 +470,17 @@ component VolumeRow inherits Rectangle {
         }
     }
     loud := Slider {
-        x: 36px;
+        x: root.wide ? 50px : 36px;
         y: 6px;
-        width: max(0px, parent.width - 36px - 40px);
+        thickness: root.wide ? 5px : 4px;
+        width: max(0px, parent.width - self.x - (root.wide ? 0px : 40px));
         value: MediaView.volume;
-        tint: MediaView.muted ? T.faint : T.blue;
+        tint: MediaView.muted ? T.faint : root.wide ? #a7c6f6 : T.blue;
         settle: MediaView.settle;
         dragged(place) => { MediaView.set-volume(place); }
         released(place) => { MediaView.set-volume(place); }
     }
-    Mono {
+    if !root.wide: Mono {
         x: parent.width - 36px;
         y: 6px;
         width: 36px;
@@ -245,7 +495,7 @@ component VolumeRow inherits Rectangle {
 
 // Shown only with more than one player: which one this is, and a press
 // moves to the next.
-component SwitchButton inherits Rectangle {
+export component SwitchButton inherits Rectangle {
     width: label.preferred-width + 44px;
     height: 30px;
     border-radius: 9px;
@@ -278,27 +528,160 @@ component SwitchButton inherits Rectangle {
     }
 }
 
+component EndpointTools inherits Rectangle {
+    in property <int> which;
+    in property <bool> valid;
+    in property <int> span;
+    in property <bool> less;
+    in property <bool> more;
+    callback nudge(int);
+    callback preview();
+    height: 32px;
+    for delta in [-1, 1]: Rectangle {
+        x: delta < 0 ? 0px : self.width + 5px;
+        width: min(45px, parent.width * 0.23);
+        height: parent.height;
+        border-radius: 9px;
+        background: step.has-hover ? #374153 : #252e3a;
+        opacity: step.enabled ? 1 : 0.38;
+        Text {
+            text: delta < 0 ? "−1s" : "+1s";
+            font-size: 13px; font-family: T.sans; color: T.text;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+        step := TouchArea {
+            enabled: delta < 0 ? root.less : root.more;
+            mouse-cursor: pointer;
+            clicked => { root.nudge(delta); }
+        }
+    }
+    Rectangle {
+        property <bool> playing: MediaView.listening == root.which;
+        x: min(45px, parent.width * 0.23) * 2 + 10px;
+        width: parent.width - self.x; height: parent.height;
+        border-radius: 9px;
+        background: self.playing ? #385349 : play.has-hover ? #384957 : #23343c;
+        opacity: play.enabled ? 1 : 0.4;
+        Path {
+            x: 12px; width: 10px; height: 12px; viewbox-width: 10; viewbox-height: 12;
+            commands: parent.playing ? "M0 1H10V11H0Z" : "M1 0L10 6L1 12Z";
+            fill: T.mint;
+        }
+        Text {
+            x: 26px; width: parent.width - 31px;
+            text: parent.playing ? "Stop" : min(2, max(1, root.span)) + " sec";
+            font-size: 13px; font-weight: 600; color: T.mint;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+        play := TouchArea {
+            enabled: parent.playing || root.valid;
+            mouse-cursor: pointer;
+            clicked => { root.preview(); }
+        }
+    }
+}
+
+export component RepeatActions inherits Rectangle {
+    in property <bool> day;
+    height: 34px;
+    if MediaView.repeat-end != "": PillButton {
+        x: 0px; text: "Stop repeat"; background: #512e35;
+        clicked => { MediaView.apply-loop(true); }
+    }
+    Text {
+        x: MediaView.repeat-end != "" ? 128px : 0px;
+        width: max(0px, cancel.x - self.x - 10px);
+        height: parent.height;
+        vertical-alignment: center;
+        overflow: elide;
+        font-family: T.mono;
+        font-size: 13px;
+        text: MediaView.edit-status;
+        color: MediaView.invalid != "" || MediaView.edit-error != "" ? (root.day ? #a7272c : #ffaca3)
+            : root.day ? #226553 : T.mint;
+    }
+    cancel := PillButton {
+        x: apply.x - self.width - 9px;
+        background: #252e3a;
+        text: "Cancel";
+        clicked => { MediaView.cancel-loop(); }
+    }
+    // Keep clicks on the disabled Apply button inside the editor so
+    // the focused time field keeps receiving corrections.
+    TouchArea { x: apply.x; width: apply.width; }
+    apply := PillButton {
+        x: parent.width - self.width;
+        enabled: MediaView.invalid == "";
+        opacity: self.enabled ? 1 : 0.45;
+        background: #24463d;
+        text: MediaView.repeat-here ? "Apply" : "Repeat";
+        primary: true;
+        clicked => { MediaView.apply-loop(false); }
+    }
+}
+
+export component RepeatControls inherits Rectangle {
+    height: 36px;
+    private property <length> field-size: min(96px, root.width * 0.19);
+    private property <length> group: min(294px, root.width / 2 - 5px);
+    init => { first.focus-input(); }
+    first := Field {
+        x: 0px; width: root.field-size; height: parent.height;
+        background: #192a2a; border-color: #77ccae;
+        text <=> MediaView.draft-start;
+        accepted(value) => { last.focus-input(); }
+        cancelled => { MediaView.cancel-loop(); }
+    }
+    EndpointTools {
+        x: root.field-size + 6px; width: root.group - self.x; height: parent.height;
+        which: 1; valid: MediaView.invalid == ""; span: MediaView.b - MediaView.a;
+        less: MediaView.a > 0; more: MediaView.a >= 0 && MediaView.a + 1 < MediaView.b;
+        nudge(delta) => { MediaView.draft-start = MediaView.clock(MediaView.a + delta); }
+        preview => { MediaView.preview(1); }
+    }
+    EndpointTools {
+        x: parent.width - root.group; width: root.group - root.field-size - 6px; height: parent.height;
+        which: 2; valid: MediaView.invalid == ""; span: MediaView.b - MediaView.a;
+        less: MediaView.b - 1 > MediaView.a; more: MediaView.b >= 0 && MediaView.b < MediaView.length-seconds;
+        nudge(delta) => { MediaView.draft-end = MediaView.clock(MediaView.b + delta); }
+        preview => { MediaView.preview(2); }
+    }
+    last := Field {
+        x: parent.width - self.width; width: root.field-size; height: parent.height;
+        background: #30291f; border-color: #ffc994;
+        text <=> MediaView.draft-end;
+        accepted(value) => { MediaView.apply-loop(false); }
+        cancelled => { MediaView.cancel-loop(); }
+    }
+}
+
 // Everything under the header. Sized by the tile; refers to its own size
 // only, so it can be laid out without asking its parent.
 component Deck inherits Rectangle {
+    in property <bool> widget-hovered;
+    // Keep the record, metadata and controls together as the frame expands.
+    property <length> unit: min(root.width / 1070, root.height / 221);
+    in property <bool> wide;
     in property <bool> strip;
-    pure function clock(seconds: int) -> string {
-        return (seconds >= 3600 ? floor(seconds / 3600) + ":" + (Math.mod(floor(seconds / 60), 60) < 10 ? "0" : "") : "")
-            + Math.mod(floor(seconds / 60), 60) + ":" + (Math.mod(seconds, 60) < 10 ? "0" : "") + Math.mod(seconds, 60);
-    }
-    property <length> cover: root.strip ? min(root.height, root.height >= 110px ? 96px : 64px) : min(root.height, 320px, root.width * 0.42);
-    property <length> side: root.cover + (root.strip ? 14px : 20px);
+    property <length> cover: root.wide ? 179 * root.unit : root.strip ? min(root.height, root.height >= 110px ? 96px : 64px) : min(root.height, 320px, root.width * 0.42);
+    // Reserve the same room for the transport controls on compact layouts.
+    // On a wide desk use the extra horizontal space for video thumbnails.
+    property <length> art-width: min(root.cover * MediaView.aspect, root.wide ? 296 * root.unit : root.cover);
+    property <length> art-height: root.art-width / max(0.001, MediaView.aspect);
+    property <bool> compact-edit: MediaView.editing && (root.strip || root.width - max(root.cover, root.art-width) < 500px);
+    property <length> side: root.compact-edit ? 0px : max(root.cover, root.art-width) + (root.wide ? 30 * root.unit : root.strip ? 14px : 20px);
     // A large tile gets larger words; the rows keep their places.
     property <bool> big: root.cover >= 240px;
-    property <length> who-y: root.big ? 40px : 28px;
+    property <length> who-y: root.wide ? 42 * root.unit : root.big ? 40px : 28px;
     property <bool> failed: MediaView.status != "";
     property <length> words: max(0px, root.width - root.side);
     // The volume sits right of the buttons; a narrow, tall card puts it
     // under them, and a wide strip left of them.
     property <bool> volume-beside: MediaView.has-volume && root.words >= 270px;
     property <bool> volume-under: MediaView.has-volume && !root.volume-beside && !root.strip && root.height - root.cover >= 46px;
-    property <bool> volume-in-strip: MediaView.has-volume && root.words >= 520px;
-    property <length> strip-room: max(0px, root.words - 136px - (root.volume-in-strip ? 214px : 0px));
+    property <length> strip-buttons: MediaView.stream-only ? 0px : 136px;
+    property <bool> volume-in-strip: MediaView.has-volume && root.words >= 384px + root.strip-buttons;
+    property <length> strip-room: max(0px, root.words - root.strip-buttons - (root.volume-in-strip ? 214px : 0px));
     property <length> card-y: (root.height - root.cover - (root.volume-under ? 46px : 0px)) / 2;
 
     if MediaView.state != 2: Rectangle {
@@ -330,40 +713,35 @@ component Deck inherits Rectangle {
         }
     }
 
-    if MediaView.state == 2: Cover {
-        x: 0px;
-        y: root.strip ? (root.height - root.cover) / 2 : root.card-y;
-        width: root.cover;
-        height: root.cover;
-    }
-
     // ── card: words on top, the bar, controls and volume at the bottom ──
     if MediaView.state == 2 && !root.strip: Rectangle {
         x: root.side;
         y: root.card-y;
         width: root.words;
         height: root.cover;
-        Text {
+        title := Text {
             x: 0px;
             y: 0px;
             width: parent.width;
             text: MediaView.track;
-            font-family: T.sans;
-            font-size: root.big ? 26px : 19px;
+            wrap: MediaView.stream-only && root.cover >= 135px ? word-wrap : no-wrap;
+            max-lines: MediaView.stream-only && root.cover >= 135px ? 2 : 1;
+            font-family: root.wide ? "Noto Sans" : T.sans;
+            font-size: root.wide ? 25 * root.unit : root.big ? 26px : 19px;
             font-weight: 600;
             color: T.text-strong;
             overflow: elide;
         }
         if !root.failed: Text {
             x: 0px;
-            y: root.who-y;
+            y: MediaView.stream-only ? title.height + 6px : root.who-y;
             width: parent.width;
             height: 22px;
             vertical-alignment: center;
             text: MediaView.who;
-            font-family: T.sans;
-            font-size: root.big ? 17px : 15px;
-            color: T.muted;
+            font-family: root.wide ? "Noto Sans" : T.sans;
+            font-size: root.wide ? 18 * root.unit : root.big ? 17px : 15px;
+            color: root.wide ? #a6b0be : T.muted;
             overflow: elide;
         }
         if !root.failed && MediaView.album != "" && root.cover >= 150px: Mono {
@@ -379,12 +757,12 @@ component Deck inherits Rectangle {
         }
         if root.failed: Text {
             x: 0px;
-            y: root.who-y;
+            y: MediaView.stream-only ? title.height + 6px : root.who-y;
             width: parent.width;
             height: 40px;
             vertical-alignment: top;
             text: MediaView.status;
-            font-family: T.sans;
+            font-family: root.wide ? "Noto Sans" : T.sans;
             font-size: 13.5px;
             color: T.amber;
             wrap: word-wrap;
@@ -392,47 +770,60 @@ component Deck inherits Rectangle {
         }
         if MediaView.timed: Mono {
             x: 0px;
-            y: root.cover - 76px;
-            width: 58px;
-            height: 14px;
+            y: root.cover - (root.wide ? 87 * root.unit : 76px);
+            width: root.wide ? 72 * root.unit : 58px;
+            height: root.wide ? 18 * root.unit : 14px;
             vertical-alignment: center;
-            font-size: 11.5px;
+            font-size: root.wide ? 15 * root.unit : 11.5px;
+            font-weight: root.wide ? 436 : 400;
             // While the bar is held: the time it would jump to.
-            text: seek.held ? root.clock(floor(seek.shown * MediaView.length-seconds)) : MediaView.position;
-            color: seek.held ? T.text : T.faint;
+            text: seek.selecting ? MediaView.clock(seek.left-time) : seek.held ? MediaView.clock(floor(seek.shown * MediaView.length-seconds)) : MediaView.position;
+            color: seek.held ? T.text : root.wide ? #a6b0be : T.faint;
+        }
+        if MediaView.editing: RepeatControls {
+            x: 0px; width: parent.width;
+            height: min(38px, max(28px, root.cover * 0.21));
+            y: root.cover - self.height;
         }
         seek := Slider {
-            x: 64px;
-            y: root.cover - 78px;
-            width: max(0px, parent.width - 128px);
+            timeline: true;
+            // Allow the timestamps to grow when the track exceeds an hour.
+            x: root.wide ? (MediaView.length-seconds >= 3600 ? 88 : 52) * root.unit : 64px;
+            thickness: root.wide ? 5 * root.unit : 4px;
+            y: root.cover - (root.wide ? 87 * root.unit : 78px);
+            width: max(0px, parent.width - self.x * 2 - (root.wide ? 8 * root.unit : 0px));
             visible: MediaView.timed;
             value: MediaView.progress;
-            tint: MediaView.playing ? T.mint : T.faint;
+            tint: root.wide ? #a7c6f6 : MediaView.playing ? T.mint : T.faint;
             usable: MediaView.can-seek;
             settle: MediaView.settle;
             released(place) => { MediaView.seek(place); }
         }
         if MediaView.timed: Mono {
-            x: parent.width - 58px;
-            y: root.cover - 76px;
-            width: 58px;
-            height: 14px;
+            x: parent.width - self.width;
+            y: root.cover - (root.wide ? 87 * root.unit : 76px);
+            width: root.wide ? 72 * root.unit : 58px;
+            height: root.wide ? 18 * root.unit : 14px;
             horizontal-alignment: right;
             vertical-alignment: center;
-            font-size: 11.5px;
-            color: T.faint;
-            text: MediaView.length;
+            font-size: root.wide ? 15 * root.unit : 11.5px;
+            font-weight: root.wide ? 436 : 400;
+            color: root.wide ? #a6b0be : T.faint;
+            text: seek.selecting ? MediaView.clock(seek.right-time) : MediaView.length;
         }
-        Controls {
-            x: 0px;
-            y: root.cover - 44px;
+        if !MediaView.editing && !MediaView.stream-only: Controls {
+            x: root.wide ? -13 * root.unit : 0px;
+            size: root.wide ? 46 * root.unit : 40px;
+            wide: root.wide;
+            y: root.cover - self.height;
         }
-        if root.volume-beside: VolumeRow {
+        if !MediaView.editing && root.volume-beside: VolumeRow {
             x: root.words - self.width;
-            y: root.cover - 37px;
-            width: min(190px, root.words - 156px);
+            wide: root.wide;
+            y: root.cover - (root.wide ? 40 * root.unit : 37px);
+            width: root.wide ? 171 * root.unit : min(190px, root.words - 156px);
         }
-        if root.volume-under: VolumeRow {
+        if !MediaView.editing && root.volume-under: VolumeRow {
             x: 6px;
             y: root.cover + 16px;
             width: min(260px, root.words - 6px);
@@ -440,7 +831,18 @@ component Deck inherits Rectangle {
     }
 
     // ── strip: one line, controls on the right ──
-    if MediaView.state == 2 && root.strip: Rectangle {
+    if MediaView.state == 2 && root.strip && MediaView.editing: Rectangle {
+        Slider {
+            x: 12px; width: parent.width - 24px; y: 0px;
+            height: min(32px, parent.height * 0.4);
+            timeline: true; value: MediaView.progress;
+        }
+        RepeatControls {
+            width: parent.width; height: min(36px, parent.height * 0.52);
+            y: min(parent.height - self.height, 36px);
+        }
+    }
+    if MediaView.state == 2 && root.strip && !MediaView.editing: Rectangle {
         x: root.side;
         y: (root.height - root.cover) / 2;
         width: root.words;
@@ -482,42 +884,231 @@ component Deck inherits Rectangle {
             overflow: elide;
         }
         if root.volume-in-strip: VolumeRow {
-            x: root.words - 122px - 26px - self.width;
+            x: root.words - root.strip-buttons - 12px - self.width;
             y: (root.cover - 30px) / 2;
             width: 180px;
         }
-        Controls {
+        if !MediaView.editing && !MediaView.stream-only: Controls {
             x: parent.width - 122px;
             y: (root.cover - 38px) / 2;
             size: 34px;
         }
     }
+    if MediaView.state == 2 && !root.compact-edit: Cover {
+        wide: root.wide;
+        widget-hovered: root.widget-hovered;
+        help-room: root.width - self.x - self.width;
+        x: max(0px, (root.cover - self.width) / 2);
+        y: (root.strip ? (root.height - root.cover) / 2 : root.card-y) + (root.cover - self.height) / 2;
+        width: root.art-width;
+        height: root.art-height;
+        border-radius: min(root.wide ? 15px : 12px, self.height * 0.12, self.width * 0.12);
+    }
+}
+
+component PlaybackIcon inherits Rectangle {
+    in property <bool> repeat;
+    in property <bool> active;
+    in property <string> label;
+    height: 34px;
+    width: root.label == "" ? 36px : 44px + caption.preferred-width;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: root.active ? #a9dfad88 : hit.has-hover ? #ffffff77 : #808fa455;
+    background: root.active ? #22382f : hit.has-hover ? #303845 : #1a202be6;
+    Path {
+        x: 8px; y: 7px; width: 20px; height: 20px;
+        viewbox-width: 24; viewbox-height: 24;
+        commands: root.repeat
+            ? "M16 2L20 6L16 10M20 6H8Q3 6 3 11V13M8 22L4 18L8 14M4 18H16Q21 18 21 13V11"
+            : "M21 14A9 9 0 1 1 10 3A8 8 0 0 0 21 14ZM15 3H21L15 9H21";
+        stroke-width: 1.8px;
+        stroke: root.active ? T.mint : #dae1ed;
+    }
+    caption := Mono {
+        x: 34px; height: parent.height;
+        vertical-alignment: center;
+        font-size: 13px;
+        text: root.label;
+        color: T.mint;
+    }
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            if (root.repeat) { MediaView.edit-loop(); }
+            else { MediaView.begin-schedule(); MediaView.sleep-open = true; }
+        }
+    }
+}
+
+export component MediaTools inherits Rectangle {
+    in property <bool> show-tools;
+    in property <length> room;
+    property <bool> looping: MediaView.repeat-end != "";
+    property <bool> sleeping: MediaView.countdown != "";
+    property <bool> switchable: root.show-tools && MediaView.switch != "";
+    property <bool> show-loop: root.looping || (root.show-tools && MediaView.timed && MediaView.can-seek);
+    property <bool> show-sleep: root.sleeping || (root.show-tools && MediaView.state == 2 && !MediaView.stream-only && MediaView.can-toggle);
+    width: (root.show-loop ? loop-icon.width + 6px : 0px) + (root.show-sleep ? moon.width + 6px : 0px) + (root.switchable ? switcher.width : 0px);
+    height: 34px;
+    loop-icon := PlaybackIcon {
+        x: 0px;
+        visible: root.show-loop;
+        repeat: true;
+        active: root.looping;
+        label: root.room > 750px && root.looping ? MediaView.repeat-start + " – " + MediaView.repeat-end : "";
+    }
+    moon := PlaybackIcon {
+        visible: root.show-sleep;
+        x: root.show-loop ? loop-icon.width + 6px : 0px;
+        active: root.sleeping;
+        label: root.room > 500px ? MediaView.countdown : "";
+    }
+    switcher := SwitchButton {
+        visible: root.switchable;
+        x: root.width - self.width;
+        y: 2px;
+        background: #202539;
+    }
+}
+
+export component SleepSheet inherits Rectangle {
+    background: #03060a99;
+    private property <bool> all;
+    private property <string> error;
+    private property <string> target;
+    init => {
+        root.target = MediaView.player-name;
+        first.text = "30";
+        first.focus-input();
+    }
+    function close() {
+        MediaView.sleep-open = false;
+        HostApi.return-focus();
+    }
+    function apply(clear: bool) {
+        root.error = MediaView.configure(false, clear, first.text, "", root.all);
+        if (root.error == "") { root.close(); }
+    }
+    TouchArea { clicked => { root.close(); } }
+    card := Rectangle {
+        width: min(460px, parent.width - 24px);
+        height: 326px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 22px;
+        border-width: 1px;
+        border-color: #424c59;
+        background: @linear-gradient(145deg, #1c242e, #101419);
+        TouchArea { }
+        Text {
+            x: 24px; y: 23px;
+            font-family: T.sans; font-size: 23px; font-weight: 700; color: T.text;
+            text: "Sleep timer";
+        }
+        Text {
+            x: 24px; y: 58px; width: parent.width - 48px;
+            font-size: 14px; color: T.muted; overflow: elide;
+            text: MediaView.countdown != "" ? "Pausing " + MediaView.sleep-target + " in " + MediaView.countdown : "Pause playback after the selected duration";
+        }
+        HorizontalLayout {
+            x: 24px; y: 90px; width: parent.width - 48px; height: 32px; spacing: 6px;
+            for minutes in [5, 15, 30, 45, 60, 90]: Rectangle {
+                border-radius: 9px;
+                background: first.text == "" + minutes ? #344c40 : tap.has-hover ? #394350 : #242c37;
+                Text {
+                    text: minutes + "m"; color: first.text == "" + minutes ? T.mint : T.text;
+                    horizontal-alignment: center; vertical-alignment: center; font-size: 14px;
+                }
+                tap := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { first.text = "" + minutes; root.error = ""; }
+                }
+            }
+        }
+        first := Field {
+            x: 24px; y: 132px; width: parent.width / 2 - 30px;
+            accepted(value) => { root.apply(false); }
+            cancelled => { root.close(); }
+        }
+        Text {
+            x: parent.width / 2 + 6px; y: first.y; height: first.height; vertical-alignment: center;
+            font-size: 13px; color: T.muted; text: "Minutes, m:ss or h:mm:ss";
+        }
+        HorizontalLayout {
+            x: 24px; y: 182px; width: parent.width - 48px; height: 34px; spacing: 8px;
+            for option in [false, true]: Rectangle {
+                border-radius: 9px;
+                background: root.all == option ? #344c40 : choice.has-hover ? #394350 : #242c37;
+                Text {
+                    x: 8px; width: parent.width - 16px; overflow: elide;
+                    text: option ? "All players" : root.target;
+                    color: root.all == option ? T.mint : T.text;
+                    horizontal-alignment: center; vertical-alignment: center; font-size: 14px;
+                }
+                choice := TouchArea { mouse-cursor: pointer; clicked => { root.all = option; } }
+            }
+        }
+        Text { x: 24px; y: parent.height - 100px; width: parent.width - 48px; wrap: word-wrap; text: root.error; color: #ffaca3; font-size: 14px; }
+        if MediaView.countdown != "": PillButton {
+            x: 24px; y: parent.height - 60px;
+            text: "Cancel timer";
+            clicked => { root.apply(true); }
+        }
+        PillButton {
+            x: submit.x - self.width - 10px; y: submit.y; text: "Close";
+            clicked => { root.close(); }
+        }
+        submit := PillButton {
+            x: parent.width - self.width - 24px; y: parent.height - 60px; primary: true;
+            text: "Set timer";
+            clicked => { root.apply(false); }
+        }
+    }
 }
 
 export component MediaTile inherits Rectangle {
+    in property <bool> widget-hovered;
+    in property <bool> wide;
+    in property <bool> show-tools: true;
     // 0 card · 1 strip
     in property <int> variant;
     property <bool> several: MediaView.switch != "";
     Panel {
+        wide: root.wide;
+        surface: @linear-gradient(130deg, #191c21, #101217);
+        if root.wide: Rectangle {
+            border-radius: 25px;
+            background: @radial-gradient(circle 550px at 0px 414px, #30231b, #30231b00);
+        }
         VerticalLayout {
-            padding-top: 24px;
-            padding-left: 22px;
-            padding-right: 22px;
-            padding-bottom: 22px;
+            padding-top: root.wide ? 33px : 24px;
+            padding-left: root.wide ? 36px : 22px;
+            padding-right: root.wide ? 36px : 22px;
+            padding-bottom: root.wide ? 36px : 22px;
             spacing: 14px;
             header := Rectangle {
                 height: 36px;
+                if MediaView.editing: RepeatActions {
+                    x: 0px; width: parent.width;
+                }
                 Topbar {
+                    visible: !MediaView.editing;
+                    wide: root.wide;
+                    show-tools: root.show-tools;
                     x: 0px;
-                    width: max(0px, header.width - (root.several ? 96px : 0px));
+                    width: max(60px, header.width - tools.width - 6px);
                     // Nothing to set: no gear.
                     settings-id: "";
                     eyebrow: "NOW PLAYING";
                     place: MediaView.subtitle;
-                    tint: MediaView.state == 2 && MediaView.playing ? T.mint : T.faint;
-                    glow: MediaView.state == 2 && MediaView.playing ? T.mint-glow : transparent;
+                    tint: MediaView.state == 2 && MediaView.playing ? T.mint : root.wide ? T.blue : T.faint;
+                    glow: MediaView.state == 2 && MediaView.playing ? T.mint-glow : root.wide ? #97bafa99 : transparent;
                 }
-                if root.several: SwitchButton {
+                tools := MediaTools {
+                    visible: !MediaView.editing;
+                    show-tools: root.show-tools;
+                    room: header.width;
                     x: header.width - self.width;
                     y: 0px;
                 }
@@ -525,6 +1116,8 @@ export component MediaTile inherits Rectangle {
             deck := Rectangle {
                 vertical-stretch: 1;
                 Deck {
+                    widget-hovered: root.widget-hovered;
+                    wide: root.wide;
                     width: deck.width;
                     height: deck.height;
                     // A card squeezed flat is a strip whatever it is called.

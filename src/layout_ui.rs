@@ -320,7 +320,9 @@ pub fn sync(app: &App, ui: &crate::Dashboard, drawn: &str) {
     // opening) must not fade in: at a new scale the first frame takes long
     // enough to show as a blank dashboard.
     let again = app.layouts.drawn.replace(drawn.to_string()) == drawn;
-    view.set_settled(again || app.layouts.editing());
+    // A whole-window reveal uses a single full-brightness frame. Starting
+    // another fade on each tile would capture them partway through it.
+    view.set_settled(again || app.layouts.editing() || ui.get_preparing());
     let draft = app.layouts.draft.borrow();
     let Some(draft) = draft.as_ref() else {
         if view.get_editing() {
@@ -524,8 +526,6 @@ pub fn closed(app: &Rc<App>) {
     app.layouts.draft.borrow_mut().take();
     app.layouts.preview.borrow_mut().take();
     app.layouts.deleted.borrow_mut().take();
-    // The next show fades its tiles in as usual.
-    app.layouts.drawn.borrow_mut().clear();
     if let Some(ui) = view(app) {
         let view = ui.global::<LayoutView>();
         view.set_picker_open(false);

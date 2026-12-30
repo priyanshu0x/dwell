@@ -28,6 +28,12 @@ pub fn data_dir() -> PathBuf {
 
 #[cfg(windows)]
 fn default_data_dir() -> PathBuf {
+    // The file editor and Explorer also need to see this path outside
+    // MSIX's app-data redirection. Use this package's LocalState folder.
+    #[cfg(feature = "microsoft-store")]
+    if let Ok(folder) = windows::Storage::ApplicationData::Current().and_then(|data| data.LocalFolder()).and_then(|folder| folder.Path()) {
+        return PathBuf::from(folder.to_os_string()).join("Dwell");
+    }
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join("AppData").join("Roaming")))

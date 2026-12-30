@@ -1,0 +1,198 @@
+import { Desktop } from "../desktop.slint";
+import { TimeWeatherView, ForecastDay, WeatherDetail } from "../widgets/time_weather.slint";
+import { HostApi } from "../widget_api.slint";
+import { Pine, Scene, Words, Digits, Label, NumberPair } from "common.slint";
+
+component Metric inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <length> unit;
+    in property <length> offset;
+    Words {
+        x: 0px;
+        text: root.label;
+        font-size: 25 * root.unit;
+        color: Desktop.day ? #495c72 : #d4d2e9;
+    }
+    Words {
+        x: root.offset;
+        width: parent.width - self.x;
+        text: root.value;
+        font-size: 31 * root.unit;
+        font-weight: 700;
+    }
+}
+
+component Day inherits Rectangle {
+    in property <ForecastDay> day;
+    in property <int> index;
+    property <length> u: root.width / 210;
+    property <length> v: root.height / 196;
+    property <length> unit: min(u, v);
+    border-radius: 24 * unit;
+    border-width: day.today ? 1px : 0px;
+    border-color: #9283c399;
+    background: day.today ? #b1a1ff1c : transparent;
+    Label {
+        y: 32 * root.v - self.height / 2;
+        unit: root.unit;
+        font-size: 17 * root.unit;
+        color: root.day.today ? (Desktop.day ? #77529b : #ffda9a) : (Desktop.day ? #586684 : #bbb9db);
+        text: root.day.name;
+    }
+    if day.kind == 0 || day.kind == 1: Image {
+        width: (root.day.kind == 1 ? 56 : 78) * root.unit;
+        height: self.width;
+        x: (root.day.kind == 1 ? 95 : 66) * root.u;
+        y: (root.day.kind == 1 ? 51 : 64) * root.v;
+        source: @image-url("art/sun.svg");
+    }
+    if day.kind != 0: Image {
+        y: (root.day.kind < 3 ? 63.5 : 54) * root.v;
+        width: root.u * 100;
+        height: root.v * 84;
+        source: Desktop.day ? @image-url("art/cloud-day.svg") : @image-url("art/cloud-night.svg");
+        image-fit: fill;
+        source-clip-x: 110 * mod(root.index, 5);
+        source-clip-width: 110;
+    }
+    if day.kind >= 3: WeatherDetail {
+        kind: root.day.kind;
+        tint: Desktop.day ? #4382a8 : #a7ccf9;
+        y: 114 * root.v;
+        width: 72 * root.u;
+        height: 26 * root.v;
+    }
+    HorizontalLayout {
+        alignment: center;
+        y: 141 * root.v;
+        height: 40 * root.v;
+        spacing: 14 * root.u;
+        Words { text: root.day.high; font-weight: 700; font-size: root.unit * 28; }
+        Words { text: root.day.low; color: Desktop.day ? #667d93 : #b0aed1; font-size: root.unit * 24; }
+    }
+}
+
+export component PlayfulWeather inherits Scene {
+    columns: 1365;
+    rows: 803;
+    heading: "TIME + WEATHER";
+    settings-id: "time-weather";
+    // The two-colour colon is only for HH:MM. Give seconds and AM/PM
+    // the entire clock slot so they cannot run into the sky illustration.
+    Rectangle {
+        x: 0px;
+        y: (TimeWeatherView.show-date ? 105 : 136) * root.v;
+        width: 640 * root.u;
+        height: 240 * root.v;
+        if TimeWeatherView.time.character-count == 5: Rectangle {
+            for pair[i] in [TimeWeatherView.hours, TimeWeatherView.minutes]: NumberPair {
+                value: pair;
+                x: (i == 0 ? 35 : 337) * root.u;
+                y: (300 - 105 - 216 * 0.75) * root.v;
+                tracking: -12 * root.u;
+                width: (216 * 1.128 - 12) * root.u;
+                height: 216 * 0.8 * root.v;
+            }
+            for cy in [203, 271]: Rectangle {
+                x: 290 * root.u;
+                y: (cy - 122) * root.v;
+                width: 34 * root.u;
+                height: 34 * root.v;
+                border-radius: self.width / 2;
+                background: Desktop.day ? #ef754e : #ffbf92;
+            }
+        }
+        if TimeWeatherView.time.character-count != 5: Digits {
+            x: 38 * root.u;
+            text: TimeWeatherView.time;
+            font-size: 193 * root.unit * TimeWeatherView.time-fit;
+            letter-spacing: -0.04 * self.font-size;
+        }
+    }
+    if TimeWeatherView.show-date: Words {
+        x: 51 * root.u;
+        y: 360 * root.v - self.height / 2;
+        text: TimeWeatherView.full-date;
+        font-size: 30 * root.unit;
+        color: Desktop.day ? #39536e : #d2cef6;
+    }
+    if TimeWeatherView.notice == "": Rectangle {
+        Digits {
+            x: 1060 * root.u;
+            width: 242 * root.u;
+            y: 108 * root.v;
+            height: 150 * root.v;
+            horizontal-alignment: right;
+            text: TimeWeatherView.weather.temp;
+            font-size: (self.text.character-count > 3 ? 87 : 124) * root.unit;
+            color: Desktop.day ? #203c5b : #ffdf99;
+        }
+        Words {
+            x: 1058 * root.u;
+            width: 246 * root.u;
+            y: 237 * root.v;
+            height: 66 * root.v;
+            wrap: word-wrap;
+            horizontal-alignment: right;
+            text: TimeWeatherView.weather.condition + " · " + TimeWeatherView.city;
+            font-size: (self.text.character-count > 17 ? 23 : 28) * root.unit;
+            color: Desktop.day ? #28435c : #fff4eb;
+        }
+        Image {
+            y: 460 * root.v;
+            width: 100%;
+            height: 104 * root.v;
+            image-fit: fill;
+            source: Desktop.day ? @image-url("art/metrics-day.svg") : @image-url("art/metrics-night.svg");
+        }
+        Rectangle {
+            y: 458 * root.v;
+            height: 101 * root.v;
+            Metric {
+                label: "Feels like"; value: TimeWeatherView.weather.feels;
+                x: 207 * root.u; width: 258 * root.u; offset: 133 * root.u; unit: root.unit;
+            }
+            Metric {
+                label: "Humidity"; value: TimeWeatherView.weather.humidity;
+                x: 616 * root.u; width: 278 * root.u; offset: 131 * root.u; unit: root.unit;
+            }
+            Metric {
+                label: "Wind"; value: TimeWeatherView.weather.wind;
+                x: 1038 * root.u; width: 283 * root.u; offset: 85 * root.u; unit: root.unit;
+            }
+        }
+        for forecast[i] in TimeWeatherView.days: Day {
+            day: forecast;
+            index: i;
+            x: (65 + i * 256) * root.u;
+            y: 582 * root.v;
+            width: 210 * root.u;
+            height: 196 * root.v;
+        }
+        if TimeWeatherView.status != "": Words {
+            x: 46 * root.u;
+            y: (TimeWeatherView.days.length == 0 ? 650 : 779) * root.v;
+            width: 1260 * root.u;
+            font-size: (TimeWeatherView.days.length == 0 ? 24 : 15) * root.unit;
+            text: TimeWeatherView.status;
+            color: Pine.alert;
+        }
+    }
+    if TimeWeatherView.notice != "": Rectangle {
+        x: 48 * root.u;
+        y: 484 * root.v;
+        width: parent.width - 96 * root.u;
+        height: 278 * root.v;
+        Words { y: 12 * root.v; x: 0px; text: TimeWeatherView.notice; font-size: 36 * root.unit; font-weight: 700; }
+        Words { y: 83 * root.v; x: 0px; text: TimeWeatherView.notice-body; font-size: 24 * root.unit; }
+        Rectangle {
+            x: 0px; y: 171 * root.v;
+            width: 260 * root.u; height: 64 * root.v;
+            border-radius: self.height / 2;
+            background: Pine.accent;
+            Words { text: TimeWeatherView.notice-action; font-size: 22 * root.unit; color: #432136; }
+            TouchArea { mouse-cursor: pointer; clicked => { HostApi.widget-settings("time-weather"); } }
+        }
+    }
+}

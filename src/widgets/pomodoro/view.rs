@@ -11,16 +11,20 @@ pub const TONE_FOCUS: i32 = 1;
 pub const TONE_BREAK: i32 = 2;
 pub const TONE_WAITING: i32 = 3;
 
-/// "25:00", "4:05", "1:02:03": whole seconds rounded up, so the display
+/// "25:00", "04:05", "1:02:03": whole seconds rounded up, so the display
 /// reads 0:01 until the phase is really over.
 pub fn clock(left: Duration) -> String {
-    let total = left.as_millis().div_ceil(1000) as u64;
+    let total = seconds_left(left);
     let (hours, minutes, seconds) = (total / 3600, total / 60 % 60, total % 60);
     if hours > 0 {
         format!("{hours}:{minutes:02}:{seconds:02}")
     } else {
         format!("{minutes:02}:{seconds:02}")
     }
+}
+
+pub fn seconds_left(left: Duration) -> u64 {
+    left.as_millis().div_ceil(1000) as u64
 }
 
 /// "25 min", "90 s", "1 h 15 min" for lengths and totals.
@@ -45,7 +49,7 @@ pub fn wall(at: NaiveDateTime, hour24: bool) -> String {
     }
 }
 
-fn phase_name(phase: Phase) -> &'static str {
+pub(super) fn phase_name(phase: Phase) -> &'static str {
     match phase {
         Phase::Focus => "Focus",
         Phase::ShortBreak => "Short break",

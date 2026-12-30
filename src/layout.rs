@@ -104,7 +104,17 @@ pub struct Entry {
 }
 
 pub fn builtins() -> Vec<Layout> {
-    serde_json::from_str(include_str!("builtin_layouts.json")).expect("builtin_layouts.json is valid")
+    builtins_for(crate::STORE)
+}
+
+fn builtins_for(store: bool) -> Vec<Layout> {
+    let mut layouts: Vec<Layout> = serde_json::from_str(include_str!("builtin_layouts.json")).expect("builtin_layouts.json is valid");
+    if store {
+        // A Store install has no examples directory to copy settings from.
+        let example: crate::settings::Settings = serde_json::from_str(include_str!("../examples/desktop/settings.json")).expect("desktop example is valid");
+        layouts.extend(example.layouts);
+    }
+    layouts
 }
 
 /// Built-ins first (edited ones in place), then the user's own, in file order.
@@ -213,6 +223,18 @@ mod tests {
 
     fn layout(tiles: Vec<Tile>) -> Layout {
         Layout { id: "test".into(), name: "Test".into(), tiles, fallback: None }
+    }
+
+    #[test]
+    fn store_adds_the_four_tile_desk_without_changing_the_other_layouts() {
+        let mut all = builtins_for(true);
+        let desk = all.pop().unwrap();
+        assert_eq!(desk.id, "desk");
+        assert!(validate(&desk).is_empty());
+        assert_eq!(all, builtins_for(false));
+        let screen = crate::fallback::Screen { width: 2500., height: 1440., large_monitor: true };
+        assert!(screen.wide_dashboard(&desk));
+        assert!(!crate::fallback::Screen { large_monitor: false, ..screen }.wide_dashboard(&desk));
     }
 
     #[test]
